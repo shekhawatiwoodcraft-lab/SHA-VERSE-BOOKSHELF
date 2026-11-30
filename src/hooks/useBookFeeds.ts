@@ -2,10 +2,11 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { Book } from "@/hooks/useBooks";
-import { useEffect, useCallback, useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { BOOK_PUBLIC_COLUMNS, HIDE_SEED_BOOKS, SEED_BOOK_URL } from "@/lib/constants/bookshelf";
 import { excludeSeedBooks, filterSeedBooks } from "@/modules/bookshelf/lib/seedFilter";
 import { isSchemaMissingError } from "@/integrations/supabase/config";
+import { useRealtimeScope } from "@/hooks/useRealtimeScope";
 
 /**
  * Returns the set of "seed-only" author channel IDs — channels whose books are
@@ -212,27 +213,8 @@ export const useSubscribedBooks = (options: {
 } = {}) => {
     const { user } = useAuth();
     const { search = "", category = "All", channelId = null, page = 0, limit = 20 } = options;
-    const queryClient = useQueryClient();
 
-    // Real-time listener for subscription changes to update the feed
-    useEffect(() => {
-        if (!user?.id) return;
-
-        const rtChannel = supabase
-            .channel(`feed-subscriptions-${user.id}-${Date.now()}`)
-            .on(
-                'postgres_changes',
-                { event: '*', schema: 'public', table: 'subscriptions', filter: `user_id=eq.${user.id}` },
-                () => {
-                    queryClient.invalidateQueries({ queryKey: ["books", "subscribed", user.id] });
-                }
-            )
-            .subscribe();
-
-        return () => {
-            supabase.removeChannel(rtChannel);
-        };
-    }, [user?.id, queryClient]);
+    useRealtimeScope([user?.id ? `user:${user.id}` : null]);
 
     return useQuery({
         queryKey: ["books", "subscribed", user?.id, { search, category, channelId: channelId ?? null, page }],
@@ -287,19 +269,9 @@ export const useSubscribedBooks = (options: {
 
 export const useSavedBooks = (options: { search?: string; category?: string; page?: number; limit?: number } = {}) => {
     const { user } = useAuth();
-    const queryClient = useQueryClient();
     const { search = "", category = "All", page = 0, limit = 20 } = options;
 
-    useEffect(() => {
-        if (!user?.id) return;
-        const rt = supabase
-            .channel(`saved-books-rt-${user.id}`)
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'saved_books', filter: `user_id=eq.${user.id}` }, () => {
-                queryClient.invalidateQueries({ queryKey: ["books", "saved", user.id] });
-            })
-            .subscribe();
-        return () => { supabase.removeChannel(rt); };
-    }, [user?.id, queryClient]);
+    useRealtimeScope([user?.id ? `user:${user.id}` : null]);
 
     return useQuery({
         queryKey: ["books", "saved", user?.id, { search, category, page }],
@@ -347,28 +319,6 @@ export const useSavedBooks = (options: { search?: string; category?: string; pag
 };
 
 export const useBook = (bookId?: string) => {
-    const queryClient = useQueryClient();
-
-    // Realtime: subscribe to this exact book row + its channel row for instant updates
-    useEffect(() => {
-        if (!bookId) return;
-
-        const channel = supabase
-            .channel(`book-detail-rt-${bookId}`)
-            .on(
-                'postgres_changes',
-                { event: 'UPDATE', schema: 'public', table: 'books', filter: `id=eq.${bookId}` },
-                () => {
-                    queryClient.invalidateQueries({ queryKey: ['books', 'detail', bookId] });
-                }
-            )
-            .subscribe();
-
-        return () => {
-            supabase.removeChannel(channel);
-        };
-    }, [bookId, queryClient]);
-
     const query = useQuery({
         queryKey: ["books", "detail", bookId],
         queryFn: async () => {
@@ -393,59 +343,23 @@ export const useBook = (bookId?: string) => {
         staleTime: 0, // always fresh — realtime handles updates
     });
 
-    // After book loads, also subscribe to channel row so subscriber_count stays live
     const channelId = (query.data as any)?.channel?.id;
-    const invalidateBook = useCallback(() => {
-        queryClient.invalidateQueries({ queryKey: ['books', 'detail', bookId] });
-    }, [bookId, queryClient]);
-
-    useEffect(() => {
-        if (!channelId) return;
-
-        const ch = supabase
-            .channel(`channel-rt-${channelId}`)
-            .on(
-                'postgres_changes',
-                { event: 'UPDATE', schema: 'public', table: 'channels', filter: `id=eq.${channelId}` },
-                invalidateBook
-            )
-            .on(
-                'postgres_changes',
-                { event: '*', schema: 'public', table: 'subscriptions', filter: `channel_id=eq.${channelId}` },
-                invalidateBook
-            )
-            .subscribe();
-
-        return () => {
-            supabase.removeChannel(ch);
-        };
-    }, [channelId, invalidateBook]);
+    useRealtimeScope([
+        bookId ? `book:${bookId}` : null,
+        channelId ? `channel:${channelId}` : null,
+    ]);
 
     return query;
 };
 
 /**
  * Returns the list of book-type channels the current user is subscribed to.
- * Realtime: invalidates when subscriptions change.
+ * Realtime: handled via shared user scope.
  */
 export const useSubscribedBookChannels = () => {
     const { user } = useAuth();
-    const queryClient = useQueryClient();
 
-    useEffect(() => {
-        if (!user?.id) return;
-        const ch = supabase
-            .channel(`subscribed-book-channels-rt-${user.id}`)
-            .on(
-                'postgres_changes',
-                { event: '*', schema: 'public', table: 'subscriptions', filter: `user_id=eq.${user.id}` },
-                () => {
-                    queryClient.invalidateQueries({ queryKey: ["subscribed-book-channels", user.id] });
-                }
-            )
-            .subscribe();
-        return () => { supabase.removeChannel(ch); };
-    }, [user?.id, queryClient]);
+    useRealtimeScope([user?.id ? `user:${user.id}` : null]);
 
     return useQuery({
         queryKey: ["subscribed-book-channels", user?.id],

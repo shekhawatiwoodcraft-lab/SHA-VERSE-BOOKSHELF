@@ -125,22 +125,28 @@ export type Database = {
       }
       app_promotion_views: {
         Row: {
+          anonymous_device_id: string | null
           id: string
           promotion_id: string
+          reconciled_from_device_id: string | null
           viewed_at: string
-          viewer_id: string
+          viewer_id: string | null
         }
         Insert: {
+          anonymous_device_id?: string | null
           id?: string
           promotion_id: string
+          reconciled_from_device_id?: string | null
           viewed_at?: string
-          viewer_id: string
+          viewer_id?: string | null
         }
         Update: {
+          anonymous_device_id?: string | null
           id?: string
           promotion_id?: string
+          reconciled_from_device_id?: string | null
           viewed_at?: string
-          viewer_id?: string
+          viewer_id?: string | null
         }
         Relationships: [
           {
@@ -6219,6 +6225,10 @@ export type Database = {
           phone: string
         }[]
       }
+      get_my_status_views: {
+        Args: { p_anonymous_device_id?: string | null }
+        Returns: string[]
+      }
       get_profile_private_fields: {
         Args: { _profile_id: string }
         Returns: Json
@@ -6346,6 +6356,21 @@ export type Database = {
           msg_id: number
           read_ct: number
         }[]
+      }
+      reconcile_anonymous_status_views: {
+        Args: { p_anonymous_device_id: string }
+        Returns: number
+      }
+      record_app_promotion_view: {
+        Args: { p_promotion_id: string }
+        Returns: number
+      }
+      record_status_view: {
+        Args: {
+          p_anonymous_device_id?: string | null
+          p_promotion_id: string
+        }
+        Returns: Json
       }
       record_story_view: { Args: { p_story_id: string }; Returns: undefined }
       record_watch_progress: {

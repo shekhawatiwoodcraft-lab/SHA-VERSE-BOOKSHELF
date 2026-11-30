@@ -1,9 +1,9 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
-import { useBooks } from "@/hooks/useBooks";
+import { useRealtimeScope } from "@/hooks/useRealtimeScope";
 import { formatDistanceToNow } from "date-fns";
 import {
   ArrowLeft, Book, Users, Eye, Grid, List, Settings, Share2, Bell, BellOff, Edit, BarChart3
@@ -159,26 +159,7 @@ const AuthorChannel = () => {
     },
   });
 
-  // Realtime listener: subscriber count + subscription changes
-  useEffect(() => {
-    if (!channelId) return;
-    const rt = supabase
-      .channel(`author-channel-rt-${channelId}`)
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'channels', filter: `id=eq.${channelId}` }, () => {
-        queryClient.invalidateQueries({ queryKey: ["author-channel", channelId] });
-        queryClient.invalidateQueries({ queryKey: ["channel-metrics", channelId] });
-        queryClient.invalidateQueries({ queryKey: ["channel-analytics-raw", channelId] });
-        queryClient.invalidateQueries({ queryKey: ["channels", "books"] });
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'subscriptions', filter: `channel_id=eq.${channelId}` }, () => {
-        queryClient.invalidateQueries({ queryKey: ["author-channel", channelId] });
-        queryClient.invalidateQueries({ queryKey: ["author-subscribed", channelId, user?.id] });
-        queryClient.invalidateQueries({ queryKey: ["channel-analytics-raw", channelId] });
-        queryClient.invalidateQueries({ queryKey: ["books", "subscribed"] });
-      })
-      .subscribe();
-    return () => { supabase.removeChannel(rt); };
-  }, [channelId, user?.id, queryClient]);
+  useRealtimeScope([channelId ? `channel:${channelId}` : null, "global:books"]);
 
   // handleShare removed - using ShareDialog instead
 

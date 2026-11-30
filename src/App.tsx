@@ -13,6 +13,7 @@ import { RouteErrorBoundary } from "./components/ErrorBoundary";
 import { AppBackButtonHandler } from "./components/AppBackButtonHandler";
 import { AdProvider } from "./contexts/AdContext";
 import { AudiobookProvider } from "./contexts/AudiobookContext";
+import { RealtimeSyncProvider } from "./contexts/RealtimeSyncProvider";
 import MiniAudioPlayer from "./components/bookshelf/reader/MiniAudioPlayer";
 import { useIsMobile } from "./hooks/use-mobile";
 import { shouldRetryQuery } from "./integrations/supabase/config";
@@ -119,71 +120,73 @@ const App = () => (
         <BrowserRouter>
           <AuthProvider>
             <MobileProvider>
-              <AdProvider>
-                <AudiobookProvider>
-                  <ModulePrefetcher />
-                  <AppBackButtonHandler />
-                  <div className="min-h-screen bg-background safe-left safe-right">
-                    <Routes>
-                      <Route path="/auth" element={withSuspense(Auth)} />
-                      <Route path="/offline" element={withSuspense(OfflinePage)} />
-                      <Route path="/privacy" element={withSuspense(PrivacyPolicy)} />
-                      <Route path="/terms" element={withSuspense(TermsOfService)} />
-                      <Route path="/delete-account" element={withSuspense(DeleteAccount)} />
-                      <Route
-                        path="/"
-                        element={<ProtectedRoute>{withSuspense(Bookshelf)}</ProtectedRoute>}
-                      />
-                      <Route
-                        path="/bookshelf"
-                        element={<ProtectedRoute>{withSuspense(Bookshelf)}</ProtectedRoute>}
-                      />
-                      <Route
-                        path="/bookshelf/edit/:bookId"
-                        element={<ProtectedRoute>{withSuspense(EditBook)}</ProtectedRoute>}
-                      />
-                      <Route
-                        path="/bookshelf/read/:bookId"
-                        element={<ProtectedRoute>{withSuspense(BookReader)}</ProtectedRoute>}
-                      />
-                      <Route
-                        path="/bookshelf/book/:bookId/analytics"
-                        element={<ProtectedRoute>{withSuspense(BookAnalytics)}</ProtectedRoute>}
-                      />
-                      <Route
-                        path="/bookshelf/book/:bookId"
-                        element={<ProtectedRoute>{withSuspense(BookDetail)}</ProtectedRoute>}
-                      />
-                      <Route
-                        path="/bookshelf/channel/:channelId/analytics"
-                        element={<ProtectedRoute>{withSuspense(ChannelAnalytics)}</ProtectedRoute>}
-                      />
-                      <Route
-                        path="/bookshelf/channel/:channelId"
-                        element={<ProtectedRoute>{withSuspense(AuthorChannel)}</ProtectedRoute>}
-                      />
-                      <Route
-                        path="/bookshelf/channel/:channelId/edit"
-                        element={<ProtectedRoute>{withSuspense(EditAuthorChannel)}</ProtectedRoute>}
-                      />
-                      <Route
-                        path="/dashboard"
-                        element={<ProtectedRoute>{withSuspense(LibraryDashboard)}</ProtectedRoute>}
-                      />
-                      <Route
-                        path="/settings"
-                        element={<ProtectedRoute>{withSuspense(Settings)}</ProtectedRoute>}
-                      />
-                      <Route
-                        path="/admin"
-                        element={<ProtectedRoute>{withSuspense(AdminPanel)}</ProtectedRoute>}
-                      />
-                      <Route path="*" element={withSuspense(NotFound)} />
-                    </Routes>
-                    <MiniAudioPlayer />
-                  </div>
-                </AudiobookProvider>
-              </AdProvider>
+              <RealtimeSyncProvider>
+                <AdProvider>
+                  <AudiobookProvider>
+                    <ModulePrefetcher />
+                    <AppBackButtonHandler />
+                    <div className="min-h-screen bg-background safe-left safe-right">
+                      <Routes>
+                        <Route path="/auth" element={withSuspense(Auth)} />
+                        <Route path="/offline" element={withSuspense(OfflinePage)} />
+                        <Route path="/privacy" element={withSuspense(PrivacyPolicy)} />
+                        <Route path="/terms" element={withSuspense(TermsOfService)} />
+                        <Route path="/delete-account" element={withSuspense(DeleteAccount)} />
+                        <Route
+                          path="/"
+                          element={<ProtectedRoute>{withSuspense(Bookshelf)}</ProtectedRoute>}
+                        />
+                        <Route
+                          path="/bookshelf"
+                          element={<ProtectedRoute>{withSuspense(Bookshelf)}</ProtectedRoute>}
+                        />
+                        <Route
+                          path="/bookshelf/edit/:bookId"
+                          element={<ProtectedRoute>{withSuspense(EditBook)}</ProtectedRoute>}
+                        />
+                        <Route
+                          path="/bookshelf/read/:bookId"
+                          element={<ProtectedRoute>{withSuspense(BookReader)}</ProtectedRoute>}
+                        />
+                        <Route
+                          path="/bookshelf/book/:bookId/analytics"
+                          element={<ProtectedRoute>{withSuspense(BookAnalytics)}</ProtectedRoute>}
+                        />
+                        <Route
+                          path="/bookshelf/book/:bookId"
+                          element={<ProtectedRoute>{withSuspense(BookDetail)}</ProtectedRoute>}
+                        />
+                        <Route
+                          path="/bookshelf/channel/:channelId/analytics"
+                          element={<ProtectedRoute>{withSuspense(ChannelAnalytics)}</ProtectedRoute>}
+                        />
+                        <Route
+                          path="/bookshelf/channel/:channelId"
+                          element={<ProtectedRoute>{withSuspense(AuthorChannel)}</ProtectedRoute>}
+                        />
+                        <Route
+                          path="/bookshelf/channel/:channelId/edit"
+                          element={<ProtectedRoute>{withSuspense(EditAuthorChannel)}</ProtectedRoute>}
+                        />
+                        <Route
+                          path="/dashboard"
+                          element={<ProtectedRoute>{withSuspense(LibraryDashboard)}</ProtectedRoute>}
+                        />
+                        <Route
+                          path="/settings"
+                          element={<ProtectedRoute>{withSuspense(Settings)}</ProtectedRoute>}
+                        />
+                        <Route
+                          path="/admin"
+                          element={<ProtectedRoute>{withSuspense(AdminPanel)}</ProtectedRoute>}
+                        />
+                        <Route path="*" element={withSuspense(NotFound)} />
+                      </Routes>
+                      <MiniAudioPlayer />
+                    </div>
+                  </AudiobookProvider>
+                </AdProvider>
+              </RealtimeSyncProvider>
             </MobileProvider>
           </AuthProvider>
         </BrowserRouter>

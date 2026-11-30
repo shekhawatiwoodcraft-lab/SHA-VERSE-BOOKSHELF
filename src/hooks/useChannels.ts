@@ -1,10 +1,12 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { useEffect } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/AuthContext';
 import { toast } from 'sonner';
 import { compressImage } from '@/lib/media/compressImage';
 import { isSchemaMissingError, SCHEMA_SETUP_HINT } from '@/integrations/supabase/config';
+import { useRealtimeScope } from '@/hooks/useRealtimeScope';
+import { realtimeManager } from '@/lib/realtime/realtimeManager';
+import { getSafeReplacedStoragePath, type ChannelPatch } from '@/lib/realtime/cachePatchers';
 
 export const useChannels = (channelType: 'books' = 'books') => {
   const { user } = useAuth();
@@ -104,6 +106,7 @@ export const useChannels = (channelType: 'books' = 'books') => {
 
 export const useUpdateChannel = () => {
   const queryClient = useQueryClient();
+  const { user } = useAuth();
 
   return useMutation({
     mutationFn: async ({
@@ -112,13 +115,23 @@ export const useUpdateChannel = () => {
       description,
       avatarUrl,
       bannerUrl,
+      previousAvatarUrl,
+      previousBannerUrl,
     }: {
       channelId: string;
       name?: string;
       description?: string;
       avatarUrl?: string;
       bannerUrl?: string;
+      previousAvatarUrl?: string | null;
+      previousBannerUrl?: string | null;
     }) => {
+      const cachedChannel =
+        queryClient.getQueryData<ChannelPatch>(['author-channel', channelId]) ??
+        queryClient.getQueryData<ChannelPatch>(['channel-edit', channelId]);
+      const oldAvatar = previousAvatarUrl !== undefined ? previousAvatarUrl : cachedChannel?.avatar_url;
+      const oldBanner = previousBannerUrl !== undefined ? previousBannerUrl : cachedChannel?.banner_url;
+
       const updates: Record<string, unknown> = {};
       if (name) updates.name = name;
       if (description !== undefined) updates.description = description;
@@ -133,11 +146,41 @@ export const useUpdateChannel = () => {
         .single();
 
       if (error) throw error;
+
+      // Best-effort cleanup of replaced own storage files only AFTER DB update commits
+      const pathsToRemove = [
+        avatarUrl
+          ? getSafeReplacedStoragePath({
+              oldUrl: oldAvatar,
+              newUrl: avatarUrl,
+              bucket: 'avatars',
+              userId: user?.id,
+            })
+          : null,
+        bannerUrl
+          ? getSafeReplacedStoragePath({
+              oldUrl: oldBanner,
+              newUrl: bannerUrl,
+              bucket: 'avatars',
+              userId: user?.id,
+            })
+          : null,
+      ].filter((p): p is string => Boolean(p));
+
+      if (pathsToRemove.length > 0) {
+        try {
+          await supabase.storage.from('avatars').remove(pathsToRemove);
+        } catch {
+          // Non-critical cleanup failure
+        }
+      }
+
       return data;
     },
     onSuccess: (data, variables) => {
       queryClient.setQueryData(['author-channel', variables.channelId], data);
       queryClient.setQueryData(['channel-edit', variables.channelId], data);
+      realtimeManager.applyChannelChange('UPDATE', data as unknown as ChannelPatch);
       queryClient.invalidateQueries({ queryKey: ['author-channel', variables.channelId] });
       queryClient.invalidateQueries({ queryKey: ['channel-edit', variables.channelId] });
       queryClient.invalidateQueries({ queryKey: ['my-author-channel'] });
@@ -145,47 +188,11 @@ export const useUpdateChannel = () => {
       queryClient.invalidateQueries({ queryKey: ['channel'] });
       queryClient.invalidateQueries({ queryKey: ['channels'] });
       queryClient.invalidateQueries({ queryKey: ['channel-analytics-raw', variables.channelId] });
-      queryClient.invalidateQueries({ queryKey: ['books'] });
       toast.success('Channel updated!');
     },
   });
 };
 
-export const useChannelRealtime = (channelType: 'books' = 'books') => {
-  const queryClient = useQueryClient();
-
-  useEffect(() => {
-    const channel = supabase
-      .channel(`channels-realtime-${channelType}`)
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'channels',
-        },
-        () => {
-          queryClient.invalidateQueries({ queryKey: ['channels', channelType] });
-          queryClient.invalidateQueries({ queryKey: ['my-channel'] });
-          queryClient.invalidateQueries({ queryKey: ['channel'] });
-        }
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'subscriptions',
-        },
-        () => {
-          queryClient.invalidateQueries({ queryKey: ['channels', channelType] });
-          queryClient.invalidateQueries({ queryKey: ['my-channel'] });
-        }
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [channelType, queryClient]);
+export const useChannelRealtime = (_channelType: 'books' = 'books') => {
+  useRealtimeScope(['global:books']);
 };

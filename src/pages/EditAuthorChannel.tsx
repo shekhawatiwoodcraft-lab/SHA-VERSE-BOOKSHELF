@@ -130,6 +130,8 @@ const EditAuthorChannel = () => {
                 description,
                 avatarUrl: newAvatarUrl,
                 bannerUrl: newBannerUrl,
+                previousAvatarUrl: channel?.avatar_url,
+                previousBannerUrl: channel?.banner_url,
             });
 
             navigate(`/bookshelf/channel/${channelId}`, { replace: true });

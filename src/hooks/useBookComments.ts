@@ -1,9 +1,9 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
 import { isSchemaMissingError } from "@/integrations/supabase/config";
+import { useRealtimeScope } from "@/hooks/useRealtimeScope";
 
 export interface BookComment {
   id: string;
@@ -74,13 +74,14 @@ export const useBookComments = (bookId?: string) => {
       if (error) throw error;
       return data as BookComment;
     },
-    onSuccess: async (newComment) => {
+    onSuccess: async () => {
       // Invalidate comments list
       queryClient.invalidateQueries({ queryKey: ["book-comments", bookId] });
       // Invalidate books feed — DB trigger updates comments_count automatically
       queryClient.invalidateQueries({ queryKey: ["books", "feed"] });
       queryClient.invalidateQueries({ queryKey: ["books", "trending"] });
       queryClient.invalidateQueries({ queryKey: ["book", bookId] });
+      queryClient.invalidateQueries({ queryKey: ["books", "detail", bookId] });
       queryClient.invalidateQueries({ queryKey: ["channel-analytics-raw"] });
       queryClient.invalidateQueries({ queryKey: ["book-analytics-raw", bookId] });
       toast.success("Comment added successfully!");
@@ -142,6 +143,7 @@ export const useBookComments = (bookId?: string) => {
       queryClient.invalidateQueries({ queryKey: ["books", "feed"] });
       queryClient.invalidateQueries({ queryKey: ["books", "trending"] });
       queryClient.invalidateQueries({ queryKey: ["book", bookId] });
+      queryClient.invalidateQueries({ queryKey: ["books", "detail", bookId] });
       queryClient.invalidateQueries({ queryKey: ["channel-analytics-raw"] });
       queryClient.invalidateQueries({ queryKey: ["book-analytics-raw", bookId] });
       toast.success("Comment deleted");
@@ -223,30 +225,7 @@ export const useBookComments = (bookId?: string) => {
     });
   };
 
-  // Real-time subscription for comments
-  useEffect(() => {
-    if (!bookId) return;
-
-    const channel = supabase
-      .channel(`book-comments-${bookId}-${Math.random().toString(36).slice(2, 10)}`)
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'book_comments',
-          filter: `book_id=eq.${bookId}`
-        },
-        () => {
-          queryClient.invalidateQueries({ queryKey: ['book-comments', bookId] });
-        }
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [bookId, queryClient]);
+  useRealtimeScope([bookId ? `book:${bookId}` : null, "profiles:public"]);
 
   return {
     comments,

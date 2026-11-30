@@ -2,6 +2,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { isSchemaMissingError } from "@/integrations/supabase/config";
+import { useRealtimeScope } from "@/hooks/useRealtimeScope";
 import {
   computeValidatedReadingProgress,
   type GoalPeriod,
@@ -97,7 +98,17 @@ export interface NotificationRow {
   user_id: string;
   title: string;
   message: string;
-  category: "goal" | "loan" | "reading" | "account" | "system";
+  category:
+    | "goal"
+    | "loan"
+    | "reading"
+    | "account"
+    | "system"
+    | "like"
+    | "comment"
+    | "reply"
+    | "subscriber"
+    | "publication";
   is_read: boolean;
   action_url: string | null;
   created_at: string;
@@ -139,6 +150,8 @@ export function useLibraryWorkspace() {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const userId = user?.id;
+
+  useRealtimeScope([userId ? `user:${userId}` : null, "global:books"]);
 
   const booksQuery = useQuery({
     queryKey: ["workspace-books", userId],
@@ -583,6 +596,26 @@ export function useLibraryWorkspace() {
         .eq("user_id", userId);
       if (error) throw error;
     },
+    onMutate: async (id: string) => {
+      if (!userId) return;
+      await queryClient.cancelQueries({ queryKey: ["workspace-notifications", userId] });
+      const prev = queryClient.getQueryData<{ rows: NotificationRow[]; schemaMissing: boolean }>([
+        "workspace-notifications",
+        userId,
+      ]);
+      if (prev) {
+        queryClient.setQueryData(["workspace-notifications", userId], {
+          ...prev,
+          rows: prev.rows.map((n) => (n.id === id ? { ...n, is_read: true } : n)),
+        });
+      }
+      return { prev };
+    },
+    onError: (_err, _id, ctx) => {
+      if (userId && ctx?.prev) {
+        queryClient.setQueryData(["workspace-notifications", userId], ctx.prev);
+      }
+    },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["workspace-notifications", userId] });
     },
@@ -597,6 +630,26 @@ export function useLibraryWorkspace() {
         .eq("user_id", userId)
         .eq("is_read", false);
       if (error) throw error;
+    },
+    onMutate: async () => {
+      if (!userId) return;
+      await queryClient.cancelQueries({ queryKey: ["workspace-notifications", userId] });
+      const prev = queryClient.getQueryData<{ rows: NotificationRow[]; schemaMissing: boolean }>([
+        "workspace-notifications",
+        userId,
+      ]);
+      if (prev) {
+        queryClient.setQueryData(["workspace-notifications", userId], {
+          ...prev,
+          rows: prev.rows.map((n) => ({ ...n, is_read: true })),
+        });
+      }
+      return { prev };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (userId && ctx?.prev) {
+        queryClient.setQueryData(["workspace-notifications", userId], ctx.prev);
+      }
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["workspace-notifications", userId] });

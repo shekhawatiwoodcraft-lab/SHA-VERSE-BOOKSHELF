@@ -3,6 +3,7 @@ import { Plus } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useAppPromotions } from '@/hooks/useAppPromotions';
 import { buildStatusRingSegments, findFirstUnviewedIndex } from '@/lib/promotions/statusRing';
+import { getAppLogoRingMode, shouldShowAppLogoPlus } from '@/lib/promotions/logoDisplay';
 import AppPromotionViewer from './AppPromotionViewer';
 import CreatePromotionDialog from './CreatePromotionDialog';
 import PromoteWithUsSheet from './PromoteWithUsSheet';
@@ -32,6 +33,8 @@ const AppLogoStatusRing = ({
   const gradientId = useId();
 
   const ring = buildStatusRingSegments(promotions, viewedIds);
+  const ringMode = getAppLogoRingMode(ring.hasActive);
+  const effectiveShowPlus = shouldShowAppLogoPlus({ showPlus, isAppOwner });
   const statusState = ring.hasUnviewed
     ? ring.viewedCount > 0
       ? 'partial'
@@ -43,7 +46,7 @@ const AppLogoStatusRing = ({
   const handlePlusClick = () => {
     if (isAppOwner) {
       setCreateOpen(true);
-    } else {
+    } else if (effectiveShowPlus) {
       setPromoteOpen(true);
     }
   };
@@ -52,7 +55,7 @@ const AppLogoStatusRing = ({
     if (hasActive) {
       setInitialSlideIndex(findFirstUnviewedIndex(promotions, viewedIds));
       setViewerOpen(true);
-    } else if (showPlus) {
+    } else if (effectiveShowPlus) {
       handlePlusClick();
     }
   };
@@ -62,10 +65,10 @@ const AppLogoStatusRing = ({
       <div className={cn('relative inline-flex items-center justify-center', className)}>
         <div
           onClick={handleLogoClick}
-          role={hasActive || showPlus ? 'button' : undefined}
-          tabIndex={hasActive || showPlus ? 0 : undefined}
+          role={hasActive || effectiveShowPlus ? 'button' : undefined}
+          tabIndex={hasActive || effectiveShowPlus ? 0 : undefined}
           onKeyDown={(e) => {
-            if ((hasActive || showPlus) && (e.key === 'Enter' || e.key === ' ')) {
+            if ((hasActive || effectiveShowPlus) && (e.key === 'Enter' || e.key === ' ')) {
               e.preventDefault();
               handleLogoClick();
             }
@@ -73,21 +76,30 @@ const AppLogoStatusRing = ({
           aria-label={
             hasActive
               ? 'View status updates'
-              : showPlus
+              : effectiveShowPlus
               ? isAppOwner
                 ? 'Update app status'
                 : 'Promote on Sha-Verse'
               : alt
           }
           data-status-state={statusState}
+          data-ring-mode={ringMode}
           className={cn(
-            'relative rounded-full block transition-transform select-none',
+            'relative rounded-full block transition-transform select-none group',
             size,
-            (hasActive || showPlus) && 'cursor-pointer hover:scale-105',
+            (hasActive || effectiveShowPlus) && 'cursor-pointer hover:scale-105',
             ring.hasUnviewed && 'shadow-[0_0_12px_rgba(236,72,153,0.45)]',
           )}
         >
-          {ring.hasActive && (
+          {ringMode === 'profile-idle' && (
+            <div
+              aria-hidden="true"
+              data-testid="app-logo-idle-ring"
+              className="absolute -inset-0.5 bg-gradient-to-r from-pink-600 to-purple-600 rounded-full opacity-75 group-hover:opacity-100 blur-[2px] transition duration-200 pointer-events-none"
+            />
+          )}
+
+          {ringMode === 'status' && (
             <svg
               viewBox="0 0 40 40"
               aria-hidden="true"
@@ -137,14 +149,16 @@ const AppLogoStatusRing = ({
           <div
             className={cn(
               'rounded-full overflow-hidden bg-background',
-              ring.hasActive ? 'absolute inset-[4px]' : 'w-full h-full',
+              ringMode === 'status'
+                ? 'absolute inset-[4px]'
+                : 'relative w-full h-full border-2 border-background',
             )}
           >
             <img src={src} alt={alt} className="w-full h-full object-cover" draggable={false} />
           </div>
         </div>
 
-        {showPlus && (
+        {effectiveShowPlus && (
           <button
             type="button"
             onClick={(e) => {
@@ -174,7 +188,7 @@ const AppLogoStatusRing = ({
         <CreatePromotionDialog open={createOpen} onOpenChange={setCreateOpen} />
       )}
 
-      {!isAppOwner && promoteOpen && (
+      {!isAppOwner && effectiveShowPlus && promoteOpen && (
         <PromoteWithUsSheet open={promoteOpen} onOpenChange={setPromoteOpen} />
       )}
     </>

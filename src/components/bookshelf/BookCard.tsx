@@ -34,7 +34,7 @@ const BookCardComponent = ({ book, rankBadge }: BookCardProps) => {
 
   return (
     <Card
-      className="overflow-hidden cursor-pointer group hover:shadow-glow transition-all"
+      className="min-w-0 overflow-hidden cursor-pointer group hover:shadow-glow transition-all"
       onClick={handleBookOpen}
       role="article"
       aria-label={`Book: ${book.title} by ${book.author}`}
@@ -57,6 +57,7 @@ const BookCardComponent = ({ book, rankBadge }: BookCardProps) => {
         )}
         {book.cover_url ? (
           <img
+            key={book.cover_url}
             src={book.cover_url}
             alt={book.title}
             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
@@ -86,8 +87,8 @@ const BookCardComponent = ({ book, rankBadge }: BookCardProps) => {
       </div>
 
       {/* Book Info */}
-      <div className="p-2 sm:p-3">
-        <h3 className="font-semibold text-xs sm:text-sm mb-0.5 sm:mb-1 line-clamp-2">
+      <div className="p-2 sm:p-3 min-w-0 overflow-hidden">
+        <h3 className="font-semibold text-xs sm:text-sm mb-0.5 sm:mb-1 line-clamp-2 break-words">
           {book.title}
         </h3>
         <p className="text-[10px] sm:text-xs text-muted-foreground mb-1.5 sm:mb-2 truncate">
@@ -102,17 +103,17 @@ const BookCardComponent = ({ book, rankBadge }: BookCardProps) => {
               e.stopPropagation();
               navigate(`/bookshelf/channel/${book.channel!.id}`);
             }}
-            className="flex items-center gap-1.5 focus:outline-none hover:text-primary transition-colors focus-visible:ring focus-visible:ring-primary/40 rounded cursor-pointer"
+            className="flex items-center gap-1.5 w-full max-w-full min-w-0 overflow-hidden text-left focus:outline-none hover:text-primary transition-colors focus-visible:ring focus-visible:ring-primary/40 rounded cursor-pointer"
             title={`Visit ${book.channel.name}`}
             aria-label={`Visit ${book.channel.name}`}
           >
-            <Avatar className="w-4 h-4 sm:w-5 sm:h-5">
-              <AvatarImage src={book.channel.avatar_url || ""} />
+            <Avatar className="w-4 h-4 sm:w-5 sm:h-5 shrink-0">
+              <AvatarImage key={book.channel.avatar_url || "empty"} src={book.channel.avatar_url || ""} />
               <AvatarFallback className="text-[8px]">
                 {book.channel.name.charAt(0)}
               </AvatarFallback>
             </Avatar>
-            <span className="text-[10px] sm:text-xs text-muted-foreground truncate">
+            <span className="text-[10px] sm:text-xs text-muted-foreground truncate min-w-0 flex-1">
               {book.channel.name}
             </span>
           </button>
@@ -133,15 +134,22 @@ const BookCardComponent = ({ book, rankBadge }: BookCardProps) => {
   );
 };
 
-// Memoize to prevent unnecessary re-renders
+// Memoize to prevent unnecessary re-renders while updating live metadata, channel, and counters
 export default memo(BookCardComponent, (prevProps, nextProps) => {
   return (
     prevProps.rankBadge === nextProps.rankBadge &&
     prevProps.book.id === nextProps.book.id &&
     prevProps.book.title === nextProps.book.title &&
     prevProps.book.author === nextProps.book.author &&
+    prevProps.book.pages === nextProps.book.pages &&
     prevProps.book.views_count === nextProps.book.views_count &&
     prevProps.book.likes_count === nextProps.book.likes_count &&
-    prevProps.book.cover_url === nextProps.book.cover_url
+    prevProps.book.comments_count === nextProps.book.comments_count &&
+    prevProps.book.rating_avg === nextProps.book.rating_avg &&
+    prevProps.book.rating_count === nextProps.book.rating_count &&
+    prevProps.book.cover_url === nextProps.book.cover_url &&
+    prevProps.book.channel?.id === nextProps.book.channel?.id &&
+    prevProps.book.channel?.name === nextProps.book.channel?.name &&
+    prevProps.book.channel?.avatar_url === nextProps.book.channel?.avatar_url
   );
 });

@@ -23,7 +23,12 @@ import {
 } from "./src/lib/ai/freeTranslate";
 import { resolveSupabaseConfig } from "./src/integrations/supabase/config";
 import { verifyJwtWithJwks, type JwkKeyRecord } from "./src/lib/ai/jwtVerify";
-import { resolveCorsOrigin } from "./src/lib/ai/apiBase";
+import { getAllowedCorsOrigins, resolveCorsOrigin } from "./src/lib/ai/apiBase";
+import {
+  registerStatusViewRoutes,
+  type StatusViewsBackendExecutor,
+  type StrictAuthResult,
+} from "./src/lib/promotions/statusViewsApi";
 
 const PORT = Number(process.env.PORT || 3000);
 const SUPABASE_ENABLED = true;
@@ -280,6 +285,266 @@ async function verifyCallerAuth(req: Request): Promise<{ ok: boolean; callerId: 
   return { ok: true, callerId: tokenHash.slice(0, 12) };
 }
 
+/**
+ * Strict JWT verification for identity-sensitive endpoints (/api/statuses/*).
+ * Unlike guest-tolerant AI endpoints, invalid or expired Bearer tokens MUST be
+ * rejected with 401 rather than silently downgraded to anonymous.
+ */
+async function verifyStrictAuth(req: Request): Promise<StrictAuthResult> {
+  const rawAuth = req.headers.authorization;
+  if (!rawAuth || !rawAuth.trim()) {
+    return { authenticated: false };
+  }
+
+  if (!rawAuth.startsWith("Bearer ")) {
+    return { authenticated: false, error: "Invalid Authorization header format" };
+  }
+
+  const token = rawAuth.slice(7).trim();
+  if (!token) {
+    return { authenticated: false, error: "Empty Bearer token" };
+  }
+
+  if (!SUPABASE_AUTH_CONFIGURED) {
+    return { authenticated: false, error: "Authentication service unavailable" };
+  }
+
+  const tokenHash = sha256(token);
+  const now = Date.now();
+  const cached = verifiedAuthCache.get(tokenHash);
+  if (cached && cached.expiresAt > now) {
+    return { authenticated: true, userId: cached.callerId, token };
+  }
+  if (cached) {
+    verifiedAuthCache.delete(tokenHash);
+  }
+
+  try {
+    const jwks = await getSupabaseJwks();
+    if (jwks.length > 0) {
+      const jwksCheck = verifyJwtWithJwks(token, jwks);
+      if (jwksCheck.valid && jwksCheck.claims?.sub) {
+        const userId = jwksCheck.claims.sub;
+        setBoundedCache(
+          verifiedAuthCache,
+          tokenHash,
+          { callerId: userId, expiresAt: now + AUTH_CACHE_TTL_MS },
+          MAX_AUTH_CACHE,
+        );
+        return { authenticated: true, userId, token };
+      }
+      if (jwksCheck.reason && jwksCheck.reason !== "signing_key_not_found") {
+        return { authenticated: false, error: "Invalid or expired session token" };
+      }
+    }
+  } catch {
+    // Fall through to Supabase Auth API verification
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    const resp = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        apikey: SUPABASE_ANON_KEY,
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+
+    if (resp.ok) {
+      const user = (await resp.json()) as { id?: string };
+      if (user?.id) {
+        setBoundedCache(
+          verifiedAuthCache,
+          tokenHash,
+          { callerId: user.id, expiresAt: now + AUTH_CACHE_TTL_MS },
+          MAX_AUTH_CACHE,
+        );
+        return { authenticated: true, userId: user.id, token };
+      }
+    }
+    return { authenticated: false, error: "Invalid or expired session token" };
+  } catch {
+    return { authenticated: false, error: "Unable to verify session token" };
+  }
+}
+
+function createSupabaseStatusExecutor(): StatusViewsBackendExecutor {
+  const buildHeaders = (userToken?: string | null) => ({
+    "Content-Type": "application/json",
+    apikey: SUPABASE_ANON_KEY,
+    Authorization: `Bearer ${userToken || SUPABASE_ANON_KEY}`,
+  });
+
+  const isMissingRpcResponse = (status: number, body: { code?: string; message?: string } | null): boolean =>
+    status === 404 ||
+    body?.code === "PGRST202" ||
+    /could not find the function/i.test(String(body?.message || ""));
+
+  return {
+    async recordStatusView({ statusId, userId, userToken, anonymousDeviceId }) {
+      const resp = await fetch(`${SUPABASE_URL}/rest/v1/rpc/record_status_view`, {
+        method: "POST",
+        headers: buildHeaders(userToken),
+        body: JSON.stringify({
+          p_promotion_id: statusId,
+          p_anonymous_device_id: anonymousDeviceId,
+        }),
+      });
+
+      const rawText = await resp.text();
+      let parsed: Record<string, unknown> | null = null;
+      try {
+        parsed = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : null;
+      } catch {
+        parsed = null;
+      }
+
+      if (resp.ok && parsed && typeof parsed === "object") {
+        const success = Boolean(parsed.success);
+        const errMsg = typeof parsed.error === "string" ? parsed.error : undefined;
+        let httpStatus = 200;
+        if (!success) {
+          httpStatus = /expired/i.test(errMsg || "") ? 410 : /not found/i.test(errMsg || "") ? 404 : 400;
+        }
+        return {
+          httpStatus,
+          body: {
+            success,
+            counted: Boolean(parsed.counted),
+            status_id: String(parsed.status_id || statusId),
+            total_views: Number(parsed.total_views || 0),
+            identity_type: parsed.identity_type === "authenticated" ? "authenticated" : "anonymous",
+            message: typeof parsed.message === "string" ? parsed.message : undefined,
+            error: errMsg,
+          },
+        };
+      }
+
+      // Graceful backward-compatible path if the new RPC migration is pending on Supabase
+      if (isMissingRpcResponse(resp.status, parsed as { code?: string; message?: string } | null)) {
+        if (userToken && userId) {
+          const checkResp = await fetch(
+            `${SUPABASE_URL}/rest/v1/app_promotion_views?promotion_id=eq.${encodeURIComponent(statusId)}&viewer_id=eq.${encodeURIComponent(userId)}&select=id`,
+            { headers: buildHeaders(userToken) },
+          );
+          const alreadyRows = checkResp.ok ? ((await checkResp.json()) as Array<{ id: string }>) : [];
+          const alreadyViewed = Array.isArray(alreadyRows) && alreadyRows.length > 0;
+
+          const legacyResp = await fetch(`${SUPABASE_URL}/rest/v1/rpc/record_app_promotion_view`, {
+            method: "POST",
+            headers: buildHeaders(userToken),
+            body: JSON.stringify({ p_promotion_id: statusId }),
+          });
+          if (legacyResp.ok) {
+            const legacyTotal = Number(await legacyResp.json()) || 0;
+            return {
+              httpStatus: 200,
+              body: {
+                success: true,
+                counted: !alreadyViewed,
+                status_id: statusId,
+                total_views: legacyTotal,
+                identity_type: "authenticated",
+                message: alreadyViewed
+                  ? "Status already viewed by this identity"
+                  : "View registered successfully",
+              },
+            };
+          }
+        }
+
+        return {
+          httpStatus: 503,
+          body: {
+            success: false,
+            counted: false,
+            status_id: statusId,
+            total_views: 0,
+            code: "MIGRATION_PENDING",
+            error: "Status view tracking SQL migration is pending on Supabase",
+          },
+        };
+      }
+
+      return {
+        httpStatus: resp.status >= 400 ? resp.status : 500,
+        body: {
+          success: false,
+          counted: false,
+          status_id: statusId,
+          total_views: 0,
+          error:
+            (parsed && typeof parsed.message === "string" ? parsed.message : undefined) ||
+            "Failed to record status view",
+        },
+      };
+    },
+
+    async getViewedStatusIds({ userId, userToken, anonymousDeviceId }) {
+      const resp = await fetch(`${SUPABASE_URL}/rest/v1/rpc/get_my_status_views`, {
+        method: "POST",
+        headers: buildHeaders(userToken),
+        body: JSON.stringify({
+          p_anonymous_device_id: anonymousDeviceId,
+        }),
+      });
+
+      if (resp.ok) {
+        const data = (await resp.json()) as unknown;
+        return Array.isArray(data) ? data.filter((v): v is string => typeof v === "string") : [];
+      }
+
+      if (userId && userToken) {
+        const fallbackResp = await fetch(
+          `${SUPABASE_URL}/rest/v1/app_promotion_views?viewer_id=eq.${encodeURIComponent(userId)}&select=promotion_id`,
+          { headers: buildHeaders(userToken) },
+        );
+        if (fallbackResp.ok) {
+          const rows = (await fallbackResp.json()) as Array<{ promotion_id?: string }>;
+          return Array.isArray(rows)
+            ? rows.map((r) => r.promotion_id).filter((v): v is string => typeof v === "string")
+            : [];
+        }
+      }
+
+      return [];
+    },
+
+    async reconcileAnonymousViews({ userToken, anonymousDeviceId }) {
+      const resp = await fetch(`${SUPABASE_URL}/rest/v1/rpc/reconcile_anonymous_status_views`, {
+        method: "POST",
+        headers: buildHeaders(userToken),
+        body: JSON.stringify({
+          p_anonymous_device_id: anonymousDeviceId,
+        }),
+      });
+      if (!resp.ok) {
+        return 0;
+      }
+      const count = Number(await resp.json());
+      return Number.isFinite(count) ? count : 0;
+    },
+
+    async getAuthoritativeStatusViews({ statusId }) {
+      const resp = await fetch(
+        `${SUPABASE_URL}/rest/v1/app_promotions?id=eq.${encodeURIComponent(statusId)}&select=id,views_count`,
+        { headers: buildHeaders(null) },
+      );
+      if (!resp.ok) {
+        return { found: false, total_views: 0 };
+      }
+      const rows = (await resp.json()) as Array<{ id: string; views_count?: number }>;
+      if (!Array.isArray(rows) || rows.length === 0) {
+        return { found: false, total_views: 0 };
+      }
+      return { found: true, total_views: Number(rows[0]?.views_count || 0) };
+    },
+  };
+}
+
 function mapAiError(err: unknown): { status: number; code: string; message: string } {
   const rawMsg = err instanceof Error ? err.message : String(err || "Unknown AI error");
   const status = Number((err as { status?: number })?.status || 0);
@@ -322,14 +587,33 @@ async function startServer() {
     res.setHeader("Vary", "Origin");
     if (allowedOrigin) {
       res.setHeader("Access-Control-Allow-Origin", allowedOrigin);
+      res.setHeader("Access-Control-Allow-Credentials", "true");
       res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+      res.setHeader(
+        "Access-Control-Allow-Headers",
+        "Content-Type, Authorization, X-Requested-With, x-sv-device-token",
+      );
+      res.setHeader("Access-Control-Expose-Headers", "X-SV-Device-Token");
       res.setHeader("Access-Control-Max-Age", "86400");
     }
     if (req.method === "OPTIONS") {
       return res.status(204).end();
     }
     next();
+  });
+
+  const deviceSigningSecret =
+    process.env.DEVICE_ID_SECRET?.trim() ||
+    process.env.SUPABASE_SECRET_KEY?.trim() ||
+    crypto.randomBytes(32).toString("hex");
+
+  registerStatusViewRoutes(app, {
+    verifyStrictAuth,
+    checkRateLimit,
+    deviceSigningSecret,
+    getAllowedOrigins: () =>
+      getAllowedCorsOrigins(process.env.APP_URL, process.env.CORS_ALLOWED_ORIGINS),
+    executor: createSupabaseStatusExecutor(),
   });
 
   // AI service health & capability advertisement (no secrets exposed)

@@ -59,6 +59,9 @@ import { BOOK_CATEGORIES } from "@/lib/constants/bookshelf";
 import { NativeAdSlot, SponsoredBookCard } from "@/components/ads";
 import AppLogoStatusRing from "@/components/promotions/AppLogoStatusRing";
 import { BOOK_PUBLIC_COLUMNS } from "@/lib/constants/bookshelf";
+import { useRealtimeScope } from "@/hooks/useRealtimeScope";
+import { isSchemaMissingError } from "@/integrations/supabase/config";
+import type { NotificationRow } from "@/hooks/useLibraryWorkspace";
 
 
 
@@ -69,6 +72,31 @@ const Bookshelf = () => {
   const { user, signOut } = useAuth();
   const { isAppOwner } = useAppOwner();
   const profileMenu = getProfileMenuVisibility(isAppOwner);
+
+  useRealtimeScope([
+    "global:books",
+    "profiles:public",
+    user?.id ? `user:${user.id}` : null,
+  ]);
+
+  const { data: workspaceNotifications } = useQuery({
+    queryKey: ["workspace-notifications", user?.id],
+    enabled: !!user?.id,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("notifications" as never)
+        .select("*")
+        .eq("user_id", user!.id)
+        .order("created_at", { ascending: false })
+        .limit(50);
+      if (error) {
+        if (isSchemaMissingError(error)) return { rows: [] as NotificationRow[], schemaMissing: true };
+        throw error;
+      }
+      return { rows: (data || []) as NotificationRow[], schemaMissing: false };
+    },
+  });
+  const unreadNotificationCount = (workspaceNotifications?.rows ?? []).filter((n) => !n.is_read).length;
 
 
 
@@ -379,7 +407,7 @@ const Bookshelf = () => {
                       >
                         <div className="absolute -inset-0.5 bg-gradient-to-r from-pink-600 to-purple-600 rounded-full opacity-75 group-hover:opacity-100 blur-[2px] transition duration-200"></div>
                         <Avatar className="w-9 h-9 border-2 border-background relative">
-                          <AvatarImage src={userChannel.avatar_url || ""} className="object-cover" />
+                          <AvatarImage key={userChannel.avatar_url || "empty"} src={userChannel.avatar_url || ""} className="object-cover" />
                           <AvatarFallback className="bg-gradient-to-br from-indigo-500 to-purple-500 text-white text-xs">
                             {userChannel.name.charAt(0)}
                           </AvatarFallback>
@@ -399,10 +427,17 @@ const Bookshelf = () => {
                       {profileMenu.showLibraryWorkspace && (
                         <DropdownMenuItem
                           onSelect={() => navigate("/dashboard")}
-                          className="cursor-pointer"
+                          className="cursor-pointer justify-between"
                         >
-                          <LayoutDashboard className="w-4 h-4 mr-2" />
-                          Library Workspace
+                          <span className="flex items-center">
+                            <LayoutDashboard className="w-4 h-4 mr-2" />
+                            Library Workspace
+                          </span>
+                          {unreadNotificationCount > 0 && (
+                            <Badge variant="secondary" className="ml-2 h-5 px-1.5 text-[10px]">
+                              {unreadNotificationCount}
+                            </Badge>
+                          )}
                         </DropdownMenuItem>
                       )}
                       {profileMenu.showAccountSettings && (
@@ -653,7 +688,7 @@ const Bookshelf = () => {
                     >
                       <div className="w-12 h-16 flex-shrink-0 rounded overflow-hidden bg-gradient-primary">
                         {book.cover_url ? (
-                          <img src={book.cover_url} alt={book.title} className="w-full h-full object-cover" />
+                          <img key={book.cover_url} src={book.cover_url} alt={book.title} className="w-full h-full object-cover" />
                         ) : (
                           <div className="w-full h-full flex items-center justify-center">
                             <Book className="w-5 h-5 text-white" />
@@ -834,7 +869,7 @@ const Bookshelf = () => {
                         </span>
                         <div className="w-12 h-16 flex-shrink-0 rounded overflow-hidden bg-gradient-primary">
                           {book.cover_url ? (
-                            <img src={book.cover_url} alt={book.title} className="w-full h-full object-cover" />
+                            <img key={book.cover_url} src={book.cover_url} alt={book.title} className="w-full h-full object-cover" />
                           ) : (
                             <div className="w-full h-full flex items-center justify-center">
                               <Book className="w-5 h-5 text-white" />
@@ -1130,6 +1165,7 @@ const Bookshelf = () => {
                               <div className="relative aspect-[2/3] bg-gradient-primary overflow-hidden">
                                 {item.book.cover_url ? (
                                   <img
+                                    key={item.book.cover_url}
                                     src={item.book.cover_url}
                                     alt={item.book.title}
                                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
@@ -1200,7 +1236,7 @@ const Bookshelf = () => {
                             >
                               <div className="w-16 h-24 flex-shrink-0 rounded-lg overflow-hidden bg-gradient-primary">
                                 {item.book.cover_url ? (
-                                  <img src={item.book.cover_url} alt={item.book.title} className="w-full h-full object-cover" />
+                                  <img key={item.book.cover_url} src={item.book.cover_url} alt={item.book.title} className="w-full h-full object-cover" />
                                 ) : (
                                   <div className="w-full h-full flex items-center justify-center">
                                     <Book className="w-6 h-6 text-white" />

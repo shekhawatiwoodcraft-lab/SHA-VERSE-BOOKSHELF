@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useTheme } from "next-themes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -22,6 +23,7 @@ import {
 import { useToast } from "@/components/ui/use-toast";
 import {
   ArrowLeft,
+  Camera,
   Laptop,
   Loader2,
   Lock,
@@ -38,6 +40,11 @@ import { supabase } from "@/integrations/supabase/client";
 import { isSchemaMissingError } from "@/integrations/supabase/config";
 import { getCurrentDeviceToken } from "@/lib/sessionTracker";
 import type { UserSessionRow } from "@/hooks/useLibraryWorkspace";
+import { compressImage } from "@/lib/media/compressImage";
+import { resolveSafeImageUploadMeta } from "@/lib/media/uploadMeta";
+import { useRealtimeScope } from "@/hooks/useRealtimeScope";
+import { realtimeManager } from "@/lib/realtime/realtimeManager";
+import { getSafeReplacedStoragePath } from "@/lib/realtime/cachePatchers";
 
 export default function Settings() {
   const navigate = useNavigate();
@@ -51,6 +58,9 @@ export default function Settings() {
   const [bio, setBio] = useState("");
   const [location, setLocation] = useState("");
   const [website, setWebsite] = useState("");
+  const [avatarPreview, setAvatarPreview] = useState("");
+  const [avatarFile, setAvatarFile] = useState<File | null>(null);
+  const avatarInputRef = useRef<HTMLInputElement>(null);
   const [savingProfile, setSavingProfile] = useState(false);
 
   const [newPassword, setNewPassword] = useState("");
@@ -64,13 +74,15 @@ export default function Settings() {
 
   const currentDeviceToken = typeof window !== "undefined" ? getCurrentDeviceToken() : "";
 
+  useRealtimeScope([user?.id ? `user:${user.id}` : null, "profiles:public"]);
+
   const profileQuery = useQuery({
     queryKey: ["settings-profile", user?.id],
     enabled: !!user?.id,
     queryFn: async () => {
       const { data, error } = await supabase
         .from("profiles")
-        .select("id, username, display_name, bio, location, website, provider")
+        .select("id, username, display_name, bio, location, website, avatar_url, provider")
         .eq("id", user!.id)
         .maybeSingle();
       if (error) {
@@ -105,8 +117,22 @@ export default function Settings() {
       setBio(profileQuery.data.bio || "");
       setLocation(profileQuery.data.location || "");
       setWebsite(profileQuery.data.website || "");
+      setAvatarPreview(profileQuery.data.avatar_url || "");
     }
   }, [profileQuery.data]);
+
+  const handleAvatarFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setAvatarFile(file);
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      if (typeof reader.result === "string") {
+        setAvatarPreview(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -117,7 +143,26 @@ export default function Settings() {
     }
     setSavingProfile(true);
     try {
-      const { error } = await supabase
+      const previousAvatarUrl = profileQuery.data?.avatar_url;
+      let nextAvatarUrl: string | undefined;
+
+      if (avatarFile) {
+        const compressed = await compressImage(avatarFile);
+        const { ext, contentType } = resolveSafeImageUploadMeta(compressed);
+        const filePath = `${user.id}/profile_${Date.now()}.${ext}`;
+        const { error: uploadError } = await supabase.storage
+          .from("avatars")
+          .upload(filePath, compressed, {
+            contentType,
+            cacheControl: "3600",
+            upsert: true,
+          });
+        if (uploadError) throw uploadError;
+        const { data: pub } = supabase.storage.from("avatars").getPublicUrl(filePath);
+        nextAvatarUrl = pub.publicUrl;
+      }
+
+      const { data: updatedProfile, error } = await supabase
         .from("profiles")
         .update({
           display_name: displayName.trim(),
@@ -125,9 +170,41 @@ export default function Settings() {
           bio: bio.trim() || null,
           location: location.trim() || null,
           website: website.trim() || null,
+          ...(nextAvatarUrl ? { avatar_url: nextAvatarUrl } : {}),
         })
-        .eq("id", user.id);
+        .eq("id", user.id)
+        .select("id, username, display_name, bio, location, website, avatar_url")
+        .single();
       if (error) throw error;
+
+      if (nextAvatarUrl) {
+        setAvatarFile(null);
+        setAvatarPreview(nextAvatarUrl);
+        const oldAvatarPath = getSafeReplacedStoragePath({
+          oldUrl: previousAvatarUrl,
+          newUrl: nextAvatarUrl,
+          bucket: "avatars",
+          userId: user.id,
+        });
+        if (oldAvatarPath) {
+          try {
+            await supabase.storage.from("avatars").remove([oldAvatarPath]);
+          } catch {
+            // Best-effort cleanup
+          }
+        }
+      }
+
+      if (updatedProfile) {
+        realtimeManager.applyProfileUpdate({
+          id: user.id,
+          username: updatedProfile.username,
+          display_name: updatedProfile.display_name,
+          bio: updatedProfile.bio,
+          avatar_url: updatedProfile.avatar_url,
+        });
+      }
+
       toast({ title: "Profile Updated", description: "Your account profile has been saved." });
       void queryClient.invalidateQueries({ queryKey: ["settings-profile", user.id] });
     } catch (err) {
@@ -254,7 +331,54 @@ export default function Settings() {
             <UserIcon className="w-4 h-4 text-primary" />
             Profile Information
           </h2>
-          <form onSubmit={handleSaveProfile} className="space-y-3">
+          <form onSubmit={handleSaveProfile} className="space-y-4">
+            <div className="flex items-center gap-4">
+              <div
+                className="relative group cursor-pointer shrink-0"
+                onClick={() => avatarInputRef.current?.click()}
+                role="button"
+                tabIndex={0}
+                aria-label="Change profile picture"
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    avatarInputRef.current?.click();
+                  }
+                }}
+              >
+                <Avatar className="w-16 h-16 border-2 border-border">
+                  <AvatarImage key={avatarPreview || "no-avatar"} src={avatarPreview || ""} className="object-cover" />
+                  <AvatarFallback className="text-lg">
+                    {(displayName || username || "U").charAt(0).toUpperCase()}
+                  </AvatarFallback>
+                </Avatar>
+                <div className="absolute inset-0 bg-black/40 rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+                  <Camera className="w-5 h-5 text-white" />
+                </div>
+                <input
+                  ref={avatarInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleAvatarFileSelect}
+                  className="hidden"
+                />
+              </div>
+              <div className="space-y-1">
+                <p className="text-sm font-medium">Profile Photo</p>
+                <p className="text-xs text-muted-foreground">
+                  Updates live across comments, reviews, and your account.
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => avatarInputRef.current?.click()}
+                >
+                  {avatarFile ? "Photo Selected" : "Upload Photo"}
+                </Button>
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label htmlFor="settings-display-name">Display Name</Label>

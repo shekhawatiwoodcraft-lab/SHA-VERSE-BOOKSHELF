@@ -34,6 +34,7 @@ import { isNativeAdsSupported } from "@/lib/ads/native/bridge";
 import { BOOK_PUBLIC_COLUMNS } from "@/lib/constants/bookshelf";
 import { useRegisterBackOverlay, useSmartBack } from "@/lib/navigation";
 import { isSchemaMissingError } from "@/integrations/supabase/config";
+import { useRealtimeScope } from "@/hooks/useRealtimeScope";
 
 // BookDetail page component
 const BookDetail = () => {
@@ -120,91 +121,11 @@ const BookDetail = () => {
   });
 
 
-  // Setup Realtime Subscriptions for ALL live stats
-  useEffect(() => {
-    if (!bookId) return;
-
-    // Master realtime channel — listens to books, likes, ratings, subscriptions, comments
-    const realtimeChannel = supabase
-      .channel(`book-detail-realtime-${bookId}-${Math.random().toString(36).slice(2, 10)}`)
-
-      // 1. Book row itself (views, likes_count, downloads_count, rating_avg etc)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'books', filter: `id=eq.${bookId}` },
-        () => {
-          queryClient.invalidateQueries({ queryKey: ["book", bookId] });
-        }
-      )
-      // 2. Likes on this book — refresh like status & count
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'likes', filter: `book_id=eq.${bookId}` },
-        () => {
-          queryClient.invalidateQueries({ queryKey: ["book-liked", bookId] });
-          queryClient.invalidateQueries({ queryKey: ["book", bookId] });
-        }
-      )
-      // 3. Ratings on this book — refresh rating aggregates
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'book_ratings', filter: `book_id=eq.${bookId}` },
-        () => {
-          queryClient.invalidateQueries({ queryKey: ["book-ratings", bookId] });
-          queryClient.invalidateQueries({ queryKey: ["book-user-rating", bookId] });
-          queryClient.invalidateQueries({ queryKey: ["book", bookId] });
-        }
-      )
-      // 4. Comments on this book — refresh comment count
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'comments', filter: `book_id=eq.${bookId}` },
-        () => {
-          queryClient.invalidateQueries({ queryKey: ["book-comments", bookId] });
-          queryClient.invalidateQueries({ queryKey: ["book", bookId] });
-        }
-      )
-      .subscribe();
-
-    // Channel-level realtime (subscriber count, channel books metrics)
-    let channelRealtimeSub: any = null;
-    if (channelId) {
-      channelRealtimeSub = supabase
-        .channel(`book-channel-realtime-${channelId}-${Math.random().toString(36).slice(2, 10)}`)
-        // Channel row updates (subscriber_count changes)
-        .on(
-          'postgres_changes',
-          { event: 'UPDATE', schema: 'public', table: 'channels', filter: `id=eq.${channelId}` },
-          () => {
-            queryClient.invalidateQueries({ queryKey: ["book", bookId] });
-            queryClient.invalidateQueries({ queryKey: ["channelMetrics", channelId] });
-          }
-        )
-        // All books in this channel (for channel metrics: total views, downloads etc)
-        .on(
-          'postgres_changes',
-          { event: '*', schema: 'public', table: 'books', filter: `channel_id=eq.${channelId}` },
-          () => {
-            queryClient.invalidateQueries({ queryKey: ["channelMetrics", channelId] });
-          }
-        )
-        // Subscriptions to this channel (subscriber count live)
-        .on(
-          'postgres_changes',
-          { event: '*', schema: 'public', table: 'subscriptions', filter: `channel_id=eq.${channelId}` },
-          () => {
-            queryClient.invalidateQueries({ queryKey: ["book", bookId] });
-            queryClient.invalidateQueries({ queryKey: ["channelMetrics", channelId] });
-          }
-        )
-        .subscribe();
-    }
-
-    return () => {
-      supabase.removeChannel(realtimeChannel);
-      if (channelRealtimeSub) supabase.removeChannel(channelRealtimeSub);
-    };
-  }, [book?.channel?.id, bookId, queryClient]);
+  useRealtimeScope([
+    bookId ? `book:${bookId}` : null,
+    channelId ? `channel:${channelId}` : null,
+    "profiles:public",
+  ]);
 
   // Track view when book is loaded — deduplicated per 30-min session window
   useEffect(() => {
@@ -411,7 +332,7 @@ const BookDetail = () => {
           <div className="flex-shrink-0 mx-auto sm:mx-0">
             <div className="w-48 h-72 rounded-xl overflow-hidden shadow-2xl bg-gradient-primary">
               {book.cover_url ? (
-                <img src={book.cover_url} alt={book.title} className="w-full h-full object-cover" />
+                <img key={book.cover_url} src={book.cover_url} alt={book.title} className="w-full h-full object-cover" />
               ) : (
                 <div className="w-full h-full flex items-center justify-center">
                   <Book className="w-16 h-16 text-white" />
@@ -433,7 +354,7 @@ const BookDetail = () => {
                   onClick={() => navigate(`/bookshelf/channel/${book.channel.id}`)}
                 >
                   <Avatar className="w-10 h-10">
-                    <AvatarImage src={book.channel.avatar_url || ""} />
+                    <AvatarImage key={book.channel.avatar_url || "empty"} src={book.channel.avatar_url || ""} />
                     <AvatarFallback>{book.channel.name.charAt(0)}</AvatarFallback>
                   </Avatar>
                   <div>

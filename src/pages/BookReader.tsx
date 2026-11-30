@@ -86,6 +86,9 @@ import { isNativeAdsSupported } from "@/lib/ads/native/bridge";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { BOOK_PUBLIC_COLUMNS } from "@/lib/constants/bookshelf";
 import { appNavController, useRegisterBackOverlay, useSmartBack } from "@/lib/navigation";
+import { useRealtimeScope } from "@/hooks/useRealtimeScope";
+import { realtimeManager } from "@/lib/realtime/realtimeManager";
+import { resolveReaderSyncUpdate } from "@/lib/realtime/cachePatchers";
 
 const MOBILE_PANEL_BOTTOM_OFFSET = "calc(112px + env(safe-area-inset-bottom))";
 const MOBILE_PANEL_MAX_HEIGHT = "calc(70vh - env(safe-area-inset-bottom))";
@@ -139,7 +142,35 @@ const BookReader = () => {
   const lastDisplayPageRef = useRef<number | null>(null);
   const completedPagesRef = useRef(0);
 
-  const { data: book, isLoading } = useQuery({
+  const [pinnedBookSnapshot, setPinnedBookSnapshot] = useState<any>(null);
+  const [pinnedBookUrl, setPinnedBookUrl] = useState<string | null>(null);
+  const [pendingUpdatedFileUrl, setPendingUpdatedFileUrl] = useState<string | null>(null);
+  const [bookDeletedRemotely, setBookDeletedRemotely] = useState(false);
+  const [syncNoticeDismissed, setSyncNoticeDismissed] = useState(false);
+  const initialProgressRestoredBookIdRef = useRef<string | null>(null);
+
+  useRealtimeScope([bookId ? `book:${bookId}` : null]);
+
+  useEffect(() => {
+    setPinnedBookSnapshot(null);
+    setPinnedBookUrl(null);
+    setPendingUpdatedFileUrl(null);
+    setBookDeletedRemotely(false);
+    setSyncNoticeDismissed(false);
+    initialProgressRestoredBookIdRef.current = null;
+  }, [bookId]);
+
+  useEffect(() => {
+    if (!bookId) return;
+    return realtimeManager.onBookDeleted((deletedId) => {
+      if (deletedId === bookId) {
+        setBookDeletedRemotely(true);
+        setSyncNoticeDismissed(false);
+      }
+    });
+  }, [bookId]);
+
+  const { data: fetchedBook, isLoading } = useQuery({
     queryKey: ["book", bookId],
     queryFn: async () => {
       const { data, error } = await supabase
@@ -156,11 +187,32 @@ const BookReader = () => {
     enabled: !!bookId,
   });
 
+  useEffect(() => {
+    if (!fetchedBook || !bookId) return;
+    setPinnedBookSnapshot(fetchedBook);
+    if (!pinnedBookUrl && fetchedBook.book_url) {
+      setPinnedBookUrl(fetchedBook.book_url);
+      return;
+    }
+    const decision = resolveReaderSyncUpdate({
+      activeBookId: bookId,
+      pinnedBookUrl,
+      incomingBook: fetchedBook,
+    });
+    if (decision.action === "file_replaced" && decision.remoteUrl) {
+      setPendingUpdatedFileUrl(decision.remoteUrl);
+      setSyncNoticeDismissed(false);
+    }
+  }, [fetchedBook, bookId, pinnedBookUrl]);
+
+  const book = fetchedBook ?? pinnedBookSnapshot;
+  const activeFileUrl: string | null = pinnedBookUrl || book?.book_url || null;
+
   const { readingProgress, updateProgress } = useBookInteractions(bookId);
   const { bookmarks, addBookmark, removeBookmark, isPageBookmarked, getBookmarkForPage } = useReaderBookmarks(bookId);
   const saveProgressRef = useRef(updateProgress.mutate);
 
-  const fileType = getFileType(book?.book_url);
+  const fileType = getFileType(activeFileUrl);
 
   /* ------------------------------- Reader Mode ------------------------------ */
   // Reader Mode = reflowable text extracted from the PDF (default).
@@ -219,10 +271,10 @@ const BookReader = () => {
 
   const reflow = useReflowBook({
     bookId,
-    url: book?.book_url ?? undefined,
+    url: activeFileUrl ?? undefined,
     title: book?.title,
     author: book?.author,
-    enabled: (isReaderMode || aiExtractionRequested || pdfExtractionArmed) && fileType === "pdf" && !!book?.book_url,
+    enabled: (isReaderMode || aiExtractionRequested || pdfExtractionArmed) && fileType === "pdf" && !!activeFileUrl,
     ocr: true,
   });
 
@@ -457,13 +509,13 @@ const BookReader = () => {
       }
       return reflowBookRef.current ?? null;
     }
-    if (fileType === "epub" && book?.book_url && bookId) {
+    if (fileType === "epub" && activeFileUrl && bookId) {
       if (epubReflowBook && epubReflowBook.blocks.length > 0) return epubReflowBook;
       setEpubExtracting(true);
       try {
         const extracted = await extractEpubReflow({
           bookId,
-          url: book.book_url,
+          url: activeFileUrl,
           title: book.title,
           author: book.author ?? undefined,
         });
@@ -474,7 +526,7 @@ const BookReader = () => {
       }
     }
     return null;
-  }, [fileType, aiExtractionRequested, pdfExtractionArmed, hasTextBlocks, book?.book_url, book?.title, book?.author, bookId, epubReflowBook]);
+  }, [fileType, aiExtractionRequested, pdfExtractionArmed, hasTextBlocks, activeFileUrl, book?.title, book?.author, bookId, epubReflowBook]);
 
   // Load saved detected language and cached translation for current (bookId, targetLanguage, quality)
   useEffect(() => {
@@ -1998,10 +2050,18 @@ const BookReader = () => {
     saveProgressRef.current = updateProgress.mutate;
   }, [updateProgress.mutate]);
 
-  // Load saved progress
+  // Load saved progress ONCE per book open so live background sync never clobbers the reader's active page
   useEffect(() => {
-    const savedPage = readingProgress?.current_page;
-    const savedTotalPages = readingProgress?.total_pages;
+    if (!bookId || !readingProgress) return;
+    if (initialProgressRestoredBookIdRef.current === bookId) return;
+    if (lastSavedProgressRef.current) {
+      initialProgressRestoredBookIdRef.current = bookId;
+      return;
+    }
+    initialProgressRestoredBookIdRef.current = bookId;
+
+    const savedPage = readingProgress.current_page;
+    const savedTotalPages = readingProgress.total_pages;
 
     if (savedPage && savedPage > 0) {
       setCurrentPage(savedPage);
@@ -2014,7 +2074,7 @@ const BookReader = () => {
     if (savedPage && savedTotalPages) {
       lastSavedProgressRef.current = `${savedPage}:${savedTotalPages}`;
     }
-  }, [readingProgress]);
+  }, [bookId, readingProgress]);
 
   useEffect(() => {
     if (!totalPages && book?.pages && book.pages > 0) {
@@ -2297,7 +2357,7 @@ const BookReader = () => {
     });
   };
 
-  if (isLoading) {
+  if (isLoading && !book) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background">
         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary" />
@@ -2811,7 +2871,7 @@ const BookReader = () => {
                 <div className="mx-auto max-w-2xl">
                   <AudioSettingsPanel
                     bookId={book.id}
-                    hasReadableFile={(fileType === "pdf" || fileType === "epub") && !!book.book_url}
+                    hasReadableFile={(fileType === "pdf" || fileType === "epub") && !!activeFileUrl}
                     isPreparingBookText={reflow.status === "extracting" || epubExtracting}
                     preparingProgress={reflow.progress}
                     isPreparingTranslation={isPreparingTranslationForAudio}
@@ -3115,8 +3175,52 @@ const BookReader = () => {
         }}
       >
         <div className="relative w-full h-full overflow-hidden flex flex-col" style={{ backgroundColor: activeThemePalette.bg }}>
+          {!syncNoticeDismissed && (bookDeletedRemotely || pendingUpdatedFileUrl) && (
+            <div
+              className="shrink-0 flex justify-center pt-1.5 pb-1 px-3 z-30"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div
+                role="status"
+                className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 rounded-2xl border px-3 py-1 text-[11px] leading-snug shadow-sm backdrop-blur-sm max-w-[94vw]"
+                style={{
+                  backgroundColor: activeThemePalette.chromeBg,
+                  borderColor: activeThemePalette.border,
+                  color: activeThemePalette.text,
+                }}
+              >
+                <span className="opacity-90 text-center">
+                  {bookDeletedRemotely
+                    ? "Removed by author — reading session stays open"
+                    : "Updated file version available"}
+                </span>
+                {pendingUpdatedFileUrl && !bookDeletedRemotely && (
+                  <button
+                    type="button"
+                    className="font-semibold underline shrink-0"
+                    onClick={() => {
+                      setPinnedBookUrl(pendingUpdatedFileUrl);
+                      setPendingUpdatedFileUrl(null);
+                      setEpubReflowBook(null);
+                    }}
+                  >
+                    Reload File
+                  </button>
+                )}
+                <button
+                  type="button"
+                  aria-label="Dismiss sync notice"
+                  className="opacity-65 hover:opacity-100 shrink-0"
+                  onClick={() => setSyncNoticeDismissed(true)}
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Reader Mode — reflowable text extracted from the PDF, plus Translated / Bilingual modes. */}
-          {((isReaderMode || effectiveTranslationReadingMode !== "original") && book.book_url) && (
+          {((isReaderMode || effectiveTranslationReadingMode !== "original") && activeFileUrl) && (
             <>
               {!reflowNoticeDismissed && showControls && activeReflowBook && activeReflowBook.blocks.length > 0 && (
                 <div className="shrink-0 flex justify-center pt-1.5 pb-1 px-3 z-20" onClick={(e) => e.stopPropagation()}>
@@ -3340,7 +3444,7 @@ const BookReader = () => {
           )}
 
           {/* Original PDF Viewer — single scrollport owned by PDFViewer */}
-          {fileType === "pdf" && !isReaderMode && effectiveTranslationReadingMode === "original" && book.book_url && (
+          {fileType === "pdf" && !isReaderMode && effectiveTranslationReadingMode === "original" && activeFileUrl && (
             <div
               className="w-full h-full overflow-hidden"
               style={{
@@ -3348,8 +3452,8 @@ const BookReader = () => {
               }}
             >
               <PDFViewer
-                key={`${book.id}-${book.book_url}`}
-                url={book.book_url}
+                key={`${book.id}-${activeFileUrl}`}
+                url={activeFileUrl}
                 currentPage={currentPage}
                 onPageChange={setCurrentPage}
                 onTotalPagesChange={handleTotalPagesChange}
@@ -3368,14 +3472,15 @@ const BookReader = () => {
           )}
 
           {/* EPUB Viewer (original EPUB mode) */}
-          {fileType === "epub" && effectiveTranslationReadingMode === "original" && book.book_url && (
+          {fileType === "epub" && effectiveTranslationReadingMode === "original" && activeFileUrl && (
             <div
               ref={epubRef}
               className="w-full h-full block [&>div]:!h-full [&>div]:!min-h-[unset] [&_iframe]:!h-full"
               style={{ backgroundColor: activeThemePalette.bg }}
             >
               <EPUBViewer
-                url={book.book_url}
+                key={`${book.id}-${activeFileUrl}`}
+                url={activeFileUrl}
                 initialCfi={epubCfi}
                 onLocationChange={handleEpubLocationChange}
                 onTocExtracted={handleEpubTocExtracted}
@@ -3395,7 +3500,7 @@ const BookReader = () => {
           )}
 
           {/* No file fallback */}
-          {(fileType === "unknown" || !book.book_url) && (
+          {(fileType === "unknown" || !activeFileUrl) && (
             <div className="w-full h-full flex items-center justify-center p-4">
               <Card
                 className="p-8 sm:p-12 max-w-2xl w-full"

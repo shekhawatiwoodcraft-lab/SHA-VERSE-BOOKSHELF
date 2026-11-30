@@ -1,7 +1,10 @@
-import { useEffect, useMemo } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { BOOK_PUBLIC_COLUMNS } from "@/lib/constants/bookshelf";
+import { isSchemaMissingError } from "@/integrations/supabase/config";
+import { useRealtimeScope } from "@/hooks/useRealtimeScope";
+import { realtimeManager } from "@/lib/realtime/realtimeManager";
 import {
   buildAnalyticsTimeSeries,
   buildBookAnalyticsList,
@@ -20,20 +23,6 @@ import type {
 
 const EXTENDED_BOOK_COLUMNS =
   `${BOOK_PUBLIC_COLUMNS}, shares_count, saves_count, unique_views_count, reading_sessions_count, total_reading_seconds, pages_read_total, last_activity_at`;
-
-function isSchemaMissingError(err: any): boolean {
-  const code = String(err?.code || "");
-  const msg = String(err?.message || "");
-  return (
-    code === "42703" ||
-    code === "42P01" ||
-    code === "PGRST204" ||
-    code === "PGRST205" ||
-    /column .* does not exist/i.test(msg) ||
-    /relation .* does not exist/i.test(msg) ||
-    /Could not find the/i.test(msg)
-  );
-}
 
 async function fetchSingleBook(bookId: string): Promise<RawBookAnalyticsRecord & { channel?: any }> {
   const ext = await (supabase as any)
@@ -80,62 +69,13 @@ export function useBookAnalytics(options: {
   customEnd?: string;
 }) {
   const { bookId, preset = "all", customStart, customEnd } = options;
-  const queryClient = useQueryClient();
 
   const range = useMemo(
     () => resolveDateRange(preset, customStart, customEnd),
     [preset, customStart, customEnd],
   );
 
-  // Scoped Realtime + online recovery (1 subscription per bookId)
-  useEffect(() => {
-    if (!bookId) return;
-
-    const invalidate = () => {
-      queryClient.invalidateQueries({ queryKey: ["book-analytics-raw", bookId] });
-      queryClient.invalidateQueries({ queryKey: ["book", bookId] });
-      queryClient.invalidateQueries({ queryKey: ["books", "detail", bookId] });
-    };
-
-    const instanceSuffix = Math.random().toString(36).slice(2, 9);
-    const rt = supabase
-      .channel(`book-analytics-rt-${bookId}-${instanceSuffix}`)
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "books", filter: `id=eq.${bookId}` },
-        invalidate,
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "book_analytics_events", filter: `book_id=eq.${bookId}` },
-        invalidate,
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "likes", filter: `book_id=eq.${bookId}` },
-        invalidate,
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "book_comments", filter: `book_id=eq.${bookId}` },
-        invalidate,
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "saved_books", filter: `book_id=eq.${bookId}` },
-        invalidate,
-      )
-      .subscribe((status) => {
-        if (status === "SUBSCRIBED") invalidate();
-      });
-
-    window.addEventListener("online", invalidate);
-
-    return () => {
-      window.removeEventListener("online", invalidate);
-      supabase.removeChannel(rt);
-    };
-  }, [bookId, queryClient]);
+  useRealtimeScope([bookId ? `book:${bookId}` : null]);
 
   const rawQuery = useQuery({
     queryKey: ["book-analytics-raw", bookId],
@@ -253,7 +193,7 @@ export function useBookAnalytics(options: {
       };
     },
     enabled: !!bookId,
-    refetchInterval: 3000,
+    refetchInterval: () => (realtimeManager.getConnectionState() === "connected" ? false : 10000),
     refetchIntervalInBackground: false,
     refetchOnReconnect: true,
     staleTime: 1500,

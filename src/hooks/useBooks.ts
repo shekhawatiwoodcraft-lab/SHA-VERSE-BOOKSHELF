@@ -1,5 +1,4 @@
 import { useQueryClient, useMutation } from "@tanstack/react-query";
-import { useEffect } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { triggerImageCompression } from "@/lib/compressImage";
 import { compressImage } from "@/lib/media/compressImage";
@@ -9,6 +8,9 @@ import { useBookFeed, useTrendingBooks } from "./useBookFeeds";
 import { generateFileHash, checkBookDuplicate } from "@/modules/bookshelf/lib/fileHash";
 import { BOOK_PUBLIC_COLUMNS } from "@/lib/constants/bookshelf";
 import { isSchemaMissingError, SCHEMA_SETUP_HINT } from "@/integrations/supabase/config";
+import { useRealtimeScope } from "@/hooks/useRealtimeScope";
+import { realtimeManager } from "@/lib/realtime/realtimeManager";
+import type { BookPatch } from "@/lib/realtime/cachePatchers";
 
 export interface Book {
   id: string;
@@ -202,8 +204,11 @@ export const useBooks = (options: {
       if (error) throw error;
       return data;
     },
-    onSuccess: (_data, variables) => {
-      // Invalidate both main feed and channel specific lists
+    onSuccess: (data, variables) => {
+      if (data) {
+        realtimeManager.applyBookChange("INSERT", data as unknown as BookPatch, true);
+      }
+      // Also softly invalidate subscribed/feed queries so joined metadata reconciles
       queryClient.invalidateQueries({ queryKey: ["books", "feed"] });
       queryClient.invalidateQueries({ queryKey: ["books", "subscribed"] });
       if (!variables?.silent) {
@@ -253,33 +258,8 @@ export const useBooks = (options: {
     }
   });
 
-  // Real-time subscription for books table to invalidate lists and keep feeds live
-  useEffect(() => {
-    const channel = supabase
-      .channel(`books-realtime-${Math.random().toString(36).slice(2, 10)}`)
-      .on(
-        'postgres_changes',
-        { event: 'INSERT', schema: 'public', table: 'books' },
-        () => {
-          queryClient.invalidateQueries({ queryKey: ['books', 'feed'] });
-          queryClient.invalidateQueries({ queryKey: ['books', 'subscribed'] });
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: 'UPDATE', schema: 'public', table: 'books' },
-        (payload) => {
-          queryClient.invalidateQueries({ queryKey: ['books', 'trending'] });
-          queryClient.invalidateQueries({ queryKey: ['books', 'saved'] });
-          queryClient.invalidateQueries({ queryKey: ['books', 'feed'] });
-        }
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [queryClient]);
+  // Shared ref-counted real-time subscription via central RealtimeSyncManager
+  useRealtimeScope(["global:books"]);
 
   return {
     books,

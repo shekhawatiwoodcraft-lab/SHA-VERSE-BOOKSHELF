@@ -1,11 +1,13 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
 import { createIdempotencyKey, recordBookDownload, recordBookView } from "@/lib/analytics/tracking";
 import { isSchemaMissingError } from "@/integrations/supabase/config";
 import { extractStorageObjectPath } from "@/modules/bookshelf/lib/bookDeletion";
+import { useRealtimeScope } from "@/hooks/useRealtimeScope";
+import { realtimeManager } from "@/lib/realtime/realtimeManager";
+import type { BookPatch } from "@/lib/realtime/cachePatchers";
 
 export interface BookRating {
   id: string;
@@ -121,16 +123,49 @@ export const useBookInteractions = (bookId?: string) => {
       // Counters are maintained server-side by a trigger on `likes`,
       // so the client only writes the like row itself.
       if (isLiked) {
-        await (supabase as any)
+        const { error } = await (supabase as any)
           .from("likes")
           .delete()
           .eq("book_id", bookId)
           .eq("user_id", user.id);
+        if (error) throw error;
       } else {
-        await (supabase as any)
+        const { error } = await (supabase as any)
           .from("likes")
           .insert({ book_id: bookId, user_id: user.id });
+        if (error) throw error;
       }
+    },
+    onMutate: async () => {
+      if (!user?.id || !bookId) return;
+      await queryClient.cancelQueries({ queryKey: ["book-liked", bookId, user.id] });
+      const prevLiked = queryClient.getQueryData<boolean>(["book-liked", bookId, user.id]);
+      const cachedBook =
+        queryClient.getQueryData<BookPatch>(["book", bookId]) ??
+        queryClient.getQueryData<BookPatch>(["books", "detail", bookId]);
+      const prevLikesCount = cachedBook?.likes_count;
+
+      const nextLiked = !isLiked;
+      queryClient.setQueryData(["book-liked", bookId, user.id], nextLiked);
+      if (typeof prevLikesCount === "number") {
+        realtimeManager.applyBookChange("UPDATE", {
+          id: bookId,
+          likes_count: Math.max(0, prevLikesCount + (nextLiked ? 1 : -1)),
+        });
+      }
+      return { prevLiked, prevLikesCount };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (user?.id && bookId && ctx && ctx.prevLiked !== undefined) {
+        queryClient.setQueryData(["book-liked", bookId, user.id], ctx.prevLiked);
+      }
+      if (bookId && ctx && typeof ctx.prevLikesCount === "number") {
+        realtimeManager.applyBookChange("UPDATE", {
+          id: bookId,
+          likes_count: ctx.prevLikesCount,
+        });
+      }
+      toast.error("Failed to update like");
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["book-liked", bookId] });
@@ -152,20 +187,36 @@ export const useBookInteractions = (bookId?: string) => {
       if (!user?.id || !bookId) throw new Error("Not authenticated");
 
       if (isSaved) {
-        await (supabase as any)
+        const { error } = await (supabase as any)
           .from("saved_books")
           .delete()
           .eq("book_id", bookId)
           .eq("user_id", user.id);
-        toast.success("Removed from library");
+        if (error) throw error;
+        return false;
       } else {
-        await (supabase as any)
+        const { error } = await (supabase as any)
           .from("saved_books")
           .insert({ book_id: bookId, user_id: user.id });
-        toast.success("Added to library");
+        if (error) throw error;
+        return true;
       }
     },
-    onSuccess: () => {
+    onMutate: async () => {
+      if (!user?.id || !bookId) return;
+      await queryClient.cancelQueries({ queryKey: ["book-saved", bookId, user.id] });
+      const prevSaved = queryClient.getQueryData<boolean>(["book-saved", bookId, user.id]);
+      queryClient.setQueryData(["book-saved", bookId, user.id], !isSaved);
+      return { prevSaved };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (user?.id && bookId && ctx && ctx.prevSaved !== undefined) {
+        queryClient.setQueryData(["book-saved", bookId, user.id], ctx.prevSaved);
+      }
+      toast.error("Failed to update library");
+    },
+    onSuccess: (nowSaved) => {
+      toast.success(nowSaved ? "Added to library" : "Removed from library");
       queryClient.invalidateQueries({ queryKey: ["book-saved", bookId] });
       queryClient.invalidateQueries({ queryKey: ["book", bookId] });
       queryClient.invalidateQueries({ queryKey: ["books", "detail", bookId] });
@@ -300,6 +351,9 @@ export const useBookInteractions = (bookId?: string) => {
       }
     },
     onSuccess: () => {
+      if (bookId) {
+        realtimeManager.applyBookChange("DELETE", { id: bookId });
+      }
       queryClient.removeQueries({ queryKey: ["book", bookId] });
       queryClient.removeQueries({ queryKey: ["books", "detail", bookId] });
       queryClient.invalidateQueries({ queryKey: ["books"] });
@@ -341,38 +395,7 @@ export const useBookInteractions = (bookId?: string) => {
     },
   });
 
-  // Real-time subscription for book ratings to update ratings and book aggregates instantly
-  useEffect(() => {
-    if (!bookId) return;
-
-    const channel = supabase
-      .channel(`book-ratings-${bookId}-${Math.random().toString(36).slice(2, 10)}`)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'book_ratings', filter: `book_id=eq.${bookId}` },
-        () => {
-          queryClient.invalidateQueries({ queryKey: ['book-ratings', bookId] });
-          queryClient.invalidateQueries({ queryKey: ['book-user-rating', bookId] });
-          queryClient.invalidateQueries({ queryKey: ['book', bookId] });
-          queryClient.invalidateQueries({ queryKey: ['books', 'detail', bookId] });
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: 'UPDATE', schema: 'public', table: 'books', filter: `id=eq.${bookId}` },
-        () => {
-          // Live counters: views, downloads, likes, comments, ratings
-          queryClient.invalidateQueries({ queryKey: ['book', bookId] });
-          queryClient.invalidateQueries({ queryKey: ['books', 'detail', bookId] });
-        }
-      )
-      .subscribe();
-
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [bookId, queryClient]);
+  useRealtimeScope([bookId ? `book:${bookId}` : null]);
 
   return {
     isLiked,
@@ -394,6 +417,7 @@ export const useBookInteractions = (bookId?: string) => {
 // Hook to get user's saved books
 export const useSavedBooks = () => {
   const { user } = useAuth();
+  useRealtimeScope([user?.id ? `user:${user.id}` : null]);
 
   return useQuery({
     queryKey: ["saved-books", user?.id],
@@ -421,6 +445,7 @@ export const useSavedBooks = () => {
 // Hook to get reading history
 export const useReadingHistory = () => {
   const { user } = useAuth();
+  useRealtimeScope([user?.id ? `user:${user.id}` : null]);
 
   return useQuery({
     queryKey: ["reading-history", user?.id],

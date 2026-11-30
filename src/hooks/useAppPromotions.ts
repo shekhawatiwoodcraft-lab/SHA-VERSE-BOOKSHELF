@@ -1,4 +1,4 @@
-import { useEffect, useCallback, useId } from 'react';
+import { useEffect, useCallback, useRef, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/AuthContext';
@@ -7,6 +7,13 @@ import { computeExpiresAt, isStatusActive } from '@/lib/promotions/statusDuratio
 import { isSchemaMissingError } from '@/integrations/supabase/config';
 import { APP_OWNER_EMAIL, isOwnerEmail } from '@/modules/bookshelf/lib/uploadAccess';
 import { useAppOwner } from '@/hooks/useAppOwner';
+import { useRealtimeScope } from '@/hooks/useRealtimeScope';
+import { realtimeManager } from '@/lib/realtime/realtimeManager';
+import {
+  fetchViewedStatusIds,
+  postStatusView,
+  reconcileAnonymousDeviceViews,
+} from '@/lib/promotions/statusViewsClient';
 
 export interface AppPromotion {
   id: string;
@@ -57,36 +64,19 @@ async function uploadStatusMedia(userId: string, file: File, index: number): Pro
 
 export { APP_OWNER_EMAIL, isOwnerEmail };
 
-const viewsStorageKey = (userId?: string) =>
-  userId ? `sha_verse_promo_views_${userId}` : 'sha_verse_promo_views_guest';
-
-function readLocalViewedIds(userId?: string): string[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = window.localStorage.getItem(viewsStorageKey(userId));
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
-  } catch {
-    return [];
-  }
-}
-
-function writeLocalViewedId(userId: string | undefined, promotionId: string) {
-  if (typeof window === 'undefined') return;
-  try {
-    const existing = new Set(readLocalViewedIds(userId));
-    existing.add(promotionId);
-    window.localStorage.setItem(viewsStorageKey(userId), JSON.stringify(Array.from(existing).slice(-200)));
-  } catch {
-    // Ignore storage quota errors
-  }
-}
+const recordedPromoViewsInSession = new Set<string>();
+const inFlightPromoViews = new Set<string>();
+const reconciledUserSessions = new Set<string>();
+const inFlightReconciliations = new Map<string, Promise<void>>();
 
 export function useAppPromotions() {
-  const { user } = useAuth();
+  const { user, session } = useAuth();
   const queryClient = useQueryClient();
   const { isAppOwner } = useAppOwner();
+
+  const userId = user?.id ?? null;
+  const accessToken = session?.access_token ?? null;
+  const identityKey = userId ?? 'anon';
 
   // Fetch currently active (non-expired) status updates in chronological order
   const { data: promotions = [], isLoading } = useQuery({
@@ -108,28 +98,116 @@ export function useAppPromotions() {
     staleTime: 1000 * 30,
   });
 
-  const viewsQueryKey = ['app-promotion-views', user?.id ?? 'guest'] as const;
+  // Reset session-level reconciliation marker on logout so next login reconciles cleanly
+  useEffect(() => {
+    if (!userId) {
+      reconciledUserSessions.clear();
+    }
+  }, [userId]);
 
-  // Fetch which promotions current user has already seen (DB + per-user local cache)
+  // Reconcile prior anonymous device views cleanly when a user authenticates
+  useEffect(() => {
+    if (!userId || !accessToken) return;
+    const sessionMarker = `${userId}:${accessToken.slice(-16)}`;
+    if (reconciledUserSessions.has(sessionMarker)) return;
+
+    let existing = inFlightReconciliations.get(userId);
+    if (!existing) {
+      existing = (async () => {
+        try {
+          const res = await reconcileAnonymousDeviceViews(accessToken);
+          if (res.ok) {
+            reconciledUserSessions.add(sessionMarker);
+            // Clear anon recorded-in-session cache so subsequent logout/account switch stays accurate
+            for (const key of Array.from(recordedPromoViewsInSession)) {
+              if (key.startsWith('anon:')) recordedPromoViewsInSession.delete(key);
+            }
+            void queryClient.invalidateQueries({ queryKey: ['app-promotion-views'] });
+            void queryClient.invalidateQueries({ queryKey: ['app-promotions'] });
+            if (isAppOwner) {
+              void queryClient.invalidateQueries({ queryKey: ['app-promotion-owner-counts'] });
+            }
+          }
+        } catch {
+          // Non-fatal: will retry on next session hydrate if needed
+        } finally {
+          inFlightReconciliations.delete(userId);
+        }
+      })();
+      inFlightReconciliations.set(userId, existing);
+    }
+  }, [userId, accessToken, isAppOwner, queryClient]);
+
+  const viewsQueryKey = ['app-promotion-views', identityKey] as const;
+
+  // Fetch which promotions current authenticated user OR anonymous device has already seen
   const { data: viewedIds = new Set<string>() } = useQuery({
     queryKey: viewsQueryKey,
     queryFn: async () => {
-      const localViewed = readLocalViewedIds(user?.id);
-      if (!user) return new Set<string>(localViewed);
+      const apiRes = await fetchViewedStatusIds(accessToken);
+      if (apiRes.ok) {
+        for (const pid of apiRes.viewedIds) {
+          recordedPromoViewsInSession.add(`${identityKey}:${pid}`);
+        }
+        return new Set<string>(apiRes.viewedIds);
+      }
+
+      if (!userId) {
+        return new Set<string>();
+      }
 
       const { data, error } = await supabase
         .from('app_promotion_views')
         .select('promotion_id')
-        .eq('viewer_id', user.id);
+        .eq('viewer_id', userId);
 
-      if (error) return new Set<string>(localViewed);
-      return new Set<string>([
-        ...localViewed,
-        ...(data ?? []).map((row) => row.promotion_id),
-      ]);
+      if (error || !data) return new Set<string>();
+      const dbIds = data
+        .map((row) => row.promotion_id)
+        .filter((v): v is string => typeof v === 'string');
+      for (const pid of dbIds) {
+        recordedPromoViewsInSession.add(`${userId}:${pid}`);
+      }
+      return new Set<string>(dbIds);
     },
     staleTime: 1000 * 30,
   });
+
+  const activePromoIdsKey = useMemo(
+    () =>
+      promotions
+        .filter((p) => isStatusActive(p.expires_at))
+        .map((p) => p.id)
+        .join(','),
+    [promotions],
+  );
+
+  // Reconcile accurate unique view counts for app owner via RLS-permitted query on app_promotion_views
+  const { data: ownerViewCounts } = useQuery({
+    queryKey: ['app-promotion-owner-counts', userId ?? 'none', activePromoIdsKey],
+    enabled: Boolean(userId && isAppOwner && activePromoIdsKey.length > 0),
+    queryFn: async () => {
+      const ids = activePromoIdsKey.split(',').filter(Boolean);
+      if (ids.length === 0) return {} as Record<string, number>;
+      const { data, error } = await supabase
+        .from('app_promotion_views')
+        .select('promotion_id')
+        .in('promotion_id', ids);
+
+      if (error || !data) return {} as Record<string, number>;
+      const counts: Record<string, number> = {};
+      for (const row of data) {
+        counts[row.promotion_id] = (counts[row.promotion_id] ?? 0) + 1;
+      }
+      return counts;
+    },
+    staleTime: 1000 * 15,
+  });
+
+  const promotionsRef = useRef(promotions);
+  promotionsRef.current = promotions;
+  const isAppOwnerRef = useRef(isAppOwner);
+  isAppOwnerRef.current = isAppOwner;
 
   // Auto-remove expired status updates the moment their expires_at time arrives
   useEffect(() => {
@@ -187,26 +265,7 @@ export function useAppPromotions() {
     };
   }, [promotions, isAppOwner, user, queryClient]);
 
-  const rtId = useId();
-
-  // Real-time updates when owner posts or removes stories
-  useEffect(() => {
-    if (!user) return;
-    const channel = supabase
-      .channel(`app-promotions-live-${rtId}`)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'app_promotions' },
-        () => {
-          queryClient.invalidateQueries({ queryKey: ['app-promotions'] });
-        },
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [user, rtId, queryClient]);
+  useRealtimeScope(['global:books', isAppOwner ? 'admin' : null]);
 
   const createPromotions = useMutation({
     mutationFn: async (input: CreatePromotionBatchInput) => {
@@ -301,39 +360,84 @@ export function useAppPromotions() {
 
   const markViewed = useCallback(
     async (promotionId: string) => {
-      if (viewedIds.has(promotionId)) return;
+      const target = promotionsRef.current.find((p) => p.id === promotionId);
+      if (target && !isStatusActive(target.expires_at)) {
+        return;
+      }
 
-      writeLocalViewedId(user?.id, promotionId);
-      queryClient.setQueryData<Set<string>>(['app-promotion-views', user?.id ?? 'guest'], (prev) => {
-        const next = new Set(prev ?? readLocalViewedIds(user?.id));
-        next.add(promotionId);
-        return next;
-      });
+      const sessionKey = `${identityKey}:${promotionId}`;
+      if (inFlightPromoViews.has(sessionKey) || recordedPromoViewsInSession.has(sessionKey)) {
+        return;
+      }
 
-      if (!user) return;
-
+      inFlightPromoViews.add(sessionKey);
       try {
-        const { error } = await supabase.from('app_promotion_views').insert({
-          promotion_id: promotionId,
-          viewer_id: user.id,
-        });
-        if (!error) {
-          const target = promotions.find((p) => p.id === promotionId);
-          if (target) {
-            await supabase
-              .from('app_promotions')
-              .update({ views_count: (target.views_count || 0) + 1 })
-              .eq('id', promotionId);
+        const res = await postStatusView(promotionId, accessToken);
+        if (res.ok) {
+          recordedPromoViewsInSession.add(sessionKey);
+          queryClient.setQueryData<Set<string>>(['app-promotion-views', identityKey], (prev) => {
+            if (prev?.has(promotionId)) return prev;
+            const next = new Set(prev ?? []);
+            next.add(promotionId);
+            return next;
+          });
+
+          if (typeof res.totalViews === 'number') {
+            realtimeManager.applyPromotionChange('UPDATE', {
+              id: promotionId,
+              views_count: res.totalViews,
+            });
+          }
+          if (isAppOwnerRef.current) {
+            void queryClient.invalidateQueries({ queryKey: ['app-promotion-owner-counts'] });
+          }
+          return;
+        }
+
+        // Graceful fallback for authenticated callers if backend RPC migration is still pending
+        if (res.unavailable && userId) {
+          const { data: rpcCount, error: rpcError } = await supabase.rpc('record_app_promotion_view', {
+            p_promotion_id: promotionId,
+          });
+          if (!rpcError && typeof rpcCount === 'number') {
+            recordedPromoViewsInSession.add(sessionKey);
+            queryClient.setQueryData<Set<string>>(['app-promotion-views', identityKey], (prev) => {
+              const next = new Set(prev ?? []);
+              next.add(promotionId);
+              return next;
+            });
+            realtimeManager.applyPromotionChange('UPDATE', {
+              id: promotionId,
+              views_count: rpcCount,
+            });
+            if (isAppOwnerRef.current) {
+              void queryClient.invalidateQueries({ queryKey: ['app-promotion-owner-counts'] });
+            }
           }
         }
       } catch {
-        // Ignore duplicate view inserts
+        // Ignore transient network errors without distorting authoritative counts
+      } finally {
+        inFlightPromoViews.delete(sessionKey);
       }
     },
-    [user, viewedIds, promotions, queryClient],
+    [identityKey, userId, accessToken, queryClient],
   );
 
-  const activePromotions = promotions.filter((p) => isStatusActive(p.expires_at));
+  const activePromotions = useMemo(
+    () =>
+      promotions
+        .filter((p) => isStatusActive(p.expires_at))
+        .map((p) => {
+          const counted = isAppOwner ? ownerViewCounts?.[p.id] : undefined;
+          if (typeof counted === 'number' && counted > (p.views_count || 0)) {
+            return { ...p, views_count: counted };
+          }
+          return p;
+        }),
+    [promotions, isAppOwner, ownerViewCounts],
+  );
+
   const hasActive = activePromotions.length > 0;
   const hasUnviewed = activePromotions.some((p) => !viewedIds.has(p.id));
 

@@ -29,11 +29,16 @@ export default function AppPromotionViewer({
   const [muted, setMuted] = useState(true);
   const videoRef = useRef<HTMLVideoElement>(null);
   const prevOpenRef = useRef(false);
+  const progressRef = useRef(0);
+  const currentIndexRef = useRef(currentIndex);
+  currentIndexRef.current = currentIndex;
 
   // Reset index when viewer transitions open -> start at first unseen slide
   useEffect(() => {
     if (open && !prevOpenRef.current) {
       const safeStart = Math.max(0, Math.min(initialIndex, Math.max(0, promotions.length - 1)));
+      currentIndexRef.current = safeStart;
+      progressRef.current = 0;
       setCurrentIndex(safeStart);
       setProgress(0);
       setPaused(false);
@@ -48,7 +53,10 @@ export default function AppPromotionViewer({
       return;
     }
     if (currentIndex >= promotions.length) {
-      setCurrentIndex(promotions.length - 1);
+      const clamped = promotions.length - 1;
+      currentIndexRef.current = clamped;
+      progressRef.current = 0;
+      setCurrentIndex(clamped);
       setProgress(0);
     }
   }, [open, promotions.length, currentIndex, onOpenChange]);
@@ -57,11 +65,39 @@ export default function AppPromotionViewer({
   const activeItemId = activeItem?.id;
   const activeMediaType = activeItem?.media_type;
 
-  // Record view
+  const viewedInViewerRef = useRef<Set<string>>(new Set());
+
   useEffect(() => {
-    if (open && activeItemId) {
-      void markViewed(activeItemId);
+    if (!open) {
+      viewedInViewerRef.current.clear();
     }
+  }, [open]);
+
+  // Register a view ONLY when the status actually enters visible display state
+  // (never when preloaded, closed, or in a background tab).
+  useEffect(() => {
+    if (!open || !activeItemId) return;
+
+    const triggerWhenVisible = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return;
+      }
+      if (viewedInViewerRef.current.has(activeItemId)) {
+        return;
+      }
+      viewedInViewerRef.current.add(activeItemId);
+      void markViewed(activeItemId);
+    };
+
+    triggerWhenVisible();
+
+    const onVisibilityChange = () => {
+      triggerWhenVisible();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [open, activeItemId, markViewed]);
 
   // Progress & auto-advance timer for image/text slides
@@ -72,17 +108,23 @@ export default function AppPromotionViewer({
     const intervalMs = 50;
     const step = (intervalMs / SLIDE_DURATION_MS) * 100;
     const timer = window.setInterval(() => {
-      setProgress((prev) => {
-        if (prev + step >= 100) {
-          if (currentIndex < promotions.length - 1) {
-            setCurrentIndex((i) => i + 1);
-            return 0;
-          }
+      const next = progressRef.current + step;
+      if (next >= 100) {
+        if (currentIndexRef.current < promotions.length - 1) {
+          const nextIdx = currentIndexRef.current + 1;
+          currentIndexRef.current = nextIdx;
+          progressRef.current = 0;
+          setCurrentIndex(nextIdx);
+          setProgress(0);
+        } else {
+          progressRef.current = 100;
+          setProgress(100);
           onOpenChange(false);
-          return 100;
         }
-        return prev + step;
-      });
+      } else {
+        progressRef.current = next;
+        setProgress(next);
+      }
     }, intervalMs);
 
     return () => window.clearInterval(timer);
@@ -105,16 +147,22 @@ export default function AppPromotionViewer({
         onOpenChange(false);
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
+        progressRef.current = 0;
         setProgress(0);
-        setCurrentIndex((i) => Math.max(0, i - 1));
+        const prevIdx = Math.max(0, currentIndexRef.current - 1);
+        currentIndexRef.current = prevIdx;
+        setCurrentIndex(prevIdx);
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
+        progressRef.current = 0;
         setProgress(0);
-        setCurrentIndex((i) => {
-          if (i < promotions.length - 1) return i + 1;
+        if (currentIndexRef.current < promotions.length - 1) {
+          const nextIdx = currentIndexRef.current + 1;
+          currentIndexRef.current = nextIdx;
+          setCurrentIndex(nextIdx);
+        } else {
           onOpenChange(false);
-          return i;
-        });
+        }
       } else if (e.key === ' ') {
         e.preventDefault();
         setPaused((p) => !p);
@@ -127,14 +175,22 @@ export default function AppPromotionViewer({
   if (!open || !activeItem) return null;
 
   const goPrev = () => {
+    progressRef.current = 0;
     setProgress(0);
-    if (currentIndex > 0) setCurrentIndex((i) => i - 1);
+    if (currentIndexRef.current > 0) {
+      const prevIdx = currentIndexRef.current - 1;
+      currentIndexRef.current = prevIdx;
+      setCurrentIndex(prevIdx);
+    }
   };
 
   const goNext = () => {
+    progressRef.current = 0;
     setProgress(0);
-    if (currentIndex < promotions.length - 1) {
-      setCurrentIndex((i) => i + 1);
+    if (currentIndexRef.current < promotions.length - 1) {
+      const nextIdx = currentIndexRef.current + 1;
+      currentIndexRef.current = nextIdx;
+      setCurrentIndex(nextIdx);
     } else {
       onOpenChange(false);
     }
@@ -365,7 +421,10 @@ export default function AppPromotionViewer({
               )}
               <div className="flex items-center justify-between gap-3">
                 {isAppOwner ? (
-                  <span className="inline-flex items-center gap-1.5 text-xs sm:text-sm text-white/85">
+                  <span
+                    data-testid="promotion-views-count"
+                    className="inline-flex items-center gap-1.5 text-xs sm:text-sm text-white/85"
+                  >
                     <Eye className="w-4 h-4" />
                     {activeItem.views_count || 0} views
                   </span>

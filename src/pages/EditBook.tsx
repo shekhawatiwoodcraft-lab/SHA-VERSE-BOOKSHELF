@@ -13,6 +13,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { ArrowLeft, Book, Loader2, Upload } from "lucide-react";
 import { BOOK_PUBLIC_COLUMNS } from "@/lib/constants/bookshelf";
 import { useSmartBack } from "@/lib/navigation";
+import { realtimeManager } from "@/lib/realtime/realtimeManager";
+import { getSafeReplacedStoragePath, type BookPatch } from "@/lib/realtime/cachePatchers";
 
 const CATEGORIES = [
   "Fiction", "Self-Help", "Education", "Comic", "Biography",
@@ -126,6 +128,7 @@ const EditBook = () => {
     };
 
     const updateBook = async () => {
+      const previousCoverUrl = book.cover_url as string | null | undefined;
       let finalCoverUrl = book.cover_url;
 
       if (coverFile) {
@@ -148,21 +151,48 @@ const EditBook = () => {
         triggerImageCompression("books", coverName);
       }
 
-      const { error } = await supabase
+      const { data: updatedRow, error } = await (supabase as any)
         .from("books")
         .update({
           ...updates,
-          cover_url: finalCoverUrl
+          cover_url: finalCoverUrl,
         })
-        .eq("id", bookId);
-      
+        .eq("id", bookId)
+        .select(
+          `${BOOK_PUBLIC_COLUMNS}, channel:channels!books_channel_id_fkey(id, name, avatar_url, user_id, subscribers_count)`,
+        )
+        .single();
+
       if (error) throw error;
+
+      // Best-effort cleanup of replaced own cover file ONLY after DB commit succeeds
+      if (coverFile) {
+        const oldCoverPath = getSafeReplacedStoragePath({
+          oldUrl: previousCoverUrl,
+          newUrl: finalCoverUrl,
+          bucket: "books",
+          userId: user?.id,
+        });
+        if (oldCoverPath) {
+          try {
+            await supabase.storage.from("books").remove([oldCoverPath]);
+          } catch {
+            // Non-critical storage cleanup
+          }
+        }
+      }
+
+      return updatedRow as BookPatch;
     };
-    
+
     updateBook()
-      .then(() => {
+      .then((updatedRow) => {
+        if (updatedRow) {
+          realtimeManager.applyBookChange("UPDATE", updatedRow, true);
+        }
         queryClient.invalidateQueries({ queryKey: ["book", bookId] });
-        queryClient.invalidateQueries({ queryKey: ["books"] });
+        queryClient.invalidateQueries({ queryKey: ["books", "detail", bookId] });
+        queryClient.invalidateQueries({ queryKey: ["author-books"] });
         toast.success("Book updated successfully");
         navigate(`/bookshelf/book/${bookId}`);
       })

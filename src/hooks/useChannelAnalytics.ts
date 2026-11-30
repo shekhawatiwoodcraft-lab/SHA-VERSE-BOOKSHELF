@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useRef } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { BOOK_PUBLIC_COLUMNS, HIDE_SEED_BOOKS, SEED_BOOK_URL } from "@/lib/constants/bookshelf";
 import { excludeSeedBooks } from "@/modules/bookshelf/lib/seedFilter";
 import { isSchemaMissingError } from "@/integrations/supabase/config";
+import { useRealtimeScope } from "@/hooks/useRealtimeScope";
+import { realtimeManager } from "@/lib/realtime/realtimeManager";
 import {
   aggregateChannelTotals,
   buildAnalyticsTimeSeries,
@@ -23,22 +25,6 @@ import type {
 
 const EXTENDED_BOOK_COLUMNS =
   `${BOOK_PUBLIC_COLUMNS}, shares_count, saves_count, unique_views_count, reading_sessions_count, total_reading_seconds, pages_read_total, last_activity_at`;
-
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-function isSchemaMissingError(err: any): boolean {
-  const code = String(err?.code || "");
-  const msg = String(err?.message || "");
-  return (
-    code === "42703" ||
-    code === "42P01" ||
-    code === "PGRST204" ||
-    code === "PGRST205" ||
-    /column .* does not exist/i.test(msg) ||
-    /relation .* does not exist/i.test(msg) ||
-    /Could not find the/i.test(msg)
-  );
-}
 
 async function fetchChannelBooks(channelId: string): Promise<RawBookAnalyticsRecord[]> {
   const extendedQuery = excludeSeedBooks(
@@ -289,85 +275,12 @@ export function useChannelAnalytics({
   enabled = true,
   subscribeRealtime = true,
 }: UseChannelAnalyticsOptions) {
-  const queryClient = useQueryClient();
-  const bookIdsRef = useRef<Set<string>>(new Set());
-
   const range = useMemo(
     () => resolveDateRange(preset, customStart, customEnd),
     [preset, customStart, customEnd],
   );
 
-  // Scoped Realtime + Online Reconnect Listener (unique channel instance per mount)
-  useEffect(() => {
-    if (!channelId || !enabled || !subscribeRealtime) return;
-
-    const invalidate = () => {
-      queryClient.invalidateQueries({ queryKey: ["channel-analytics-raw", channelId] });
-      queryClient.invalidateQueries({ queryKey: ["channel-metrics", channelId] });
-      queryClient.invalidateQueries({ queryKey: ["author-channel", channelId] });
-      queryClient.invalidateQueries({ queryKey: ["author-books", channelId] });
-    };
-
-    const instanceSuffix = Math.random().toString(36).slice(2, 9);
-    const rt = supabase
-      .channel(`channel-analytics-rt-${channelId}-${instanceSuffix}`)
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "books", filter: `channel_id=eq.${channelId}` },
-        invalidate,
-      )
-      .on(
-        "postgres_changes",
-        { event: "UPDATE", schema: "public", table: "channels", filter: `id=eq.${channelId}` },
-        invalidate,
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "subscriptions", filter: `channel_id=eq.${channelId}` },
-        invalidate,
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "book_analytics_events", filter: `channel_id=eq.${channelId}` },
-        invalidate,
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "likes" },
-        (payload: any) => {
-          const bid = payload?.new?.book_id || payload?.old?.book_id;
-          if (bid && bookIdsRef.current.has(bid)) invalidate();
-        },
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "book_comments" },
-        (payload: any) => {
-          const bid = payload?.new?.book_id || payload?.old?.book_id;
-          if (bid && bookIdsRef.current.has(bid)) invalidate();
-        },
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "saved_books" },
-        (payload: any) => {
-          const bid = payload?.new?.book_id || payload?.old?.book_id;
-          if (bid && bookIdsRef.current.has(bid)) invalidate();
-        },
-      )
-      .subscribe((status) => {
-        if (status === "SUBSCRIBED") {
-          invalidate();
-        }
-      });
-
-    window.addEventListener("online", invalidate);
-
-    return () => {
-      window.removeEventListener("online", invalidate);
-      supabase.removeChannel(rt);
-    };
-  }, [channelId, enabled, subscribeRealtime, queryClient]);
+  useRealtimeScope([subscribeRealtime && enabled && channelId ? `channel:${channelId}` : null]);
 
   const rawQuery = useQuery({
     queryKey: ["channel-analytics-raw", channelId],
@@ -387,7 +300,6 @@ export function useChannelAnalytics({
         if (isSchemaMissingError(channelRes.error)) return null;
         throw channelRes.error;
       }
-      bookIdsRef.current = new Set(books.map((b) => b.id));
 
       const eventPayload = await fetchChannelEventsAndFallback(channelId, books);
 
@@ -399,8 +311,8 @@ export function useChannelAnalytics({
       };
     },
     enabled: !!channelId && enabled,
-    // 3-second fallback sync so missed realtime events recover within 3 seconds max
-    refetchInterval: 3000,
+    // Realtime drives updates when connected; only poll slowly if realtime socket is down
+    refetchInterval: () => (realtimeManager.getConnectionState() === "connected" ? false : 10000),
     refetchIntervalInBackground: false,
     refetchOnReconnect: true,
     staleTime: 1500,

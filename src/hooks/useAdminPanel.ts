@@ -2,6 +2,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { isSchemaMissingError } from "@/integrations/supabase/config";
 import { useAppOwner } from "@/hooks/useAppOwner";
+import { useRealtimeScope } from "@/hooks/useRealtimeScope";
 
 export interface PlatformAdminStats {
   total_users: number;
@@ -54,6 +55,12 @@ export interface AuditLogRow {
 export function useAdminPanel() {
   const { isAppOwner, isLoading: ownerLoading } = useAppOwner();
   const queryClient = useQueryClient();
+
+  useRealtimeScope([
+    isAppOwner ? "admin" : null,
+    isAppOwner ? "global:books" : null,
+    isAppOwner ? "profiles:public" : null,
+  ]);
 
   const statsQuery = useQuery({
     queryKey: ["admin-platform-stats"],
