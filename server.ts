@@ -3,11 +3,13 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const isTsxRuntime = process.execArgv.some((arg) => arg.includes("tsx"));
+const isAiStudioDevPreview = Boolean(process.env.K_SERVICE?.startsWith("ais-dev-"));
 const isExplicitDev = process.env.NODE_ENV === "development";
 const isProdRuntime =
-  process.env.NODE_ENV === "production" ||
-  Boolean(process.env.K_SERVICE) ||
-  (!isExplicitDev && !isTsxRuntime);
+  !isTsxRuntime &&
+  !isExplicitDev &&
+  !isAiStudioDevPreview &&
+  (process.env.NODE_ENV === "production" || Boolean(process.env.K_SERVICE));
 
 const bundledServerPath = path.resolve(process.cwd(), "dist-server", "server.mjs");
 

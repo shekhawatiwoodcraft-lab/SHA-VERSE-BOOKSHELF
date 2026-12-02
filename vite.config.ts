@@ -5,13 +5,16 @@ import { componentTagger } from "lovable-tagger";
 import { VitePWA } from "vite-plugin-pwa";
 
 // https://vitejs.dev/config/
-export default defineConfig(({ mode }) => ({
+export default defineConfig(({ mode }) => {
+  const disableHmr =
+    process.env.DISABLE_HMR === "true" || Boolean(process.env.K_SERVICE?.startsWith("ais-dev-"));
+  return {
   envPrefix: ["VITE_", "NEXT_PUBLIC_"],
   server: {
     host: "0.0.0.0",
     port: 3000,
-    hmr: process.env.DISABLE_HMR !== "true",
-    watch: process.env.DISABLE_HMR === "true" ? null : {},
+    hmr: !disableHmr,
+    watch: disableHmr ? null : {},
   },
   plugins: [
     react(),
@@ -77,4 +80,5 @@ export default defineConfig(({ mode }) => ({
     },
     dedupe: ["react", "react-dom", "react/jsx-runtime"],
   },
-}));
+  };
+});

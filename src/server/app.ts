@@ -1339,23 +1339,30 @@ export async function startServer() {
   });
 
   const distDir = path.resolve(process.cwd(), "dist");
+  const hasBuiltClient = fs.existsSync(path.join(distDir, "index.html"));
   const isTsxProcess = process.execArgv.some((arg) => arg.includes("tsx"));
+  const isAiStudioDevPreview = Boolean(process.env.K_SERVICE?.startsWith("ais-dev-"));
   const isDevViteMode =
-    !process.env.K_SERVICE &&
     process.env.NODE_ENV !== "production" &&
-    (process.env.NODE_ENV === "development" || isTsxProcess);
+    (process.env.NODE_ENV === "development" || isTsxProcess || isAiStudioDevPreview || !hasBuiltClient);
 
   let viteMounted = false;
   if (isDevViteMode) {
     try {
       const { createServer: createViteServer } = await import("vite");
+      const disableHmr = process.env.DISABLE_HMR === "true" || isAiStudioDevPreview;
       const vite = await createViteServer({
-        server: { middlewareMode: true },
+        server: {
+          middlewareMode: true,
+          hmr: disableHmr ? false : undefined,
+          watch: disableHmr ? null : undefined,
+        },
         appType: "spa",
       });
       app.use(vite.middlewares);
       viteMounted = true;
-    } catch {
+    } catch (err) {
+      console.error("[SHA-VERSE Server] Failed to initialize Vite dev middleware:", err);
       viteMounted = false;
     }
   }
