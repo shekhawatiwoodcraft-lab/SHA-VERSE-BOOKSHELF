@@ -11,6 +11,7 @@ import { isSchemaMissingError, SCHEMA_SETUP_HINT } from "@/integrations/supabase
 import { useRealtimeScope } from "@/hooks/useRealtimeScope";
 import { realtimeManager } from "@/lib/realtime/realtimeManager";
 import type { BookPatch } from "@/lib/realtime/cachePatchers";
+import { buildAiApiUrl } from "@/lib/ai/apiBase";
 
 export interface Book {
   id: string;
@@ -207,6 +208,42 @@ export const useBooks = (options: {
     onSuccess: (data, variables) => {
       if (data) {
         realtimeManager.applyBookChange("INSERT", data as unknown as BookPatch, true);
+        const uploadedBook = data as unknown as {
+          id?: string;
+          book_url?: string | null;
+          title?: string;
+          author?: string;
+          language?: string | null;
+        };
+        const isPdf =
+          variables?.bookFile?.type === "application/pdf" ||
+          /\.pdf(?:\?|$)/i.test(uploadedBook.book_url || "");
+        if (isPdf && uploadedBook.id && uploadedBook.book_url) {
+          void (async () => {
+            try {
+              const { data: sess } = await supabase.auth.getSession();
+              const token = sess.session?.access_token;
+              if (!token) return;
+              await fetch(buildAiApiUrl("/api/pdf/process", import.meta.env.VITE_API_BASE_URL), {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  "X-Requested-With": "XMLHttpRequest",
+                  Authorization: `Bearer ${token}`,
+                },
+                body: JSON.stringify({
+                  bookId: uploadedBook.id,
+                  sourceUrl: uploadedBook.book_url,
+                  title: uploadedBook.title,
+                  author: uploadedBook.author,
+                  ocrLanguage: uploadedBook.language || undefined,
+                }),
+              });
+            } catch {
+              /* non-blocking background conversion; book upload still succeeded */
+            }
+          })();
+        }
       }
       // Also softly invalidate subscribed/feed queries so joined metadata reconciles
       queryClient.invalidateQueries({ queryKey: ["books", "feed"] });

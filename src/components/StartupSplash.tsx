@@ -149,7 +149,7 @@ export const StartupSplash = () => {
       <div className="sv-splash-glow" />
       <div className="sv-splash-stack">
         <img src={logo} alt="" className="sv-splash-logo" draggable={false} />
-        <p className="sv-splash-tagline">SHA-VERSE: The Next Generation</p>
+        <p className="sv-splash-tagline">SHA-VERSE: THE BOOKSHELF</p>
       </div>
     </div>
   );

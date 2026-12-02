@@ -64,10 +64,34 @@ async function uploadStatusMedia(userId: string, file: File, index: number): Pro
 
 export { APP_OWNER_EMAIL, isOwnerEmail };
 
+const STATUS_VIEWS_CHANNEL = 'sha-verse-status-views';
 const recordedPromoViewsInSession = new Set<string>();
 const inFlightPromoViews = new Set<string>();
 const reconciledUserSessions = new Set<string>();
 const inFlightReconciliations = new Map<string, Promise<void>>();
+
+type StatusViewBroadcastMessage =
+  | {
+      type: 'status-viewed';
+      identityKey: string;
+      promotionId: string;
+      totalViews?: number;
+    }
+  | {
+      type: 'status-reconciled';
+      identityKey: string;
+    };
+
+function postStatusBroadcast(msg: StatusViewBroadcastMessage) {
+  if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return;
+  try {
+    const ch = new BroadcastChannel(STATUS_VIEWS_CHANNEL);
+    ch.postMessage(msg);
+    ch.close();
+  } catch {
+    // Ignore BroadcastChannel errors in restricted contexts
+  }
+}
 
 export function useAppPromotions() {
   const { user, session } = useAuth();
@@ -127,6 +151,7 @@ export function useAppPromotions() {
             if (isAppOwner) {
               void queryClient.invalidateQueries({ queryKey: ['app-promotion-owner-counts'] });
             }
+            postStatusBroadcast({ type: 'status-reconciled', identityKey: userId });
           }
         } catch {
           // Non-fatal: will retry on next session hydrate if needed
@@ -137,6 +162,52 @@ export function useAppPromotions() {
       inFlightReconciliations.set(userId, existing);
     }
   }, [userId, accessToken, isAppOwner, queryClient]);
+
+  // Instant cross-tab sync for viewed status rings & authoritative view counts
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return;
+    let channel: BroadcastChannel | null = null;
+    try {
+      channel = new BroadcastChannel(STATUS_VIEWS_CHANNEL);
+      channel.onmessage = (event: MessageEvent<StatusViewBroadcastMessage>) => {
+        const msg = event.data;
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.type === 'status-viewed') {
+          if (typeof msg.totalViews === 'number') {
+            realtimeManager.applyPromotionChange('UPDATE', {
+              id: msg.promotionId,
+              views_count: msg.totalViews,
+            });
+          }
+          if (msg.identityKey === identityKey) {
+            recordedPromoViewsInSession.add(`${identityKey}:${msg.promotionId}`);
+            queryClient.setQueryData<Set<string>>(['app-promotion-views', identityKey], (prev) => {
+              if (prev?.has(msg.promotionId)) return prev;
+              const next = new Set(prev ?? []);
+              next.add(msg.promotionId);
+              return next;
+            });
+          }
+          if (isAppOwnerRef.current) {
+            void queryClient.invalidateQueries({ queryKey: ['app-promotion-owner-counts'] });
+          }
+        } else if (msg.type === 'status-reconciled' && msg.identityKey === identityKey) {
+          void queryClient.invalidateQueries({ queryKey: ['app-promotion-views', identityKey] });
+          void queryClient.invalidateQueries({ queryKey: ['app-promotions'] });
+        }
+      };
+    } catch {
+      return;
+    }
+
+    return () => {
+      try {
+        channel?.close();
+      } catch {
+        // Ignore close error
+      }
+    };
+  }, [identityKey, queryClient]);
 
   const viewsQueryKey = ['app-promotion-views', identityKey] as const;
 
@@ -388,6 +459,12 @@ export function useAppPromotions() {
               views_count: res.totalViews,
             });
           }
+          postStatusBroadcast({
+            type: 'status-viewed',
+            identityKey,
+            promotionId,
+            totalViews: res.totalViews,
+          });
           if (isAppOwnerRef.current) {
             void queryClient.invalidateQueries({ queryKey: ['app-promotion-owner-counts'] });
           }

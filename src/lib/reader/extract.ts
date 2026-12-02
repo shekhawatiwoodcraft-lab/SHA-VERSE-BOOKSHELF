@@ -10,8 +10,8 @@ import * as pdfjsLib from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import type {
   Block,
-  Chapter,
-  Direction,
+  ExtractionQualityReport,
+  PageClassificationSummary,
   ParagraphBlock,
   ReflowBook,
   ReflowBookMeta,
@@ -28,10 +28,12 @@ import {
   linesToBlocks,
   normalizeEdgePattern,
   orderColumns,
+  type EdgeFilterStats,
   type GroupContext,
   type Line,
   type RawTextItem,
 } from "./layoutEngine";
+import type { OcrWorker } from "./ocr";
 
 export {
   buildLines,
@@ -81,10 +83,22 @@ function isFlatUniformImage(data: Uint8ClampedArray): boolean {
   return count > 0 && diff / count < 4;
 }
 
+function detectScriptProfile(samples: string[]): string {
+  const joined = samples.join(" ");
+  const hasDevanagari = /[\u0900-\u097F]/.test(joined);
+  const hasRtl = /[\u0600-\u06FF\u0590-\u05FF]/.test(joined);
+  const hasLatin = /[A-Za-z]/.test(joined);
+  if (hasDevanagari && hasLatin) return "hi-en";
+  if (hasDevanagari) return "hi";
+  if (hasRtl && hasLatin) return "rtl-en";
+  if (hasRtl) return "rtl";
+  return "en";
+}
+
 async function extractPageImages(
   page: any,
   pageNumber: number,
-  nextId: () => string
+  nextId: () => string,
 ): Promise<Block[]> {
   const blocks: Block[] = [];
   if (typeof document === "undefined") return blocks;
@@ -145,7 +159,7 @@ async function extractPageImages(
       }
 
       const blob = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob((b) => resolve(b), "image/webp", 0.82)
+        canvas.toBlob((b) => resolve(b), "image/webp", 0.82),
       );
       if (!blob) continue;
       blocks.push({
@@ -156,6 +170,8 @@ async function extractPageImages(
         width: img.width,
         height: img.height,
         alt: `Illustration from page ${pageNumber}`,
+        confidence: 1,
+        sourceType: "digital",
       });
     }
   } catch {
@@ -167,7 +183,7 @@ async function extractPageImages(
 /** Render a page to a Blob (used as fallback for scanned / corrupt-font pages). */
 async function renderPageToBlob(
   page: any,
-  targetWidth = 1400
+  targetWidth = 1400,
 ): Promise<{ blob: Blob; width: number; height: number } | null> {
   if (typeof document === "undefined") return null;
   const base = page.getViewport({ scale: 1 });
@@ -180,7 +196,7 @@ async function renderPageToBlob(
   if (!context) return null;
   await page.render({ canvasContext: context, viewport, canvas }).promise;
   const blob = await new Promise<Blob | null>((resolve) =>
-    canvas.toBlob((b) => resolve(b), "image/webp", 0.85)
+    canvas.toBlob((b) => resolve(b), "image/webp", 0.85),
   );
   return blob ? { blob, width: canvas.width, height: canvas.height } : null;
 }
@@ -201,8 +217,9 @@ export interface ExtractOptions {
  */
 export async function* extractReflowBook(
   url: string,
-  options: ExtractOptions
+  options: ExtractOptions,
 ): AsyncGenerator<ExtractProgress> {
+  const startedAt = Date.now();
   const loadingTask = pdfjsLib.getDocument({
     url,
     cMapUrl: `https://cdn.jsdelivr.net/npm/pdfjs-dist@${pdfjsLib.version}/cmaps/`,
@@ -216,7 +233,9 @@ export async function* extractReflowBook(
 
   let counter = 0;
   const nextId = () => `b${counter++}`;
-  const ctx: GroupContext = { bodySize: 12, bodySamples: [] };
+  const ctx: GroupContext = { bodySize: 12, bodySamples: [], dehyphenatedCount: 0 };
+  const edgeStats: EdgeFilterStats = { removedHeaders: 0, removedFooterCount: 0 } as unknown as EdgeFilterStats;
+  edgeStats.removedFooters = 0;
 
   let info: any = {};
   try {
@@ -281,9 +300,13 @@ export async function* extractReflowBook(
   }
 
   let ocrUsed = false;
-  let ocrWorker: { recognize: (img: Blob) => Promise<string[]>; terminate?: () => Promise<void> } | null = null;
+  let ocrWorker: OcrWorker | null = null;
   const edgeTextCounts = new Map<string, number>();
   let pendingContinuation: ParagraphBlock | null = null;
+  const pageClassifications: PageClassificationSummary[] = [];
+  const lowConfidencePages: number[] = [];
+  let digitalPages = 0;
+  let confidenceSum = 0;
 
   try {
     for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
@@ -299,11 +322,13 @@ export async function* extractReflowBook(
         viewport.height,
         ctx.bodySize || 12,
         edgeTextCounts,
-        outlinePages.get(pageNumber)
+        outlinePages.get(pageNumber),
+        edgeStats,
       );
 
       const quality = assessPageText(lines.map((l) => l.text));
       const startIndex = book.blocks.length;
+      const scriptProfile = detectScriptProfile(lines.map((l) => l.text));
 
       if (quality.unusable) {
         pendingContinuation = null;
@@ -312,30 +337,50 @@ export async function* extractReflowBook(
         const rendered = await renderPageToBlob(page);
         let recognised = false;
 
-        // OCR is only attempted when no extractable text exists (genuinely scanned/empty page).
-        if (options.ocr && rendered && quality.reason === "empty") {
+        // OCR is attempted when no extractable text exists or CMap script is corrupted
+        if (options.ocr && rendered && (quality.reason === "empty" || quality.reason === "broken-script" || quality.reason === "glyph-damage")) {
           try {
             if (!ocrWorker) {
               const { createOcrWorker } = await import("./ocr");
-              ocrWorker = await createOcrWorker(options.ocrLanguage || "eng");
+              ocrWorker = await createOcrWorker(options.ocrLanguage || "eng+hin");
             }
-            const paragraphs = (await ocrWorker.recognize(rendered.blob))
-              .map((text) => normalizeReaderText(text))
-              .filter((text) => text.length >= 2 && !isGarbageLine(text) && !isBoilerplate(text));
+            const ocrRes = await ocrWorker.recognizeDetailed(rendered.blob);
+            const cleanParagraphs = ocrRes.paragraphs
+              .map((p) => ({ ...p, text: p.text.trim() }))
+              .filter((p) => p.text.length >= 2 && !isGarbageLine(p.text) && !isBoilerplate(p.text));
 
-            if (paragraphs.length && !assessPageText(paragraphs).unusable) {
+            if (cleanParagraphs.length && !assessPageText(cleanParagraphs.map((p) => p.text)).unusable) {
               ocrUsed = true;
               recognised = true;
               meta.ocrPages = (meta.ocrPages ?? 0) + 1;
-              for (const clean of paragraphs) {
+              confidenceSum += ocrRes.avgConfidence;
+              if (ocrRes.avgConfidence < 0.65) lowConfidencePages.push(pageNumber);
+
+              for (const item of cleanParagraphs) {
                 book.blocks.push({
                   id: nextId(),
                   page: pageNumber,
                   type: "paragraph",
-                  text: clean,
-                  dir: isPredominantlyRtl(clean) ? "rtl" : "ltr",
+                  text: item.text,
+                  dir: isPredominantlyRtl(item.text) ? "rtl" : "ltr",
+                  confidence: Number(item.confidence.toFixed(3)),
+                  lowConfidence: item.confidence < 0.65,
+                  ocrEngine: ocrRes.ocrEngine,
+                  sourceType: "ocr",
+                  bbox: item.bbox,
                 });
               }
+
+              pageClassifications.push({
+                page: pageNumber,
+                classification: "scanned",
+                decision: "ocr",
+                columns: 1,
+                hasImages: true,
+                hasTables: false,
+                scriptProfile: ocrRes.language,
+                confidence: ocrRes.avgConfidence,
+              });
             }
           } catch {
             /* OCR is best-effort — never output unreliable guesses */
@@ -344,6 +389,8 @@ export async function* extractReflowBook(
 
         if (!recognised && rendered) {
           meta.rasterizedPages = (meta.rasterizedPages ?? 0) + 1;
+          lowConfidencePages.push(pageNumber);
+          confidenceSum += 0.4;
           book.blocks.push({
             id: nextId(),
             page: pageNumber,
@@ -351,11 +398,26 @@ export async function* extractReflowBook(
             blob: rendered.blob,
             width: rendered.width,
             height: rendered.height,
-            alt: `Page ${pageNumber}`,
+            alt: `Original scanned page ${pageNumber}`,
             fullPage: true,
+            confidence: 0.4,
+            lowConfidence: true,
+            sourceType: "ocr",
+          });
+          pageClassifications.push({
+            page: pageNumber,
+            classification: quality.reason === "empty" ? "scanned" : "unreadable",
+            decision: "raster_fallback",
+            columns: 1,
+            hasImages: true,
+            hasTables: false,
+            scriptProfile,
+            confidence: 0.4,
           });
         }
       } else {
+        digitalPages += 1;
+        confidenceSum += 1.0;
         lines = lines.filter((line) => !isBoilerplate(line.text) && !isGarbageLine(line.text));
 
         const hasOutlineHeading = outlinePages.has(pageNumber);
@@ -365,7 +427,7 @@ export async function* extractReflowBook(
           lines,
           pageNumber,
           ctx,
-          nextId
+          nextId,
         );
         const imageBlocks = await extractPageImages(page, pageNumber, nextId);
 
@@ -382,7 +444,7 @@ export async function* extractReflowBook(
           !carry.small &&
           !BULLET_RE.test(firstBlock.text)
         ) {
-          if (/[-\u2010\u00AD]$/.test(carry.text) && /^[a-zà-öø-ÿ]/.test(firstBlock.text)) {
+          if (/[-\u2010\u00AD]$/.test(carry.text) && /^[a-zà-öø-ÿ\u0900-\u097F]/i.test(firstBlock.text)) {
             carry.text = carry.text.replace(/[-\u2010\u00AD]$/, "") + firstBlock.text;
           } else {
             carry.text = `${carry.text} ${firstBlock.text}`.replace(/\s+/g, " ").trim();
@@ -396,6 +458,18 @@ export async function* extractReflowBook(
           const last = book.blocks[book.blocks.length - 1];
           if (last && last.type === "paragraph") pendingContinuation = last;
         }
+
+        const hasTables = textBlocks.some((b) => b.type === "table");
+        pageClassifications.push({
+          page: pageNumber,
+          classification: imageBlocks.length > 0 ? "mixed" : "digital",
+          decision: "digital_text",
+          columns: 1,
+          hasImages: imageBlocks.length > 0,
+          hasTables,
+          scriptProfile,
+          confidence: 1.0,
+        });
       }
 
       book.blocks.push({ id: nextId(), page: pageNumber, type: "pagebreak" });
@@ -441,10 +515,28 @@ export async function* extractReflowBook(
   }
   if ((meta.rasterizedPages ?? 0) > 0) {
     warnings.push(
-      `Original page rendering used on ${meta.rasterizedPages} page${meta.rasterizedPages === 1 ? "" : "s"} where text glyphs could not be safely decoded.`
+      `Original page rendering used on ${meta.rasterizedPages} page${meta.rasterizedPages === 1 ? "" : "s"} where text glyphs could not be safely decoded.`,
     );
   }
   meta.extractionWarnings = warnings;
+
+  const avgConfidence =
+    pdf.numPages > 0 ? Number((confidenceSum / pdf.numPages).toFixed(3)) : 1.0;
+
+  const qualityReport: ExtractionQualityReport = {
+    digitalPages,
+    ocrPages: meta.ocrPages ?? 0,
+    rasterizedPages: meta.rasterizedPages ?? 0,
+    removedHeadersCount: edgeStats.removedHeaders,
+    removedFootersCount: edgeStats.removedFooters,
+    dehyphenatedWordsCount: ctx.dehyphenatedCount ?? 0,
+    avgConfidence,
+    lowConfidencePages,
+    warnings,
+    processingDurationMs: Date.now() - startedAt,
+    pageClassifications,
+  };
+  meta.qualityReport = qualityReport;
 
   try {
     await pdf.destroy();

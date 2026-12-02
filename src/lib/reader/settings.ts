@@ -1,11 +1,14 @@
 /**
- * Reader typography + theme settings (Reader Mode & EPUB & PDF).
- * Persisted locally so the reading experience is identical across sessions.
+ * Reader typography + theme settings (Flowing Text & EPUB & Original PDF).
+ * Persisted locally AND optionally synchronized for authenticated users.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { supabase } from "@/integrations/supabase/client";
+import { isSchemaMissingError } from "@/integrations/supabase/config";
 
 export type ReaderTheme = "light" | "warm" | "cream" | "sepia" | "dark" | "black";
-export type ReaderFont = "publisher" | "serif" | "literata" | "sans" | "dyslexic";
+export type ReaderFont = "publisher" | "serif" | "literata" | "sans" | "mono" | "dyslexic";
+export type ReaderFontWeight = "normal" | "medium" | "semibold";
 /** "paged" = horizontal, one screen per page. "scroll" = continuous vertical. */
 export type ReadingMode = "paged" | "scroll";
 /** "auto" = 2-page book spread on wide tablet/desktop landscape; "single" = 1 page. */
@@ -15,6 +18,7 @@ export type PageTransitionStyle = "slide" | "curl" | "fade" | "none";
 export interface ReaderSettings {
   theme: ReaderTheme;
   font: ReaderFont;
+  fontWeight: ReaderFontWeight;
   fontSize: number;
   lineHeight: number;
   /** 0 = narrow, 3 = wide side margins. */
@@ -41,6 +45,7 @@ export interface ReaderSettings {
 export const DEFAULT_READER_SETTINGS: ReaderSettings = {
   theme: "light",
   font: "serif",
+  fontWeight: "normal",
   fontSize: 19,
   lineHeight: 1.65,
   margin: 1,
@@ -69,7 +74,7 @@ export const READER_THEMES: Record<
     accent: "#1d4ed8",
     chromeBg: "rgba(255, 255, 255, 0.95)",
     border: "#e5e7eb",
-    label: "Original",
+    label: "Day",
     dark: false,
   },
   warm: {
@@ -133,8 +138,16 @@ export const READER_FONT_STACKS: Record<ReaderFont, string> = {
     '"Palatino Linotype", "Book Antiqua", Georgia, "Noto Serif", "Noto Serif Devanagari", "Noto Naskh Arabic", serif',
   sans:
     'Inter, "Helvetica Neue", Helvetica, Arial, "Noto Sans", "Noto Sans Devanagari", "Noto Sans Arabic", "Noto Nastaliq Urdu", "Noto Sans CJK SC", system-ui, sans-serif',
+  mono:
+    'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Noto Sans Mono", monospace',
   dyslexic:
     '"Trebuchet MS", Verdana, "Comic Sans MS", "Noto Sans Devanagari", "Noto Sans Arabic", sans-serif',
+};
+
+export const READER_FONT_WEIGHTS: Record<ReaderFontWeight, number> = {
+  normal: 400,
+  medium: 500,
+  semibold: 600,
 };
 
 export function isDarkReaderTheme(theme: ReaderTheme): boolean {
@@ -146,6 +159,9 @@ export function normalizeReaderSettings(raw?: Partial<ReaderSettings> | null): R
   const merged: ReaderSettings = { ...DEFAULT_READER_SETTINGS, ...raw };
   if (!(merged.theme in READER_THEMES)) merged.theme = DEFAULT_READER_SETTINGS.theme;
   if (!(merged.font in READER_FONT_STACKS)) merged.font = DEFAULT_READER_SETTINGS.font;
+  if (!(merged.fontWeight in READER_FONT_WEIGHTS)) {
+    merged.fontWeight = DEFAULT_READER_SETTINGS.fontWeight;
+  }
   merged.fontSize = Math.min(34, Math.max(12, Number(merged.fontSize) || DEFAULT_READER_SETTINGS.fontSize));
   merged.lineHeight = Math.min(2.2, Math.max(1.25, Number(merged.lineHeight) || DEFAULT_READER_SETTINGS.lineHeight));
   merged.margin = Math.min(3, Math.max(0, Math.round(Number(merged.margin ?? DEFAULT_READER_SETTINGS.margin))));
@@ -170,8 +186,11 @@ function readStored(): ReaderSettings {
   }
 }
 
-export function useReaderSettings() {
+export function useReaderSettings(userId?: string) {
   const [settings, setSettings] = useState<ReaderSettings>(readStored);
+  const remoteLoadedForUserRef = useRef<string | null>(null);
+  const remoteSyncTimerRef = useRef<number | null>(null);
+  const remoteDisabledRef = useRef(false);
 
   useEffect(() => {
     try {
@@ -181,20 +200,92 @@ export function useReaderSettings() {
     }
   }, [settings]);
 
-  const update = useCallback(<K extends keyof ReaderSettings>(key: K, value: ReaderSettings[K]) => {
-    setSettings((prev) => {
-      const next = { ...prev, [key]: value };
-      if (key === "pageTransition") {
-        next.pageAnimation = value !== "none";
-      } else if (key === "pageAnimation") {
-        next.pageTransition = value ? (prev.pageTransition === "none" ? "slide" : prev.pageTransition) : "none";
+  // Load saved remote settings once per authenticated user when table exists
+  useEffect(() => {
+    if (!userId || remoteDisabledRef.current || remoteLoadedForUserRef.current === userId) return;
+    remoteLoadedForUserRef.current = userId;
+    let alive = true;
+    void (async () => {
+      try {
+        const { data, error } = await (supabase as any)
+          .from("user_reader_preferences")
+          .select("settings")
+          .eq("user_id", userId)
+          .maybeSingle();
+        if (error) {
+          if (isSchemaMissingError(error)) remoteDisabledRef.current = true;
+          return;
+        }
+        if (alive && data?.settings && typeof data.settings === "object") {
+          setSettings((prev) => normalizeReaderSettings({ ...prev, ...data.settings }));
+        }
+      } catch {
+        /* remote preference sync is strictly best-effort */
       }
-      return next;
-    });
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [userId]);
+
+  const scheduleRemoteSync = useCallback(
+    (nextSettings: ReaderSettings) => {
+      if (!userId || remoteDisabledRef.current || typeof window === "undefined") return;
+      if (remoteSyncTimerRef.current) window.clearTimeout(remoteSyncTimerRef.current);
+      remoteSyncTimerRef.current = window.setTimeout(async () => {
+        remoteSyncTimerRef.current = null;
+        try {
+          const { error } = await (supabase as any)
+            .from("user_reader_preferences")
+            .upsert(
+              {
+                user_id: userId,
+                settings: nextSettings,
+                updated_at: new Date().toISOString(),
+              },
+              { onConflict: "user_id" },
+            );
+          if (error && isSchemaMissingError(error)) {
+            remoteDisabledRef.current = true;
+          }
+        } catch {
+          /* ignore network errors; local settings remain persisted */
+        }
+      }, 900);
+    },
+    [userId],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (remoteSyncTimerRef.current) window.clearTimeout(remoteSyncTimerRef.current);
+    };
   }, []);
 
-  const reset = useCallback(() => setSettings(DEFAULT_READER_SETTINGS), []);
+  const update = useCallback(
+    <K extends keyof ReaderSettings>(key: K, value: ReaderSettings[K]) => {
+      setSettings((prev) => {
+        const next = { ...prev, [key]: value };
+        if (key === "pageTransition") {
+          next.pageAnimation = value !== "none";
+        } else if (key === "pageAnimation") {
+          next.pageTransition = value
+            ? prev.pageTransition === "none"
+              ? "slide"
+              : prev.pageTransition
+            : "none";
+        }
+        scheduleRemoteSync(next);
+        return next;
+      });
+    },
+    [scheduleRemoteSync],
+  );
+
+  const reset = useCallback(() => {
+    setSettings(DEFAULT_READER_SETTINGS);
+    scheduleRemoteSync(DEFAULT_READER_SETTINGS);
+  }, [scheduleRemoteSync]);
 
   return { settings, update, reset, setSettings };
 }
-

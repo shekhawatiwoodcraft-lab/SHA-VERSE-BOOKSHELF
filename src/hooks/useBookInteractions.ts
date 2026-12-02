@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
@@ -256,24 +257,94 @@ export const useBookInteractions = (bookId?: string) => {
     },
   });
 
-  // Update reading progress
+  // Update reading progress (supports dual Original PDF + Flowing Text coordinates with offline queue)
   const updateProgress = useMutation({
-    mutationFn: async ({ currentPage, totalPages }: { currentPage: number; totalPages: number }) => {
+    mutationFn: async (input: {
+      currentPage: number;
+      totalPages: number;
+      readingMode?: "original" | "reflow";
+      chapterId?: string;
+      blockId?: string;
+      charOffset?: number;
+      scrollPosition?: number;
+      documentVersion?: number;
+      clientUpdatedAt?: string;
+    }) => {
       if (!user?.id || !bookId) throw new Error("Not authenticated");
+      const { currentPage, totalPages } = input;
       if (currentPage < 1 || totalPages < 1) return;
 
       const completed = currentPage >= totalPages;
+      const clientUpdatedAt = input.clientUpdatedAt || new Date().toISOString();
+      const pendingKey = `shaverse:pending-progress:${user.id}:${bookId}`;
 
-      await (supabase as any)
+      const richPayload: Record<string, unknown> = {
+        book_id: bookId,
+        user_id: user.id,
+        current_page: currentPage,
+        total_pages: totalPages,
+        last_read_at: clientUpdatedAt,
+        completed,
+        reading_mode: input.readingMode ?? "original",
+        chapter_id: input.chapterId ?? null,
+        block_id: input.blockId ?? null,
+        char_offset: input.charOffset ?? 0,
+        scroll_position: input.scrollPosition ?? 0,
+        document_version: input.documentVersion ?? 1,
+        client_updated_at: clientUpdatedAt,
+      };
+
+      const legacyPayload = {
+        book_id: bookId,
+        user_id: user.id,
+        current_page: currentPage,
+        total_pages: totalPages,
+        last_read_at: clientUpdatedAt,
+        completed,
+      };
+
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        try {
+          localStorage.setItem(pendingKey, JSON.stringify(richPayload));
+        } catch {
+          /* ignore storage quota */
+        }
+        return;
+      }
+
+      const { error } = await (supabase as any)
         .from("book_reading_progress")
-        .upsert({
-          book_id: bookId,
-          user_id: user.id,
-          current_page: currentPage,
-          total_pages: totalPages,
-          last_read_at: new Date().toISOString(),
-          completed,
-        }, { onConflict: "book_id,user_id" });
+        .upsert(richPayload, { onConflict: "book_id,user_id" });
+
+      if (error) {
+        const msg = `${error.code ?? ""} ${error.message ?? ""}`;
+        if (/42703|PGRST204|column/i.test(msg)) {
+          // Graceful backward compatibility before new SQL migration columns exist
+          const legacyRes = await (supabase as any)
+            .from("book_reading_progress")
+            .upsert(legacyPayload, { onConflict: "book_id,user_id" });
+          if (!legacyRes.error) {
+            try {
+              localStorage.removeItem(pendingKey);
+            } catch {
+              /* ignore */
+            }
+          }
+          return;
+        }
+        try {
+          localStorage.setItem(pendingKey, JSON.stringify(richPayload));
+        } catch {
+          /* ignore */
+        }
+        throw error;
+      }
+
+      try {
+        localStorage.removeItem(pendingKey);
+      } catch {
+        /* ignore */
+      }
     },
   });
 
@@ -394,6 +465,68 @@ export const useBookInteractions = (bookId?: string) => {
       toast.error("Failed to submit deletion confirmation");
     },
   });
+
+  useEffect(() => {
+    if (!user?.id || !bookId || typeof window === "undefined") return;
+    const pendingKey = `shaverse:pending-progress:${user.id}:${bookId}`;
+
+    const flushPending = async () => {
+      if (typeof navigator !== "undefined" && !navigator.onLine) return;
+      let raw: string | null = null;
+      try {
+        raw = localStorage.getItem(pendingKey);
+      } catch {
+        return;
+      }
+      if (!raw) return;
+
+      try {
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        const { error } = await (supabase as any)
+          .from("book_reading_progress")
+          .upsert(parsed, { onConflict: "book_id,user_id" });
+        if (error) {
+          const msg = `${error.code ?? ""} ${error.message ?? ""}`;
+          if (/42703|PGRST204|column/i.test(msg)) {
+            const legacy = {
+              book_id: parsed.book_id,
+              user_id: parsed.user_id,
+              current_page: parsed.current_page,
+              total_pages: parsed.total_pages,
+              last_read_at: parsed.last_read_at,
+              completed: parsed.completed,
+            };
+            const legacyRes = await (supabase as any)
+              .from("book_reading_progress")
+              .upsert(legacy, { onConflict: "book_id,user_id" });
+            if (legacyRes.error) return;
+          } else {
+            return;
+          }
+        }
+        try {
+          localStorage.removeItem(pendingKey);
+        } catch {
+          /* ignore */
+        }
+        queryClient.invalidateQueries({ queryKey: ["book-progress", bookId, user.id] });
+      } catch {
+        /* retain queued progress until next online cycle */
+      }
+    };
+
+    void flushPending();
+    const onOnline = () => void flushPending();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void flushPending();
+    };
+    window.addEventListener("online", onOnline);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [user?.id, bookId, queryClient]);
 
   useRealtimeScope([bookId ? `book:${bookId}` : null]);
 

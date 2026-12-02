@@ -5,10 +5,12 @@ import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import {
   READER_FONT_STACKS,
+  READER_FONT_WEIGHTS,
   READER_THEMES,
   type PageSpreadMode,
   type PageTransitionStyle,
   type ReaderFont,
+  type ReaderFontWeight,
   type ReaderSettings,
   type ReaderTheme,
   type ReadingMode,
@@ -29,8 +31,15 @@ const FONT_LABELS: Record<ReaderFont, string> = {
   serif: "Georgia",
   literata: "Palatino",
   sans: "Sans",
+  mono: "Mono",
   dyslexic: "Easy",
 };
+
+const FONT_WEIGHT_LABELS: { value: ReaderFontWeight; label: string }[] = [
+  { value: "normal", label: "Regular" },
+  { value: "medium", label: "Medium" },
+  { value: "semibold", label: "Bold" },
+];
 
 const READING_MODES: { value: ReadingMode; label: string }[] = [
   { value: "paged", label: "Paged Book" },
@@ -182,7 +191,7 @@ const ReaderSettingsPanel = ({ settings, onChange, onReset, engineMode = "reflow
 
           <div>
             <p className="mb-2.5 text-sm font-medium">Font style</p>
-            <div className="grid grid-cols-5 gap-1.5">
+            <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
               {(Object.keys(FONT_LABELS) as ReaderFont[]).map((font) => (
                 <Button
                   key={font}
@@ -209,7 +218,7 @@ const ReaderSettingsPanel = ({ settings, onChange, onReset, engineMode = "reflow
                 aria-label="Decrease text size"
                 onClick={() => onChange("fontSize", Math.max(settings.fontSize - 1, 12))}
               >
-                −
+                A−
               </Button>
               <Slider
                 value={[settings.fontSize]}
@@ -226,8 +235,27 @@ const ReaderSettingsPanel = ({ settings, onChange, onReset, engineMode = "reflow
                 aria-label="Increase text size"
                 onClick={() => onChange("fontSize", Math.min(settings.fontSize + 1, 34))}
               >
-                +
+                A+
               </Button>
+            </div>
+          </div>
+
+          <div>
+            <p className="mb-2.5 text-sm font-medium">Font weight</p>
+            <div className="grid grid-cols-3 gap-1.5">
+              {FONT_WEIGHT_LABELS.map((item) => (
+                <Button
+                  key={item.value}
+                  variant={settings.fontWeight === item.value ? "default" : "outline"}
+                  size="sm"
+                  className="px-2 text-xs"
+                  style={{ fontWeight: READER_FONT_WEIGHTS[item.value] }}
+                  onClick={() => onChange("fontWeight", item.value)}
+                  aria-pressed={settings.fontWeight === item.value}
+                >
+                  {item.label}
+                </Button>
+              ))}
             </div>
           </div>
 

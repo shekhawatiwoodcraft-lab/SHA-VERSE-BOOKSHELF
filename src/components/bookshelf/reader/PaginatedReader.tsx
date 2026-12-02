@@ -17,7 +17,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Highlighter, StickyNote, Copy, X, Volume2, Pause, Languages, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { Block, Highlight, ImageBlock, ReflowBook } from "@/lib/reader/types";
+import type { Block, Highlight, ImageBlock, InlineRun, ReflowBook } from "@/lib/reader/types";
 import { isHiddenMetadata, normalizeReaderText } from "@/lib/reader/sanitize";
 import { isBoilerplate, isGarbageLine } from "@/lib/reader/quality";
 
@@ -26,6 +26,7 @@ import PagedFlow, { type PagedFlowHandle } from "@/components/bookshelf/reader/P
 import {
   isDarkReaderTheme,
   READER_FONT_STACKS,
+  READER_FONT_WEIGHTS,
   READER_THEMES,
   type ReaderSettings,
 } from "@/lib/reader/settings";
@@ -105,6 +106,7 @@ interface Props {
     text: string;
     withNote: boolean;
   }) => void;
+  onOpenOriginalPage?: (page: number) => void;
   onTap?: () => void;
   className?: string;
 }
@@ -201,17 +203,58 @@ const TextContent = ({
   </>
 );
 
+const TextOrRunsContent = ({
+  text,
+  runs,
+  ranges,
+  accentColor,
+}: {
+  text: string;
+  runs?: InlineRun[];
+  ranges: TextRange[];
+  accentColor: string;
+}) => {
+  if (ranges.length === 0 && runs && runs.length > 0) {
+    return (
+      <>
+        {runs.map((run, idx) =>
+          run.bold && run.italic ? (
+            <strong key={idx} className="italic font-semibold">
+              {run.text}
+            </strong>
+          ) : run.bold ? (
+            <strong key={idx} className="font-semibold">
+              {run.text}
+            </strong>
+          ) : run.italic ? (
+            <em key={idx} className="italic">
+              {run.text}
+            </em>
+          ) : (
+            <span key={idx}>{run.text}</span>
+          ),
+        )}
+      </>
+    );
+  }
+  return <TextContent text={text} ranges={ranges} accentColor={accentColor} />;
+};
+
 /**
  * Inline illustration — stays attached to its surrounding paragraphs in the
  * flow, keeps its aspect ratio, never overlaps text, lazily decoded.
  */
 const ImageContent = ({ block }: { block: ImageBlock }) => {
-  const [src, setSrc] = useState<string | null>(null);
+  const [src, setSrc] = useState<string | null>(block.imageUrl ?? null);
   useEffect(() => {
-    const url = URL.createObjectURL(block.blob);
-    setSrc(url);
-    return () => URL.revokeObjectURL(url);
-  }, [block.blob]);
+    if (block.blob) {
+      const url = URL.createObjectURL(block.blob);
+      setSrc(url);
+      return () => URL.revokeObjectURL(url);
+    }
+    setSrc(block.imageUrl ?? null);
+    return undefined;
+  }, [block.blob, block.imageUrl]);
 
   const ratio = block.width > 0 && block.height > 0 ? block.width / block.height : undefined;
 
@@ -260,6 +303,7 @@ const BlockView = memo(
     isInlineTranslating,
     inlineTranslateError,
     inlineTranslationMeta,
+    onOpenOriginalPage,
   }: {
     block: Block;
     settings: ReaderSettings;
@@ -279,6 +323,7 @@ const BlockView = memo(
       nativeName: string;
       dir: "ltr" | "rtl";
     };
+    onOpenOriginalPage?: (page: number) => void;
   }) => {
     const theme = READER_THEMES[settings.theme];
 
@@ -325,6 +370,55 @@ const BlockView = memo(
               ))}
             </tbody>
           </table>
+          {onOpenOriginalPage && (
+            <div className="mt-1 flex justify-end">
+              <button
+                type="button"
+                data-reader-toolbar
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenOriginalPage(block.page);
+                }}
+                className="text-[11px] underline opacity-75 hover:opacity-100"
+                style={{ color: theme.accent }}
+              >
+                Original p.{block.page}
+              </button>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    if (block.type === "list") {
+      const ListTag = block.ordered ? "ol" : "ul";
+      const combined = block.items.join(" ");
+      const listSearchRanges = findSearchRanges(combined, searchQuery ?? "");
+      return (
+        <div
+          data-block-id={block.id}
+          style={{ margin: `0 0 ${settings.fontSize * settings.paragraphSpacing}px` }}
+        >
+          <ListTag
+            data-block-text
+            dir={block.dir}
+            className={block.ordered ? "list-decimal pl-6 space-y-1.5" : "list-disc pl-6 space-y-1.5"}
+            style={{
+              fontSize: `${settings.fontSize}px`,
+              lineHeight: settings.lineHeight,
+              margin: 0,
+            }}
+          >
+            {block.items.map((item, idx) => (
+              <li key={idx} style={{ overflowWrap: "break-word" }}>
+                <TextContent
+                  text={item}
+                  ranges={listSearchRanges.length ? findSearchRanges(item, searchQuery ?? "") : []}
+                  accentColor={theme.accent}
+                />
+              </li>
+            ))}
+          </ListTag>
         </div>
       );
     }
@@ -589,7 +683,12 @@ const BlockView = memo(
               textWrap: "balance",
             } as React.CSSProperties}
           >
-            <TextContent text={text} ranges={ranges} accentColor={theme.accent} />
+            <TextOrRunsContent
+              text={text}
+              runs={block.runs}
+              ranges={ranges}
+              accentColor={theme.accent}
+            />
           </Tag>
           <span aria-hidden className="block clear-both" />
           {inlineTranslationCard}
@@ -630,8 +729,30 @@ const BlockView = memo(
             WebkitFontSmoothing: "antialiased",
           } as React.CSSProperties}
         >
-          <TextContent text={text} ranges={ranges} accentColor={theme.accent} />
+          <TextOrRunsContent
+            text={text}
+            runs={block.runs}
+            ranges={ranges}
+            accentColor={theme.accent}
+          />
         </p>
+        {block.lowConfidence && onOpenOriginalPage && (
+          <div className="mt-1 flex items-center gap-2 text-[11px]" style={{ color: theme.muted }}>
+            <span>Scanned text notice</span>
+            <button
+              type="button"
+              data-reader-toolbar
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenOriginalPage(block.page);
+              }}
+              className="underline font-medium"
+              style={{ color: theme.accent }}
+            >
+              View original p.{block.page}
+            </button>
+          </div>
+        )}
         <span aria-hidden className="block clear-both" />
         {inlineTranslationCard}
       </div>
@@ -650,18 +771,22 @@ BlockView.displayName = "BlockView";
  */
 const FullPageImage = ({ block }: { block: ImageBlock }) => {
   const hostRef = useRef<HTMLDivElement>(null);
-  const [src, setSrc] = useState<string | null>(null);
+  const [src, setSrc] = useState<string | null>(block.imageUrl ?? null);
   const [zoom, setZoom] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const dragRef = useRef<{ x: number; y: number; ox: number; oy: number } | null>(null);
 
   useEffect(() => {
-    const url = URL.createObjectURL(block.blob);
-    setSrc(url);
     setZoom(1);
     setOffset({ x: 0, y: 0 });
-    return () => URL.revokeObjectURL(url);
-  }, [block.blob]);
+    if (block.blob) {
+      const url = URL.createObjectURL(block.blob);
+      setSrc(url);
+      return () => URL.revokeObjectURL(url);
+    }
+    setSrc(block.imageUrl ?? null);
+    return undefined;
+  }, [block.blob, block.imageUrl]);
 
   const zoomRef = useRef({ zoom, offset });
   zoomRef.current = { zoom, offset };
@@ -785,6 +910,7 @@ const BlockSlot = memo(
     isInlineTranslating,
     inlineTranslateError,
     inlineTranslationMeta,
+    onOpenOriginalPage,
     virtualize,
   }: {
     block: Block;
@@ -805,6 +931,7 @@ const BlockSlot = memo(
       nativeName: string;
       dir: "ltr" | "rtl";
     };
+    onOpenOriginalPage?: (page: number) => void;
     virtualize: boolean;
   }) => {
     if (block.type === "image" && block.fullPage) {
@@ -826,6 +953,7 @@ const BlockSlot = memo(
         isInlineTranslating={isInlineTranslating}
         inlineTranslateError={inlineTranslateError}
         inlineTranslationMeta={inlineTranslationMeta}
+        onOpenOriginalPage={onOpenOriginalPage}
       />
     );
     if (!virtualize) return body;
@@ -870,6 +998,7 @@ const PaginatedReader = ({
   onLocationChange,
   onPaginationChange,
   onCreateHighlight,
+  onOpenOriginalPage,
   onTap,
   className,
 }: Props) => {
@@ -1505,6 +1634,7 @@ const PaginatedReader = ({
           isInlineTranslating={Boolean(inlineTranslatingIds?.[block.id])}
           inlineTranslateError={inlineTranslateErrors?.[block.id]}
           inlineTranslationMeta={inlineTranslationMeta}
+          onOpenOriginalPage={onOpenOriginalPage}
           virtualize={virtualize}
         />
       ))}
@@ -1735,6 +1865,7 @@ const PaginatedReader = ({
             backgroundColor: theme.bg,
             color: theme.text,
             fontFamily: READER_FONT_STACKS[settings.font],
+            fontWeight: READER_FONT_WEIGHTS[settings.fontWeight ?? "normal"],
             ["--reader-vh" as string]: `${Math.max(viewportHeight, 200)}px`,
           } as React.CSSProperties}
           onTap={onTap}
@@ -1763,6 +1894,7 @@ const PaginatedReader = ({
         backgroundColor: theme.bg,
         color: theme.text,
         fontFamily: READER_FONT_STACKS[settings.font],
+        fontWeight: READER_FONT_WEIGHTS[settings.fontWeight ?? "normal"],
         // Continuous vertical scrolling — never locked, never clipped.
         WebkitOverflowScrolling: "touch",
         touchAction: "pan-y",

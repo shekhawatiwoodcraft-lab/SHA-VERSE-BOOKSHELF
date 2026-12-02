@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "tsx server.ts",
     "start": "node server.ts",
-    "build": "vite build",
+    "build": "vite build && esbuild src/server/app.ts --bundle --platform=node --format=esm --packages=external --outfile=dist-server/server.mjs",
     "build:dev": "vite build --mode development",
     "android:sync": "npm run build && cap sync android && node scripts/verify-social-login.mjs",
     "lint": "eslint .",

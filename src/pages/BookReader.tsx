@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { isSchemaMissingError } from "@/integrations/supabase/config";
 import { useBookInteractions } from "@/hooks/useBookInteractions";
+import { useAuth } from "@/contexts/AuthContext";
 import { useReaderBookmarks } from "@/hooks/useReaderBookmarks";
 import { recordBookView, recordReadingSessionHeartbeat } from "@/lib/analytics/tracking";
 import PDFViewer, { PDFOutlineItem } from "@/components/bookshelf/PDFViewer";
@@ -13,12 +14,13 @@ import ReaderSettingsPanel from "@/components/bookshelf/reader/ReaderSettingsPan
 import ReaderSearchPanel from "@/components/bookshelf/reader/ReaderSearchPanel";
 import { useReflowBook } from "@/hooks/useReflowBook";
 import { useReaderHighlights } from "@/hooks/useReaderHighlights";
+import { searchPdfDocument } from "@/lib/reader/pdfEngineClient";
 import {
   isDarkReaderTheme,
   READER_THEMES,
   useReaderSettings,
 } from "@/lib/reader/settings";
-import { loadAnchor, saveAnchor, type ReadingAnchor } from "@/lib/reader/cache";
+import { loadAnchor, saveAnchor } from "@/lib/reader/cache";
 import { getDefaultPdfFitMode } from "@/lib/reader/pdfLayout";
 import { hasPaginationChanged } from "@/lib/reader/scrollPerf";
 import {
@@ -32,7 +34,7 @@ import TranslationPanel from "@/components/bookshelf/reader/TranslationPanel";
 import AudioSettingsPanel from "@/components/bookshelf/reader/AudioSettingsPanel";
 import BilingualReaderView from "@/components/bookshelf/reader/BilingualReaderView";
 import { extractEpubReflow } from "@/lib/reader/epubExtract";
-import type { ReflowBook } from "@/lib/reader/types";
+import type { ReadingAnchor, ReflowBook } from "@/lib/reader/types";
 import {
   getLanguageMeta,
   type GeminiPrebuiltVoiceId,
@@ -110,6 +112,7 @@ const getFileType = (url: string | null): "pdf" | "epub" | "unknown" => {
 
 const BookReader = () => {
   const { bookId } = useParams();
+  const { user } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const handleBack = useSmartBack(bookId ? `/bookshelf/book/${bookId}` : "/bookshelf");
@@ -247,7 +250,7 @@ const BookReader = () => {
     settings: readerSettings,
     update: updateReaderSetting,
     reset: resetReaderSettings,
-  } = useReaderSettings();
+  } = useReaderSettings(user?.id);
 
   const activeThemePalette = READER_THEMES[readerSettings.theme] ?? READER_THEMES.light;
   const legacyAdTheme: "light" | "dark" | "sepia" = isDarkReaderTheme(readerSettings.theme)
@@ -391,6 +394,32 @@ const BookReader = () => {
     jumpTokenRef.current += 1;
     setJumpTo({ blockIndex, token: jumpTokenRef.current });
   }, []);
+
+  const switchReadingViewMode = useCallback(
+    (targetMode: "reader" | "original", explicitPage?: number) => {
+      if (targetMode === "original") {
+        const targetPage = explicitPage ?? (isReaderMode ? readerPagination.page : currentPage);
+        if (targetPage >= 1) setCurrentPage(targetPage);
+        setTranslationReadingMode("original");
+        setViewMode("original");
+        return;
+      }
+      const sourcePage = explicitPage ?? currentPage;
+      setViewMode("reader");
+      const blocks = reflow.book?.blocks;
+      if (blocks?.length && sourcePage >= 1) {
+        let idx = pageStartIndex.get(sourcePage);
+        if (idx === undefined) {
+          for (let p = sourcePage; p >= 1; p--) {
+            idx = pageStartIndex.get(p);
+            if (idx !== undefined) break;
+          }
+        }
+        if (idx !== undefined) jumpToBlock(idx);
+      }
+    },
+    [isReaderMode, readerPagination.page, currentPage, reflow.book, pageStartIndex, jumpToBlock],
+  );
 
   // Restore the saved reading anchor once enough of the book is available.
   useEffect(() => {
@@ -2071,8 +2100,13 @@ const BookReader = () => {
       setTotalPages(savedTotalPages);
     }
 
+    const savedMode = (readingProgress as { reading_mode?: string }).reading_mode;
+    if (savedMode === "original" || savedMode === "reflow") {
+      setViewMode(savedMode === "original" ? "original" : "reader");
+    }
+
     if (savedPage && savedTotalPages) {
-      lastSavedProgressRef.current = `${savedPage}:${savedTotalPages}`;
+      lastSavedProgressRef.current = `${savedPage}:${savedTotalPages}:${savedMode || "reader"}:${(readingProgress as { block_id?: string }).block_id || ""}`;
     }
   }, [bookId, readingProgress]);
 
@@ -2082,21 +2116,31 @@ const BookReader = () => {
     }
   }, [book?.pages, totalPages]);
 
-  // Save progress without creating a refetch loop
+  // Save progress without creating a refetch loop (includes Flowing Text coordinates)
   useEffect(() => {
     if (!bookId || currentPage < 1 || totalPages < 1) return;
 
-    const progressKey = `${currentPage}:${totalPages}`;
+    const activeMode = isReaderMode ? "reflow" : "original";
+    const activeChapterId = activeChapters[currentChapterIndex]?.id;
+    const activeBlockId = isReaderMode ? currentLocationBlockRef.current.blockId || undefined : undefined;
+    const progressKey = `${currentPage}:${totalPages}:${activeMode}:${activeBlockId || ""}`;
     if (lastSavedProgressRef.current === progressKey) return;
 
     const timeout = window.setTimeout(() => {
       if (lastSavedProgressRef.current === progressKey) return;
       lastSavedProgressRef.current = progressKey;
-      saveProgressRef.current({ currentPage, totalPages });
+      saveProgressRef.current({
+        currentPage,
+        totalPages,
+        readingMode: activeMode,
+        chapterId: activeChapterId,
+        blockId: activeBlockId,
+        documentVersion: reflow.documentVersion,
+      });
     }, 600);
 
     return () => window.clearTimeout(timeout);
-  }, [currentPage, totalPages, bookId]);
+  }, [currentPage, totalPages, bookId, isReaderMode, activeChapters, currentChapterIndex, reflow.documentVersion]);
 
   // Deduplicated view count & non-intrusive active reading session heartbeat
   useEffect(() => {
@@ -2436,16 +2480,75 @@ const BookReader = () => {
 
           <div className="flex items-center gap-1">
             {fileType === "pdf" && (
+              <div
+                role="group"
+                aria-label="Reading mode"
+                className="mr-1 inline-flex items-center rounded-lg border p-0.5 text-[11px]"
+                style={{ borderColor: activeThemePalette.border }}
+              >
+                <button
+                  type="button"
+                  onClick={() => switchReadingViewMode("original")}
+                  aria-pressed={!isReaderMode}
+                  className={cn(
+                    "rounded-md px-2 py-1 font-medium transition-colors whitespace-nowrap",
+                    !isReaderMode ? "bg-primary text-primary-foreground shadow-sm" : "opacity-75 hover:opacity-100",
+                  )}
+                >
+                  <span className="sm:hidden">Original</span>
+                  <span className="hidden sm:inline">Original PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchReadingViewMode("reader")}
+                  aria-pressed={isReaderMode}
+                  className={cn(
+                    "rounded-md px-2 py-1 font-medium transition-colors whitespace-nowrap",
+                    isReaderMode ? "bg-primary text-primary-foreground shadow-sm" : "opacity-75 hover:opacity-100",
+                  )}
+                >
+                  <span className="sm:hidden">Flowing</span>
+                  <span className="hidden sm:inline">Flowing Text</span>
+                </button>
+              </div>
+            )}
+            {fileType === "pdf" && (
               <>
                 {isReaderMode ? (
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    aria-label="Search in book"
-                    onClick={() => { setShowSearch(true); setShowToc(false); setShowBookmarks(false); }}
-                  >
-                    <Search className="w-5 h-5" />
-                  </Button>
+                  <>
+                    <div className="hidden md:inline-flex items-center gap-0.5 mr-0.5">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-8 px-2 text-xs font-semibold"
+                        aria-label="Decrease font size"
+                        onClick={() =>
+                          updateReaderSetting("fontSize", Math.max(12, readerSettings.fontSize - 1))
+                        }
+                      >
+                        A−
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-8 px-2 text-xs font-semibold"
+                        aria-label="Increase font size"
+                        onClick={() =>
+                          updateReaderSetting("fontSize", Math.min(34, readerSettings.fontSize + 1))
+                        }
+                      >
+                        A+
+                      </Button>
+                    </div>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      aria-label="Search in book"
+                      onClick={() => { setShowSearch(true); setShowToc(false); setShowBookmarks(false); }}
+                    >
+                      <Search className="w-5 h-5" />
+                    </Button>
+                  </>
                 ) : (
                   <>
                     <Button
@@ -2735,12 +2838,12 @@ const BookReader = () => {
                                   type="button"
                                   variant={isReaderMode ? "default" : "outline"}
                                   size="sm"
-                                  aria-label="Switch to Flow display mode"
+                                  aria-label="Switch to Flowing Text display mode"
                                   aria-pressed={isReaderMode}
-                                  onClick={() => setViewMode("reader")}
+                                  onClick={() => switchReadingViewMode("reader")}
                                   className="h-9 text-xs font-medium"
                                 >
-                                  Flow
+                                  Flowing Text
                                 </Button>
                                 <Button
                                   type="button"
@@ -2748,13 +2851,10 @@ const BookReader = () => {
                                   size="sm"
                                   aria-label="Switch to Original PDF display mode"
                                   aria-pressed={!isReaderMode}
-                                  onClick={() => {
-                                    setTranslationReadingMode("original");
-                                    setViewMode("original");
-                                  }}
+                                  onClick={() => switchReadingViewMode("original")}
                                   className="h-9 text-xs font-medium"
                                 >
-                                  Original
+                                  Original PDF
                                 </Button>
                               </div>
                             ) : (
@@ -3140,8 +3240,27 @@ const BookReader = () => {
               book={reflow.book}
               query={searchQuery}
               onQueryChange={setSearchQuery}
+              onRemoteSearch={
+                bookId
+                  ? async (q) => {
+                      const hits = await searchPdfDocument(bookId, q);
+                      return hits.map((h) => ({
+                        blockIndex: pageStartIndex.get(h.page) ?? 0,
+                        blockId: h.blockId,
+                        page: h.page,
+                        chapterTitle: h.chapterTitle,
+                        preview: h.snippet,
+                      }));
+                    }
+                  : undefined
+              }
               onSelect={(match) => {
-                jumpToBlock(match.blockIndex);
+                const blocks = reflow.book?.blocks;
+                const byIdIdx =
+                  match.blockId && blocks
+                    ? blocks.findIndex((b) => b.id === match.blockId)
+                    : -1;
+                jumpToBlock(byIdIdx >= 0 ? byIdIdx : match.blockIndex);
                 setCurrentPage(match.page);
                 if (isMobile) setShowSearch(false);
               }}
@@ -3409,6 +3528,7 @@ const BookReader = () => {
                     onLocationChange={handleReaderLocation}
                     onPaginationChange={handleReaderPaginationChange}
                     onCreateHighlight={handleCreateHighlight}
+                    onOpenOriginalPage={(p) => switchReadingViewMode("original", p)}
                     onTap={toggleControls}
                   />
                 ) : reflow.status === "error" && fileType === "pdf" ? (
@@ -3417,17 +3537,16 @@ const BookReader = () => {
                     <p className="text-sm opacity-75">{reflow.error}</p>
                     <div className="flex gap-2">
                       <Button variant="outline" onClick={() => reflow.reprocess()}>Try again</Button>
-                      <Button onClick={() => {
-                        setTranslationReadingMode("original");
-                        setViewMode("original");
-                      }}>Open original PDF</Button>
+                      <Button onClick={() => switchReadingViewMode("original")}>
+                        Open original PDF
+                      </Button>
                     </div>
                   </div>
                 ) : (
                   <div className="flex h-full w-full flex-col items-center justify-center gap-3">
                     <Loader2 className="h-7 w-7 animate-spin text-primary" />
                     <p className="text-sm opacity-75">
-                      {epubExtracting ? "Extracting EPUB chapters…" : "Preparing Reader Mode…"}
+                      {epubExtracting ? "Extracting EPUB chapters…" : reflow.stageLabel}
                     </p>
                   </div>
                 )}
@@ -3437,7 +3556,7 @@ const BookReader = () => {
               {reflow.status === "extracting" && reflow.book && reflow.book.blocks.length > 0 && (
                 <div className="pointer-events-none absolute right-3 top-3 z-30 flex items-center gap-2 rounded-full bg-black/65 px-3 py-1.5 text-[11px] font-medium text-white">
                   <Loader2 className="h-3 w-3 animate-spin" />
-                  Preparing {reflow.progress}%
+                  {reflow.stageLabel} {reflow.progress}%
                 </div>
               )}
             </>

@@ -1,18 +1,36 @@
 /**
- * Internal reflowable book model for the SHA-VERSE Bookshelf Reader.
+ * Internal reflowable book model & versioned semantic schema for SHA-VERSE: BOOKSHELF.
  *
- * The reader NEVER renders the raw PDF in Reader Mode. The PDF is parsed once
- * into this structured representation and the reader renders semantic HTML
- * from it, so real text reflow (not zoom/scale) happens on every setting change.
+ * Original PDF Mode renders exact source pages via PDFViewer.
+ * Flowing Text Mode parses PDF pages into this structured semantic model and
+ * renders responsive HTML reflow with block-level progress synchronization.
  */
 
 export type Direction = "ltr" | "rtl";
 
+export type BlockSourceType = "digital" | "ocr" | "hybrid";
+
+export interface InlineRun {
+  text: string;
+  bold?: boolean;
+  italic?: boolean;
+}
+
 export interface BlockBase {
-  /** Stable id: `b{globalIndex}` — used for anchoring reading position. */
+  /** Stable id: `b{globalIndex}` or deterministic semantic id — used for anchoring reading position. */
   id: string;
   /** 1-based source page in the original PDF (for mode switching / bookmarks). */
   page: number;
+  /** Optional bounding box [x, y, width, height] in source PDF points or normalized image coords. */
+  bbox?: [number, number, number, number];
+  /** Extraction confidence in [0, 1]. Digital text defaults to 1.0. */
+  confidence?: number;
+  /** True when OCR confidence fell below threshold and user may inspect original page. */
+  lowConfidence?: boolean;
+  /** OCR or extraction engine attribution (e.g. 'pdfjs-layout', 'tesseract-lstm', 'google-document-ai'). */
+  ocrEngine?: string;
+  /** Source classification for this block. */
+  sourceType?: BlockSourceType;
 }
 
 export interface HeadingBlock extends BlockBase {
@@ -20,7 +38,10 @@ export interface HeadingBlock extends BlockBase {
   level: 1 | 2 | 3;
   text: string;
   dir: Direction;
+  runs?: InlineRun[];
 }
+
+export type ParagraphSubtype = "body" | "blockquote" | "footnote" | "caption" | "equation";
 
 export interface ParagraphBlock extends BlockBase {
   type: "paragraph";
@@ -32,26 +53,39 @@ export interface ParagraphBlock extends BlockBase {
   quote?: boolean;
   /** Small print (footnotes / captions). */
   small?: boolean;
+  /** Fine-grained semantic role while keeping `quote`/`small` backwards-compatible. */
+  subtype?: ParagraphSubtype;
+  /** Optional inline formatting runs (bold / italic) within this block. */
+  runs?: InlineRun[];
+}
+
+export interface ListBlock extends BlockBase {
+  type: "list";
+  ordered: boolean;
+  items: string[];
+  dir: Direction;
 }
 
 export interface ImageBlock extends BlockBase {
   type: "image";
-  blob: Blob;
+  blob?: Blob;
+  /** Optional serialized URL or data URI when loaded from backend JSON. */
+  imageUrl?: string;
   width: number;
   height: number;
   alt: string;
+  caption?: string;
   /**
    * True for a rasterised original page (scanned book, broken font mapping,
-   * OCR fallback). Rendered in Page Mode: fitted to the viewport, never
-   * cropped, never reflowed alongside text.
+   * unreadable scan). Rendered fitted to viewport without distortion.
    */
   fullPage?: boolean;
 }
 
-
 export interface TableBlock extends BlockBase {
   type: "table";
   rows: string[][];
+  caption?: string;
 }
 
 export interface PageBreakBlock extends BlockBase {
@@ -61,6 +95,7 @@ export interface PageBreakBlock extends BlockBase {
 export type Block =
   | HeadingBlock
   | ParagraphBlock
+  | ListBlock
   | ImageBlock
   | TableBlock
   | PageBreakBlock;
@@ -71,7 +106,36 @@ export interface Chapter {
   /** Index into `ReflowBook.blocks`. */
   blockIndex: number;
   page: number;
+  endPage?: number;
   level: number;
+  blockCount?: number;
+}
+
+export type PageClassificationKind = "digital" | "scanned" | "mixed" | "unreadable";
+
+export interface PageClassificationSummary {
+  page: number;
+  classification: PageClassificationKind;
+  decision: "digital_text" | "ocr" | "hybrid" | "raster_fallback";
+  columns: number;
+  hasImages: boolean;
+  hasTables: boolean;
+  scriptProfile: string;
+  confidence: number;
+}
+
+export interface ExtractionQualityReport {
+  digitalPages: number;
+  ocrPages: number;
+  rasterizedPages: number;
+  removedHeadersCount: number;
+  removedFootersCount: number;
+  dehyphenatedWordsCount: number;
+  avgConfidence: number;
+  lowConfidencePages: number[];
+  warnings: string[];
+  processingDurationMs?: number;
+  pageClassifications?: PageClassificationSummary[];
 }
 
 export interface ReflowBookMeta {
@@ -88,6 +152,10 @@ export interface ReflowBookMeta {
   /** Human-readable notes about OCR or font fallbacks used during extraction. */
   extractionWarnings?: string[];
   dir: Direction;
+  /** Version number of the semantic flowing document when backed by API/DB. */
+  documentVersion?: number;
+  documentVersionId?: string;
+  qualityReport?: ExtractionQualityReport;
 }
 
 export interface ReflowBook {
@@ -98,6 +166,45 @@ export interface ReflowBook {
   chapters: Chapter[];
 }
 
+/** Backend lazy-chapter payload returned by `/api/pdf/documents/:documentId/chapters/:chapterId`. */
+export interface SemanticChapterPayload {
+  documentId: string;
+  versionNumber: number;
+  chapterId: string;
+  chapterOrder: number;
+  title: string;
+  level: number;
+  startPage: number;
+  endPage: number;
+  blocks: Block[];
+}
+
+/** Versioned semantic manifest returned by `/api/pdf/documents/:documentId`. */
+export interface SemanticDocumentManifest {
+  documentId: string;
+  bookId: string;
+  versionNumber: number;
+  schemaVersion: number;
+  status: "pending" | "processing" | "completed" | "partial" | "failed" | "superseded";
+  primaryLanguage: string;
+  direction: Direction;
+  totalPages: number;
+  totalChapters: number;
+  totalBlocks: number;
+  qualityReport: ExtractionQualityReport;
+  chapters: Array<{
+    chapterId: string;
+    chapterOrder: number;
+    title: string;
+    level: number;
+    startPage: number;
+    endPage: number;
+    blockIndex: number;
+    blockCount: number;
+  }>;
+  pageToBlockMap: Record<string, string>;
+}
+
 /** Saved reading location — resilient to font/layout changes by design. */
 export interface ReadingAnchor {
   blockId: string;
@@ -106,6 +213,8 @@ export interface ReadingAnchor {
   /** Short text snippet used to re-find the position if block ids shift. */
   snippet: string;
   page: number;
+  chapterId?: string;
+  scrollPosition?: number;
   updatedAt: number;
 }
 
@@ -121,4 +230,5 @@ export interface Highlight {
   createdAt: number;
 }
 
-export const REFLOW_MODEL_VERSION = 7;
+export const REFLOW_MODEL_VERSION = 8;
+export const SEMANTIC_SCHEMA_VERSION = 1;

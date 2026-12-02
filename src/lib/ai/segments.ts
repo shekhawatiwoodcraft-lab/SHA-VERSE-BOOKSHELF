@@ -265,9 +265,10 @@ export function buildChapterAudioSegments(params: {
   for (let bi = startIndex; bi < Math.min(endIndex, blocks.length); bi++) {
     const block = blocks[bi];
     if (!block) continue;
-    if (block.type !== "heading" && block.type !== "paragraph") continue;
+    if (block.type !== "heading" && block.type !== "paragraph" && block.type !== "list") continue;
 
-    const rawText = translatedMap?.[block.id] ?? block.text;
+    const fallbackListText = block.type === "list" ? block.items.join(". ") : "";
+    const rawText = translatedMap?.[block.id] ?? (block.type === "list" ? fallbackListText : block.text);
     const trimmed = rawText?.trim();
     if (!trimmed) continue;
 
@@ -370,9 +371,15 @@ export function extractCandidateGlossaryTerms(blocks: Block[], maxTerms = 24): s
 
   const re = /\b([A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})?)\b/g;
   for (const b of blocks) {
-    if (b.type !== "paragraph" && b.type !== "heading") continue;
+    const blockText =
+      b.type === "paragraph" || b.type === "heading"
+        ? b.text
+        : b.type === "list"
+          ? b.items.join(" ")
+          : "";
+    if (!blockText) continue;
     let m: RegExpExecArray | null;
-    while ((m = re.exec(b.text)) !== null) {
+    while ((m = re.exec(blockText)) !== null) {
       const term = m[1].trim();
       if (stopWords.has(term)) continue;
       counts.set(term, (counts.get(term) ?? 0) + 1);

@@ -1,12 +1,14 @@
-import { useMemo, useState } from "react";
-import { Search, X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Loader2, Search, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { ReflowBook } from "@/lib/reader/types";
 
 export interface SearchMatch {
   blockIndex: number;
+  blockId?: string;
   page: number;
+  chapterTitle?: string;
   preview: string;
 }
 
@@ -16,34 +18,92 @@ interface Props {
   onQueryChange: (query: string) => void;
   onSelect: (match: SearchMatch) => void;
   onClose: () => void;
+  onRemoteSearch?: (query: string) => Promise<SearchMatch[]>;
+}
+
+function findChapterTitle(book: ReflowBook, blockIndex: number): string | undefined {
+  let title: string | undefined;
+  for (const ch of book.chapters) {
+    if (ch.blockIndex <= blockIndex) title = ch.title;
+    else break;
+  }
+  return title;
 }
 
 function buildMatches(book: ReflowBook, query: string): SearchMatch[] {
-  const needle = query.trim().toLowerCase();
+  const needle = query.trim().normalize("NFC").toLocaleLowerCase();
   if (needle.length < 2) return [];
 
   const matches: SearchMatch[] = [];
   for (let index = 0; index < book.blocks.length && matches.length < 200; index++) {
     const block = book.blocks[index];
-    if (block.type !== "paragraph" && block.type !== "heading") continue;
-    const position = block.text.toLowerCase().indexOf(needle);
+    let text = "";
+    if (block.type === "paragraph" || block.type === "heading") {
+      text = block.text;
+    } else if (block.type === "list") {
+      text = block.items.join(" • ");
+    } else if (block.type === "table") {
+      text = block.rows.map((r) => r.join(" | ")).join(" ");
+    } else {
+      continue;
+    }
+
+    const normalizedText = text.normalize("NFC");
+    const position = normalizedText.toLocaleLowerCase().indexOf(needle);
     if (position === -1) continue;
     const start = Math.max(0, position - 40);
     matches.push({
       blockIndex: index,
+      blockId: block.id,
       page: block.page,
+      chapterTitle: findChapterTitle(book, index),
       preview:
         (start > 0 ? "…" : "") +
-        block.text.slice(start, position + needle.length + 60).trim() +
+        normalizedText.slice(start, position + needle.length + 60).trim() +
         "…",
     });
   }
   return matches;
 }
 
-const ReaderSearchPanel = ({ book, query, onQueryChange, onSelect, onClose }: Props) => {
+const ReaderSearchPanel = ({
+  book,
+  query,
+  onQueryChange,
+  onSelect,
+  onClose,
+  onRemoteSearch,
+}: Props) => {
   const [draft, setDraft] = useState(query);
-  const matches = useMemo(() => buildMatches(book, query), [book, query]);
+  const [remoteMatches, setRemoteMatches] = useState<SearchMatch[] | null>(null);
+  const [remoteLoading, setRemoteLoading] = useState(false);
+
+  const localMatches = useMemo(() => buildMatches(book, query), [book, query]);
+
+  useEffect(() => {
+    const clean = query.trim();
+    if (!onRemoteSearch || clean.length < 2 || localMatches.length > 0) {
+      setRemoteMatches(null);
+      setRemoteLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setRemoteLoading(true);
+    const timer = setTimeout(async () => {
+      try {
+        const res = await onRemoteSearch(clean);
+        if (!cancelled) setRemoteMatches(res);
+      } finally {
+        if (!cancelled) setRemoteLoading(false);
+      }
+    }, 220);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [query, onRemoteSearch, localMatches.length]);
+
+  const matches = localMatches.length > 0 ? localMatches : remoteMatches ?? [];
 
   return (
     <div className="flex h-full flex-col">
@@ -53,7 +113,7 @@ const ReaderSearchPanel = ({ book, query, onQueryChange, onSelect, onClose }: Pr
           <Input
             autoFocus
             value={draft}
-            placeholder="Search in this book"
+            placeholder="Search text or chapters…"
             className="pl-8"
             onChange={(event) => {
               setDraft(event.target.value);
@@ -71,6 +131,11 @@ const ReaderSearchPanel = ({ book, query, onQueryChange, onSelect, onClose }: Pr
           <p className="py-8 text-center text-sm text-muted-foreground">
             Type at least 2 characters to search.
           </p>
+        ) : remoteLoading ? (
+          <div className="flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            Searching document…
+          </div>
         ) : matches.length === 0 ? (
           <p className="py-8 text-center text-sm text-muted-foreground">No results found.</p>
         ) : (
@@ -78,14 +143,14 @@ const ReaderSearchPanel = ({ book, query, onQueryChange, onSelect, onClose }: Pr
             <p className="px-2 py-1 text-xs text-muted-foreground">{matches.length} results</p>
             {matches.map((match, index) => (
               <button
-                key={`${match.blockIndex}-${index}`}
+                key={`${match.blockIndex}-${match.blockId || index}`}
                 type="button"
                 className="w-full rounded-md px-2 py-2 text-left hover:bg-muted"
                 onClick={() => onSelect(match)}
               >
                 <span className="line-clamp-2 text-sm">{match.preview}</span>
                 <span className="mt-0.5 block text-xs text-muted-foreground">
-                  Page {match.page}
+                  {match.chapterTitle ? `${match.chapterTitle} · ` : ""}Page {match.page}
                 </span>
               </button>
             ))}

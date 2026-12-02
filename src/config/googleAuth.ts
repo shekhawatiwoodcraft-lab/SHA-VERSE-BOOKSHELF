@@ -15,24 +15,23 @@
  *  (Lovable Cloud) usi WEB client ID se verify karta hai.
  */
 
-/** Web application OAuth client (Google Cloud → Credentials → Web). */
+/** Web application OAuth client (Google Cloud project: sha-verse-bookshelf-e4f6b). */
 export const GOOGLE_WEB_CLIENT_ID =
-  "1045450930549-7km1bdvipje80098fa6tajfm9936n3nv.apps.googleusercontent.com";
+  "818532646341-qn2pennd5qs5p6cb21co2r87m7scr359.apps.googleusercontent.com";
 
 /**
  * Android OAuth client — sirf reference / debugging ke liye rakha hai.
  * Ye plugin ko PASS NAHI hota (aur karna bhi nahi chahiye).
  *
- * Google Cloud → Credentials → "Sha-Verse Android"
+ * Google Cloud → Clients → "SHA-VERSE: THE BOOKSHELF (Android)"
  *   Package name : com.shaverse.bookshelf
  *   SHA-1        : GOOGLE_ANDROID_SHA1 (neeche)
  */
-export const GOOGLE_ANDROID_CLIENT_ID =
-  "1045450930549-p11fcoehj7esm5n94ih5g7jreve8pevv.apps.googleusercontent.com";
+export const GOOGLE_ANDROID_CLIENT_ID = "";
 
-/** Debug keystore SHA-1 jo Google Cloud Android client me registered hai. */
+/** Signing keystore SHA-1 jo naye Google Cloud Android client me registered hai. */
 export const GOOGLE_ANDROID_SHA1 =
-  "EE:68:B0:33:BA:C6:B6:C9:46:59:68:DA:9A:9E:1B:E1:69:77:32:C1";
+  "73:21:DB:20:86:D0:15:A2:E7:E4:3A:CC:04:BA:D5:F2:6B:D9:ED:A7";
 
 /** Android package name / applicationId (AndroidManifest.xml / build.gradle / capacitor.config.ts). */
 export const ANDROID_PACKAGE_NAME = "com.shaverse.bookshelf";

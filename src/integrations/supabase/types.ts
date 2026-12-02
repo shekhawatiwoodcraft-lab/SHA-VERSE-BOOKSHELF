@@ -398,29 +398,50 @@ export type Database = {
       }
       book_reading_progress: {
         Row: {
+          block_id: string | null
           book_id: string
+          chapter_id: string | null
+          char_offset: number | null
+          client_updated_at: string | null
           completed: boolean | null
           current_page: number | null
+          document_version: number | null
           id: string
           last_read_at: string | null
+          reading_mode: string | null
+          scroll_position: number | null
           total_pages: number | null
           user_id: string
         }
         Insert: {
+          block_id?: string | null
           book_id: string
+          chapter_id?: string | null
+          char_offset?: number | null
+          client_updated_at?: string | null
           completed?: boolean | null
           current_page?: number | null
+          document_version?: number | null
           id?: string
           last_read_at?: string | null
+          reading_mode?: string | null
+          scroll_position?: number | null
           total_pages?: number | null
           user_id: string
         }
         Update: {
+          block_id?: string | null
           book_id?: string
+          chapter_id?: string | null
+          char_offset?: number | null
+          client_updated_at?: string | null
           completed?: boolean | null
           current_page?: number | null
+          document_version?: number | null
           id?: string
           last_read_at?: string | null
+          reading_mode?: string | null
+          scroll_position?: number | null
           total_pages?: number | null
           user_id?: string
         }
@@ -5889,6 +5910,326 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      pdf_document_chapters: {
+        Row: {
+          block_count: number
+          blocks_json: Json
+          book_id: string
+          chapter_id: string
+          chapter_index: number
+          char_count: number
+          created_at: string
+          document_version_id: string
+          end_page: number
+          id: string
+          level: number
+          search_text: string
+          start_page: number
+          title: string
+        }
+        Insert: {
+          block_count?: number
+          blocks_json?: Json
+          book_id: string
+          chapter_id: string
+          chapter_index: number
+          char_count?: number
+          created_at?: string
+          document_version_id: string
+          end_page?: number
+          id?: string
+          level?: number
+          search_text?: string
+          start_page?: number
+          title: string
+        }
+        Update: {
+          block_count?: number
+          blocks_json?: Json
+          book_id?: string
+          chapter_id?: string
+          chapter_index?: number
+          char_count?: number
+          created_at?: string
+          document_version_id?: string
+          end_page?: number
+          id?: string
+          level?: number
+          search_text?: string
+          start_page?: number
+          title?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "pdf_document_chapters_book_id_fkey"
+            columns: ["book_id"]
+            isOneToOne: false
+            referencedRelation: "books"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "pdf_document_chapters_document_version_id_fkey"
+            columns: ["document_version_id"]
+            isOneToOne: false
+            referencedRelation: "pdf_document_versions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      pdf_document_versions: {
+        Row: {
+          book_id: string
+          chapter_count: number
+          created_at: string
+          created_by: string | null
+          dir: string
+          error_message: string | null
+          id: string
+          is_active: boolean
+          language: string
+          manifest_json: Json
+          ocr_used: boolean
+          schema_version: number
+          source_hash: string
+          source_type: string
+          source_url: string
+          status: string
+          total_blocks: number
+          total_pages: number
+          updated_at: string
+          version: number
+        }
+        Insert: {
+          book_id: string
+          chapter_count?: number
+          created_at?: string
+          created_by?: string | null
+          dir?: string
+          error_message?: string | null
+          id?: string
+          is_active?: boolean
+          language?: string
+          manifest_json?: Json
+          ocr_used?: boolean
+          schema_version?: number
+          source_hash: string
+          source_type?: string
+          source_url: string
+          status?: string
+          total_blocks?: number
+          total_pages?: number
+          updated_at?: string
+          version?: number
+        }
+        Update: {
+          book_id?: string
+          chapter_count?: number
+          created_at?: string
+          created_by?: string | null
+          dir?: string
+          error_message?: string | null
+          id?: string
+          is_active?: boolean
+          language?: string
+          manifest_json?: Json
+          ocr_used?: boolean
+          schema_version?: number
+          source_hash?: string
+          source_type?: string
+          source_url?: string
+          status?: string
+          total_blocks?: number
+          total_pages?: number
+          updated_at?: string
+          version?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "pdf_document_versions_book_id_fkey"
+            columns: ["book_id"]
+            isOneToOne: false
+            referencedRelation: "books"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      pdf_extraction_reports: {
+        Row: {
+          average_ocr_confidence: number | null
+          book_id: string
+          created_at: string
+          dehyphenated_count: number
+          digital_pages: number
+          document_version_id: string
+          duplicate_ratio: number
+          footer_removed_count: number
+          header_removed_count: number
+          id: string
+          low_confidence_blocks: number
+          mixed_pages: number
+          page_classifications_json: Json
+          processing_ms: number
+          scanned_pages: number
+          total_pages: number
+          unreadable_pages: number
+          warnings_json: Json
+        }
+        Insert: {
+          average_ocr_confidence?: number | null
+          book_id: string
+          created_at?: string
+          dehyphenated_count?: number
+          digital_pages?: number
+          document_version_id: string
+          duplicate_ratio?: number
+          footer_removed_count?: number
+          header_removed_count?: number
+          id?: string
+          low_confidence_blocks?: number
+          mixed_pages?: number
+          page_classifications_json?: Json
+          processing_ms?: number
+          scanned_pages?: number
+          total_pages?: number
+          unreadable_pages?: number
+          warnings_json?: Json
+        }
+        Update: {
+          average_ocr_confidence?: number | null
+          book_id?: string
+          created_at?: string
+          dehyphenated_count?: number
+          digital_pages?: number
+          document_version_id?: string
+          duplicate_ratio?: number
+          footer_removed_count?: number
+          header_removed_count?: number
+          id?: string
+          low_confidence_blocks?: number
+          mixed_pages?: number
+          page_classifications_json?: Json
+          processing_ms?: number
+          scanned_pages?: number
+          total_pages?: number
+          unreadable_pages?: number
+          warnings_json?: Json
+        }
+        Relationships: [
+          {
+            foreignKeyName: "pdf_extraction_reports_book_id_fkey"
+            columns: ["book_id"]
+            isOneToOne: false
+            referencedRelation: "books"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "pdf_extraction_reports_document_version_id_fkey"
+            columns: ["document_version_id"]
+            isOneToOne: false
+            referencedRelation: "pdf_document_versions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      pdf_processing_jobs: {
+        Row: {
+          book_id: string
+          completed_at: string | null
+          created_at: string
+          document_version_id: string | null
+          error_message: string | null
+          force_reprocess: boolean
+          id: string
+          ocr_language: string | null
+          processed_pages: number
+          progress: number
+          requested_by: string | null
+          source_hash: string
+          source_url: string
+          stage: string
+          started_at: string | null
+          status: string
+          total_pages: number
+          updated_at: string
+        }
+        Insert: {
+          book_id: string
+          completed_at?: string | null
+          created_at?: string
+          document_version_id?: string | null
+          error_message?: string | null
+          force_reprocess?: boolean
+          id?: string
+          ocr_language?: string | null
+          processed_pages?: number
+          progress?: number
+          requested_by?: string | null
+          source_hash: string
+          source_url: string
+          stage?: string
+          started_at?: string | null
+          status?: string
+          total_pages?: number
+          updated_at?: string
+        }
+        Update: {
+          book_id?: string
+          completed_at?: string | null
+          created_at?: string
+          document_version_id?: string | null
+          error_message?: string | null
+          force_reprocess?: boolean
+          id?: string
+          ocr_language?: string | null
+          processed_pages?: number
+          progress?: number
+          requested_by?: string | null
+          source_hash?: string
+          source_url?: string
+          stage?: string
+          started_at?: string | null
+          status?: string
+          total_pages?: number
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "pdf_processing_jobs_book_id_fkey"
+            columns: ["book_id"]
+            isOneToOne: false
+            referencedRelation: "books"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "pdf_processing_jobs_document_version_id_fkey"
+            columns: ["document_version_id"]
+            isOneToOne: false
+            referencedRelation: "pdf_document_versions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      user_reader_preferences: {
+        Row: {
+          id: string
+          settings: Json
+          updated_at: string
+          user_id: string
+        }
+        Insert: {
+          id?: string
+          settings?: Json
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          id?: string
+          settings?: Json
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
       }
     }
     Views: {

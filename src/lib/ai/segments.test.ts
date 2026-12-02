@@ -126,7 +126,11 @@ describe("Chapter resolution, audio alignment & translation validation", () => {
     expect(b1Segs[0].sentenceIndex).toBe(0);
     expect(b1Segs[1].sentenceIndex).toBe(1);
     expect(b1Segs[0].charStart).toBe(0);
-    expect(b1Segs[1].charEnd).toBe(sampleBook.blocks[1].text.length);
+    const secondBlock = sampleBook.blocks[1];
+    expect(secondBlock.type).toBe("paragraph");
+    if (secondBlock.type === "paragraph") {
+      expect(b1Segs[1].charEnd).toBe(secondBlock.text.length);
+    }
   });
 
   it("parses JSON wrapped in markdown code fences via parseModelJson", () => {
