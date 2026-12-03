@@ -8,13 +8,21 @@ import type { AddressInfo } from "node:net";
 import { PGlite } from "@electric-sql/pglite";
 import {
   ANON_DEVICE_COOKIE_NAME,
+  ANON_DEVICE_HEADER_NAME,
   buildAnonDeviceSetCookie,
+  buildClearAnonDeviceCookie,
   isTrustedMutationRequest,
   isValidUuid,
   parseCookieHeader,
   signDeviceUuid,
   verifySignedDeviceToken,
 } from "./deviceIdentity";
+import {
+  clearStoredDeviceToken,
+  getOrCreateClientDeviceUuid,
+  getStoredDeviceToken,
+  saveStoredDeviceToken,
+} from "./statusViewsClient";
 import {
   registerStatusViewRoutes,
   type StatusViewsBackendExecutor,
@@ -256,6 +264,14 @@ test("device identity UUID validation, HMAC signing, cookie attributes, and CSRF
   assert.match(cookieStr, /Secure/);
   assert.match(cookieStr, /SameSite=None/);
   assert.match(cookieStr, /Partitioned/);
+
+  const httpCookieStr = buildAnonDeviceSetCookie(signed, { isSecure: false });
+  assert.match(httpCookieStr, /HttpOnly/);
+  assert.match(httpCookieStr, /SameSite=Lax/);
+  assert.doesNotMatch(httpCookieStr, /; Secure/);
+
+  const clearCookieStr = buildClearAnonDeviceCookie({ isSecure: true });
+  assert.match(clearCookieStr, /Max-Age=0/);
 
   const parsed = parseCookieHeader(`other=1; ${ANON_DEVICE_COOKIE_NAME}=${encodeURIComponent(signed)}`);
   assert.equal(parsed[ANON_DEVICE_COOKIE_NAME], signed);
@@ -699,7 +715,7 @@ test("enforces XOR SQL check constraints and rejects invalid UUIDs, expired/miss
     });
     assert.equal(badAuthRes.status, 401);
 
-    // Tampered device cookie -> 400
+    // Tampered device cookie -> 400 + clears stale cookie cleanly
     const badCookieRes = await fetch(`${h.baseUrl}/api/statuses/${activeStatus}/view`, {
       method: "POST",
       headers: {
@@ -708,6 +724,7 @@ test("enforces XOR SQL check constraints and rejects invalid UUIDs, expired/miss
       },
     });
     assert.equal(badCookieRes.status, 400);
+    assert.match(badCookieRes.headers.getSetCookie().join("; "), /Max-Age=0/);
 
     // Cross-origin CSRF without trusted origin -> 403
     const csrfRes = await fetch(`${h.baseUrl}/api/statuses/${activeStatus}/view`, {
@@ -721,5 +738,155 @@ test("enforces XOR SQL check constraints and rejects invalid UUIDs, expired/miss
     assert.equal(csrfRes.status, 403);
   } finally {
     await h.close();
+  }
+});
+
+// ----------------------------------------------------------------------------
+// 7. Cross-Platform Header-Only Tracking & Multi-Device Reconciliation
+// ----------------------------------------------------------------------------
+
+test("tracks unique views via x-sv-device-token header without cookies (Web/Tablet/Capacitor) and preserves multi-device reconciliation on logout", async () => {
+  const h = await createPgliteTestHarness();
+  try {
+    await h.registerUser("token-multi-dev-user");
+    const statusId = await h.createStatus();
+
+    // Phone 1 (cookie-less / ITP / Capacitor WebView): GET viewed mints signed header token
+    const p1Get = await fetch(`${h.baseUrl}/api/statuses/viewed`);
+    assert.equal(p1Get.status, 200);
+    const p1Token = p1Get.headers.get("X-SV-Device-Token") || "";
+    assert.ok(p1Token.includes("."));
+
+    // Phone 1 views status via header only -> 1 view
+    const p1View1 = (await (
+      await fetch(`${h.baseUrl}/api/statuses/${statusId}/view`, {
+        method: "POST",
+        headers: {
+          "X-Requested-With": "XMLHttpRequest",
+          [ANON_DEVICE_HEADER_NAME]: p1Token,
+        },
+        body: "{}",
+      })
+    ).json()) as { counted: boolean; total_views: number };
+    assert.equal(p1View1.counted, true);
+    assert.equal(p1View1.total_views, 1);
+
+    // Phone 1 reopens 5 times without cookies -> still 1
+    for (let i = 0; i < 5; i++) {
+      const repeat = (await (
+        await fetch(`${h.baseUrl}/api/statuses/${statusId}/view`, {
+          method: "POST",
+          headers: {
+            "X-Requested-With": "XMLHttpRequest",
+            [ANON_DEVICE_HEADER_NAME]: p1Token,
+          },
+          body: "{}",
+        })
+      ).json()) as { counted: boolean; total_views: number };
+      assert.equal(repeat.counted, false);
+      assert.equal(repeat.total_views, 1);
+    }
+
+    // Tablet / Phone 2 guest views same status -> count becomes 2
+    const p2Get = await fetch(`${h.baseUrl}/api/statuses/viewed`);
+    const p2Token = p2Get.headers.get("X-SV-Device-Token") || "";
+    const p2View = (await (
+      await fetch(`${h.baseUrl}/api/statuses/${statusId}/view`, {
+        method: "POST",
+        headers: {
+          "X-Requested-With": "XMLHttpRequest",
+          [ANON_DEVICE_HEADER_NAME]: p2Token,
+        },
+        body: "{}",
+      })
+    ).json()) as { counted: boolean; total_views: number };
+    assert.equal(p2View.counted, true);
+    assert.equal(p2View.total_views, 2);
+
+    // Same user logs in on Phone 1 -> reconciles Phone 1 (total still 2)
+    const r1 = await fetch(`${h.baseUrl}/api/statuses/reconcile-device`, {
+      method: "POST",
+      headers: {
+        "X-Requested-With": "XMLHttpRequest",
+        Authorization: "Bearer token-multi-dev-user",
+        [ANON_DEVICE_HEADER_NAME]: p1Token,
+      },
+      body: "{}",
+    });
+    assert.equal(r1.status, 200);
+
+    // Same user ALSO logs in on Tablet / Phone 2 -> merges Tablet into user row (total deduplicates 2 -> 1!)
+    const r2 = await fetch(`${h.baseUrl}/api/statuses/reconcile-device`, {
+      method: "POST",
+      headers: {
+        "X-Requested-With": "XMLHttpRequest",
+        Authorization: "Bearer token-multi-dev-user",
+        [ANON_DEVICE_HEADER_NAME]: p2Token,
+      },
+      body: "{}",
+    });
+    assert.equal(r2.status, 200);
+
+    const countAfterBoth = (await (
+      await fetch(`${h.baseUrl}/api/statuses/${statusId}/views`)
+    ).json()) as { total_views: number };
+    assert.equal(countAfterBoth.total_views, 1);
+
+    // Logging back out on EITHER Phone 1 OR Tablet / Phone 2 keeps viewed state and prevents duplicate views
+    for (const devToken of [p1Token, p2Token]) {
+      const viewedAfterLogout = (await (
+        await fetch(`${h.baseUrl}/api/statuses/viewed`, {
+          headers: { [ANON_DEVICE_HEADER_NAME]: devToken },
+        })
+      ).json()) as { viewedIds: string[] };
+      assert.equal(viewedAfterLogout.viewedIds.includes(statusId), true);
+
+      const reopenAfterLogout = (await (
+        await fetch(`${h.baseUrl}/api/statuses/${statusId}/view`, {
+          method: "POST",
+          headers: {
+            "X-Requested-With": "XMLHttpRequest",
+            [ANON_DEVICE_HEADER_NAME]: devToken,
+          },
+          body: "{}",
+        })
+      ).json()) as { counted: boolean; total_views: number };
+      assert.equal(reopenAfterLogout.counted, false);
+      assert.equal(reopenAfterLogout.total_views, 1);
+    }
+  } finally {
+    await h.close();
+  }
+});
+
+test("client device token storage persists across web and tablet browsers (not gated to native)", () => {
+  const store = new Map<string, string>();
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  (globalThis as Record<string, unknown>).window = {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+      removeItem: (k: string) => store.delete(k),
+    },
+    crypto: {
+      randomUUID: () => crypto.randomUUID(),
+    },
+  };
+
+  try {
+    clearStoredDeviceToken();
+    assert.equal(getStoredDeviceToken(), null);
+
+    const uuid = crypto.randomUUID();
+    const signed = signDeviceUuid(uuid, TEST_SIGNING_SECRET);
+    saveStoredDeviceToken(signed);
+    assert.equal(getStoredDeviceToken(), signed);
+    assert.equal(getOrCreateClientDeviceUuid(), uuid);
+
+    clearStoredDeviceToken();
+    assert.equal(getStoredDeviceToken(), null);
+  } finally {
+    clearStoredDeviceToken();
+    (globalThis as Record<string, unknown>).window = prevWindow;
   }
 });

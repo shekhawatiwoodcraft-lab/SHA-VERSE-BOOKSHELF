@@ -71,7 +71,6 @@ const Bookshelf = () => {
 
   const { user, signOut } = useAuth();
   const { isAppOwner } = useAppOwner();
-  const profileMenu = getProfileMenuVisibility(isAppOwner);
 
   useRealtimeScope([
     "global:books",
@@ -153,8 +152,23 @@ const Bookshelf = () => {
 
 
   // Get user's book channel
-
   const userChannel = channels?.find((c) => c.user_id === user?.id);
+  const profileMenu = getProfileMenuVisibility(isAppOwner, Boolean(userChannel));
+  const accountAvatarUrl =
+    userChannel?.avatar_url ||
+    (typeof user?.user_metadata?.avatar_url === "string" ? user.user_metadata.avatar_url : "") ||
+    "";
+  const accountInitial = (
+    userChannel?.name ||
+    (typeof user?.user_metadata?.full_name === "string" ? user.user_metadata.full_name : "") ||
+    (typeof user?.user_metadata?.name === "string" ? user.user_metadata.name : "") ||
+    user?.email ||
+    user?.phone ||
+    "U"
+  )
+    .trim()
+    .charAt(0)
+    .toUpperCase();
 
 
 
@@ -331,9 +345,9 @@ const Bookshelf = () => {
 
         <div className="max-w-7xl mx-auto px-3 sm:px-4 lg:px-6 py-3 sm:py-4">
 
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex items-center justify-between gap-2 sm:gap-4">
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 min-w-0">
 
               <AppLogoStatusRing
                 src="/sha-verse-logo.jpeg"
@@ -383,128 +397,127 @@ const Bookshelf = () => {
 
 
 
-            <div className="flex items-center gap-2 sm:gap-3">
+            <div className="flex items-center gap-2 sm:gap-3 shrink-0">
               {userChannel ? (
-                <>
-                  <Button
-                    onClick={() => setShowUploadDialog(true)}
-                    size="icon"
-                    variant="ghost"
-                    aria-label="Upload Book"
-                    title="Upload Book"
-                    className="rounded-full w-9 h-9 text-muted-foreground hover:text-primary hover:bg-primary/10 transition-colors"
-                  >
-                    <Plus className="w-5 h-5" />
-                  </Button>
-
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <div
-                        className="relative cursor-pointer group"
-                        role="button"
-                        tabIndex={0}
-                        aria-label="Channel and account menu"
-                      >
-                        <div className="absolute -inset-0.5 bg-gradient-to-r from-pink-600 to-purple-600 rounded-full opacity-75 group-hover:opacity-100 blur-[2px] transition duration-200"></div>
-                        <Avatar className="w-9 h-9 border-2 border-background relative">
-                          <AvatarImage key={userChannel.avatar_url || "empty"} src={userChannel.avatar_url || ""} className="object-cover" />
-                          <AvatarFallback className="bg-gradient-to-br from-indigo-500 to-purple-500 text-white text-xs">
-                            {userChannel.name.charAt(0)}
-                          </AvatarFallback>
-                        </Avatar>
-                      </div>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="w-56">
-                      {profileMenu.showYourChannel && (
-                        <DropdownMenuItem
-                          onSelect={() => navigate(`/bookshelf/channel/${userChannel.id}`)}
-                          className="cursor-pointer"
-                        >
-                          <User className="w-4 h-4 mr-2" />
-                          Your Channel
-                        </DropdownMenuItem>
-                      )}
-                      {profileMenu.showLibraryWorkspace && (
-                        <DropdownMenuItem
-                          onSelect={() => navigate("/dashboard")}
-                          className="cursor-pointer justify-between"
-                        >
-                          <span className="flex items-center">
-                            <LayoutDashboard className="w-4 h-4 mr-2" />
-                            Library Workspace
-                          </span>
-                          {unreadNotificationCount > 0 && (
-                            <Badge variant="secondary" className="ml-2 h-5 px-1.5 text-[10px]">
-                              {unreadNotificationCount}
-                            </Badge>
-                          )}
-                        </DropdownMenuItem>
-                      )}
-                      {profileMenu.showAccountSettings && (
-                        <DropdownMenuItem
-                          onSelect={() => navigate("/settings")}
-                          className="cursor-pointer"
-                        >
-                          <SettingsIcon className="w-4 h-4 mr-2" />
-                          Account &amp; Settings
-                        </DropdownMenuItem>
-                      )}
-                      {profileMenu.showAdminPanel && (
-                        <DropdownMenuItem
-                          onSelect={() => navigate("/admin")}
-                          className="cursor-pointer"
-                        >
-                          <Shield className="w-4 h-4 mr-2 text-primary" />
-                          Admin Panel
-                        </DropdownMenuItem>
-                      )}
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem
-                        onSelect={() => void signOut()}
-                        className="cursor-pointer text-destructive focus:text-destructive"
-                      >
-                        <LogOut className="w-4 h-4 mr-2" />
-                        Logout
-                      </DropdownMenuItem>
-                      {(user?.email || user?.phone) && (
-                        <>
-                          <DropdownMenuSeparator />
-                          <div
-                            className="px-2.5 py-2 flex items-center gap-2 text-xs text-muted-foreground select-all"
-                            title={user.email || user.phone || ""}
-                          >
-                            {user.email ? (
-                              <Mail className="w-3.5 h-3.5 shrink-0 text-primary/80" />
-                            ) : (
-                              <Phone className="w-3.5 h-3.5 shrink-0 text-primary/80" />
-                            )}
-                            <span className="truncate font-medium text-foreground/85">
-                              {user.email || user.phone}
-                            </span>
-                          </div>
-                        </>
-                      )}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </>
+                <Button
+                  onClick={() => setShowUploadDialog(true)}
+                  size="icon"
+                  variant="ghost"
+                  aria-label="Upload Book"
+                  title="Upload Book"
+                  className="rounded-full w-9 h-9 text-muted-foreground hover:text-primary hover:bg-primary/10 transition-colors"
+                >
+                  <Plus className="w-5 h-5" />
+                </Button>
               ) : (
-                <>
-                  {profileMenu.showAccountSettings && (
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      onClick={() => navigate("/settings")}
-                      aria-label="Account Settings"
-                      title="Account Settings"
+                <Button
+                  onClick={() => setShowCreateChannelDialog(true)}
+                  size="sm"
+                  className="bg-gradient-primary text-white border-0 px-2.5 sm:px-3 text-xs sm:text-sm whitespace-nowrap"
+                >
+                  <Plus className="w-4 h-4 mr-1 shrink-0" />
+                  Become an Author
+                </Button>
+              )}
+
+              {user && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <button
+                      type="button"
+                      className="relative shrink-0 cursor-pointer group rounded-full p-0 border-0 bg-transparent focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                      aria-label={userChannel ? "Channel and account menu" : "Account menu"}
                     >
-                      <SettingsIcon className="w-4 h-4" />
-                    </Button>
-                  )}
-                  <Button onClick={() => setShowCreateChannelDialog(true)} size="sm" className="bg-gradient-primary text-white border-0">
-                    <Plus className="w-4 h-4 mr-1" />
-                    Become an Author
-                  </Button>
-                </>
+                      <div className="absolute -inset-0.5 bg-gradient-to-r from-pink-600 to-purple-600 rounded-full opacity-75 group-hover:opacity-100 blur-[2px] transition duration-200 pointer-events-none" />
+                      <Avatar className="w-9 h-9 border-2 border-background relative">
+                        <AvatarImage key={accountAvatarUrl || "empty"} src={accountAvatarUrl} className="object-cover" />
+                        <AvatarFallback className="bg-gradient-to-br from-indigo-500 to-purple-500 text-white text-xs font-semibold">
+                          {accountInitial || <User className="w-4 h-4" />}
+                        </AvatarFallback>
+                      </Avatar>
+                    </button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-56">
+                    {userChannel && profileMenu.showYourChannel && (
+                      <DropdownMenuItem
+                        onSelect={() => navigate(`/bookshelf/channel/${userChannel.id}`)}
+                        className="cursor-pointer"
+                      >
+                        <User className="w-4 h-4 mr-2" />
+                        Your Channel
+                      </DropdownMenuItem>
+                    )}
+                    {profileMenu.showCreateChannel && (
+                      <DropdownMenuItem
+                        onSelect={() => setShowCreateChannelDialog(true)}
+                        className="cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4 mr-2" />
+                        Create Author Channel
+                      </DropdownMenuItem>
+                    )}
+                    {profileMenu.showLibraryWorkspace && (
+                      <DropdownMenuItem
+                        onSelect={() => navigate("/dashboard")}
+                        className="cursor-pointer justify-between"
+                      >
+                        <span className="flex items-center">
+                          <LayoutDashboard className="w-4 h-4 mr-2" />
+                          Library Workspace
+                        </span>
+                        {unreadNotificationCount > 0 && (
+                          <Badge variant="secondary" className="ml-2 h-5 px-1.5 text-[10px]">
+                            {unreadNotificationCount}
+                          </Badge>
+                        )}
+                      </DropdownMenuItem>
+                    )}
+                    {profileMenu.showAccountSettings && (
+                      <DropdownMenuItem
+                        onSelect={() => navigate("/settings")}
+                        className="cursor-pointer"
+                      >
+                        <SettingsIcon className="w-4 h-4 mr-2" />
+                        Account &amp; Settings
+                      </DropdownMenuItem>
+                    )}
+                    {profileMenu.showAdminPanel && (
+                      <DropdownMenuItem
+                        onSelect={() => navigate("/admin")}
+                        className="cursor-pointer"
+                      >
+                        <Shield className="w-4 h-4 mr-2 text-primary" />
+                        Admin Panel
+                      </DropdownMenuItem>
+                    )}
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      onSelect={() => void signOut()}
+                      className="cursor-pointer text-destructive focus:text-destructive"
+                    >
+                      <LogOut className="w-4 h-4 mr-2" />
+                      Logout
+                    </DropdownMenuItem>
+                    {(user?.email || user?.phone) && (
+                      <>
+                        <DropdownMenuSeparator />
+                        <div
+                          className="px-2.5 py-2 flex items-center gap-2 text-xs text-muted-foreground select-all"
+                          title={user.email || user.phone || ""}
+                        >
+                          {user.email ? (
+                            <Mail className="w-3.5 h-3.5 shrink-0 text-primary/80" />
+                          ) : (
+                            <Phone className="w-3.5 h-3.5 shrink-0 text-primary/80" />
+                          )}
+                          <span className="truncate font-medium text-foreground/85">
+                            {user.email || user.phone}
+                          </span>
+                        </div>
+                      </>
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
               )}
             </div>
 
@@ -577,7 +590,7 @@ const Bookshelf = () => {
             <div id="copyright-warning-body" className="px-3 sm:px-4 pb-3 sm:pb-4 pt-0">
               <p className="text-xs sm:text-sm text-foreground/90 leading-relaxed">
                 Uploading or sharing copyrighted books without proper authorization is strictly prohibited on{" "}
-                <strong>SHA-VERSE: BOOKSHELF</strong>. Any violation may result in immediate permanent suspension of the account
+                <strong>SHA-VERSE: THE BOOKSHELF</strong>. Any violation may result in immediate permanent suspension of the account
                 and legal action in accordance with the copyright laws and regulations applicable in the user's
                 respective country.
               </p>

@@ -1,9 +1,14 @@
 import { Capacitor } from "@capacitor/core";
 import { buildAiApiUrl } from "@/lib/ai/apiBase";
-import { ANON_DEVICE_HEADER_NAME } from "./deviceIdentity";
+import { ANON_DEVICE_HEADER_NAME, isValidUuid } from "./deviceIdentity";
 
-const NATIVE_DEVICE_TOKEN_STORAGE_KEY = "sv_native_anon_device_token";
-let inMemoryNativeToken: string | null = null;
+const DEVICE_TOKEN_STORAGE_KEY = "sv_anon_device_token";
+const LEGACY_NATIVE_DEVICE_TOKEN_STORAGE_KEY = "sv_native_anon_device_token";
+const FALLBACK_DEVICE_UUID_STORAGE_KEY = "sv_anon_fallback_uuid";
+const DEFAULT_NATIVE_API_BASE_URL = "https://sha-verse-thebookshelf.ai.studio";
+
+let inMemoryDeviceToken: string | null = null;
+let inMemoryFallbackUuid: string | null = null;
 
 function isNativePlatform(): boolean {
   try {
@@ -13,37 +18,100 @@ function isNativePlatform(): boolean {
   }
 }
 
-function getConfiguredApiBase(): string | undefined {
+export function getStatusApiBaseUrl(): string | undefined {
+  let configured: string | undefined;
   try {
-    return (import.meta as unknown as { env?: Record<string, string | undefined> })?.env
+    configured = (import.meta as unknown as { env?: Record<string, string | undefined> })?.env
       ?.VITE_API_BASE_URL;
   } catch {
-    return undefined;
+    configured = undefined;
   }
+  const trimmed = (configured ?? "").trim();
+  if (trimmed) return trimmed;
+  if (isNativePlatform()) return DEFAULT_NATIVE_API_BASE_URL;
+  return undefined;
 }
 
-function getNativeDeviceToken(): string | null {
-  if (!isNativePlatform()) return null;
-  if (inMemoryNativeToken) return inMemoryNativeToken;
+export function getStoredDeviceToken(): string | null {
+  if (inMemoryDeviceToken) return inMemoryDeviceToken;
   if (typeof window === "undefined") return null;
   try {
-    const stored = window.localStorage.getItem(NATIVE_DEVICE_TOKEN_STORAGE_KEY);
-    if (stored) inMemoryNativeToken = stored;
+    const stored =
+      window.localStorage.getItem(DEVICE_TOKEN_STORAGE_KEY) ||
+      window.localStorage.getItem(LEGACY_NATIVE_DEVICE_TOKEN_STORAGE_KEY);
+    if (stored) {
+      inMemoryDeviceToken = stored;
+      window.localStorage.setItem(DEVICE_TOKEN_STORAGE_KEY, stored);
+    }
     return stored;
   } catch {
     return null;
   }
 }
 
-function saveNativeDeviceToken(token?: string | null) {
-  if (!isNativePlatform() || !token) return;
-  inMemoryNativeToken = token;
+export function saveStoredDeviceToken(token?: string | null) {
+  if (!token || typeof token !== "string") return;
+  const trimmed = token.trim();
+  if (!trimmed) return;
+  inMemoryDeviceToken = trimmed;
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(NATIVE_DEVICE_TOKEN_STORAGE_KEY, token);
+    window.localStorage.setItem(DEVICE_TOKEN_STORAGE_KEY, trimmed);
+    window.localStorage.setItem(LEGACY_NATIVE_DEVICE_TOKEN_STORAGE_KEY, trimmed);
   } catch {
-    // Ignore native storage errors
+    // Ignore storage quota/privacy-mode errors
   }
+}
+
+export function clearStoredDeviceToken() {
+  inMemoryDeviceToken = null;
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(DEVICE_TOKEN_STORAGE_KEY);
+    window.localStorage.removeItem(LEGACY_NATIVE_DEVICE_TOKEN_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+/**
+ * Resolves the plain anonymous device UUID for direct Supabase RPC fallback paths
+ * when the Express API route is unreachable (e.g. Capacitor native build offline/unconfigured).
+ * Prefers the UUID prefix of the server-signed device token so server and fallback stay aligned.
+ */
+export function getOrCreateClientDeviceUuid(): string | null {
+  const signed = getStoredDeviceToken();
+  if (signed) {
+    const dotIdx = signed.indexOf(".");
+    const candidate = dotIdx > 0 ? signed.slice(0, dotIdx) : "";
+    if (isValidUuid(candidate)) {
+      inMemoryFallbackUuid = candidate.toLowerCase();
+      return inMemoryFallbackUuid;
+    }
+  }
+
+  if (inMemoryFallbackUuid && isValidUuid(inMemoryFallbackUuid)) {
+    return inMemoryFallbackUuid;
+  }
+
+  if (typeof window !== "undefined") {
+    try {
+      const existing = window.localStorage.getItem(FALLBACK_DEVICE_UUID_STORAGE_KEY);
+      if (isValidUuid(existing)) {
+        inMemoryFallbackUuid = existing.toLowerCase();
+        return inMemoryFallbackUuid;
+      }
+      if (typeof window.crypto?.randomUUID === "function") {
+        const created = window.crypto.randomUUID().toLowerCase();
+        inMemoryFallbackUuid = created;
+        window.localStorage.setItem(FALLBACK_DEVICE_UUID_STORAGE_KEY, created);
+        return created;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  return null;
 }
 
 function buildRequestHeaders(options?: {
@@ -58,9 +126,9 @@ function buildRequestHeaders(options?: {
   if (options?.accessToken) {
     headers.Authorization = `Bearer ${options.accessToken}`;
   }
-  const nativeToken = getNativeDeviceToken();
-  if (nativeToken) {
-    headers[ANON_DEVICE_HEADER_NAME] = nativeToken;
+  const deviceToken = getStoredDeviceToken();
+  if (deviceToken) {
+    headers[ANON_DEVICE_HEADER_NAME] = deviceToken;
   }
   return headers;
 }
@@ -71,6 +139,7 @@ export interface RecordStatusViewResponse {
   totalViews?: number;
   statusCode: number;
   unavailable?: boolean;
+  migrationPending?: boolean;
 }
 
 export interface ViewedStatusesResponse {
@@ -81,9 +150,10 @@ export interface ViewedStatusesResponse {
 
 export async function fetchViewedStatusIds(
   accessToken?: string | null,
+  allowRetryAfterReset = true,
 ): Promise<ViewedStatusesResponse> {
   try {
-    const url = buildAiApiUrl("/api/statuses/viewed", getConfiguredApiBase());
+    const url = buildAiApiUrl("/api/statuses/viewed", getStatusApiBaseUrl());
     const resp = await fetch(url, {
       method: "GET",
       credentials: "include",
@@ -91,7 +161,12 @@ export async function fetchViewedStatusIds(
     });
 
     const tokenHeader = resp.headers.get("X-SV-Device-Token");
-    if (tokenHeader) saveNativeDeviceToken(tokenHeader);
+    if (tokenHeader) saveStoredDeviceToken(tokenHeader);
+
+    if (resp.status === 400 && allowRetryAfterReset) {
+      clearStoredDeviceToken();
+      return fetchViewedStatusIds(accessToken, false);
+    }
 
     if (!resp.ok) {
       return { ok: false, viewedIds: [], unavailable: resp.status >= 500 };
@@ -102,7 +177,7 @@ export async function fetchViewedStatusIds(
       viewedIds?: unknown;
       deviceToken?: string | null;
     };
-    if (body.deviceToken) saveNativeDeviceToken(body.deviceToken);
+    if (body.deviceToken) saveStoredDeviceToken(body.deviceToken);
 
     const viewedIds = Array.isArray(body.viewedIds)
       ? body.viewedIds.filter((v): v is string => typeof v === "string")
@@ -117,11 +192,12 @@ export async function fetchViewedStatusIds(
 export async function postStatusView(
   statusId: string,
   accessToken?: string | null,
+  allowRetryAfterReset = true,
 ): Promise<RecordStatusViewResponse> {
   try {
     const url = buildAiApiUrl(
       `/api/statuses/${encodeURIComponent(statusId)}/view`,
-      getConfiguredApiBase(),
+      getStatusApiBaseUrl(),
     );
     const resp = await fetch(url, {
       method: "POST",
@@ -131,23 +207,35 @@ export async function postStatusView(
     });
 
     const tokenHeader = resp.headers.get("X-SV-Device-Token");
-    if (tokenHeader) saveNativeDeviceToken(tokenHeader);
+    if (tokenHeader) saveStoredDeviceToken(tokenHeader);
 
     const body = (await resp.json().catch(() => ({}))) as {
       success?: boolean;
       counted?: boolean;
       total_views?: number;
       code?: string;
+      error?: string;
       deviceToken?: string | null;
     };
-    if (body.deviceToken) saveNativeDeviceToken(body.deviceToken);
+    if (body.deviceToken) saveStoredDeviceToken(body.deviceToken);
 
+    if (
+      resp.status === 400 &&
+      allowRetryAfterReset &&
+      /anonymous device identifier/i.test(String(body.error || ""))
+    ) {
+      clearStoredDeviceToken();
+      return postStatusView(statusId, accessToken, false);
+    }
+
+    const migrationPending = resp.status === 503 || body.code === "MIGRATION_PENDING";
     if (!resp.ok) {
       return {
         ok: false,
         counted: false,
         statusCode: resp.status,
-        unavailable: resp.status === 503 || body.code === "MIGRATION_PENDING",
+        unavailable: migrationPending,
+        migrationPending,
       };
     }
 
@@ -164,17 +252,22 @@ export async function postStatusView(
 
 export async function reconcileAnonymousDeviceViews(
   accessToken: string,
-): Promise<{ ok: boolean; reconciledCount: number }> {
+): Promise<{ ok: boolean; reconciledCount: number; unavailable?: boolean }> {
   try {
-    const url = buildAiApiUrl("/api/statuses/reconcile-device", getConfiguredApiBase());
+    const url = buildAiApiUrl("/api/statuses/reconcile-device", getStatusApiBaseUrl());
     const resp = await fetch(url, {
       method: "POST",
       credentials: "include",
       headers: buildRequestHeaders({ accessToken, isMutation: true }),
       body: JSON.stringify({}),
     });
+    if (resp.status === 400) {
+      // Stale device token on client; clear so subsequent guest views receive a fresh signed token
+      clearStoredDeviceToken();
+      return { ok: true, reconciledCount: 0 };
+    }
     if (!resp.ok) {
-      return { ok: false, reconciledCount: 0 };
+      return { ok: false, reconciledCount: 0, unavailable: resp.status >= 500 };
     }
     const body = (await resp.json().catch(() => ({}))) as {
       success?: boolean;
@@ -185,7 +278,7 @@ export async function reconcileAnonymousDeviceViews(
       reconciledCount: Number(body.reconciledCount || 0),
     };
   } catch {
-    return { ok: false, reconciledCount: 0 };
+    return { ok: false, reconciledCount: 0, unavailable: true };
   }
 }
 
@@ -193,7 +286,7 @@ export async function fetchAuthoritativeStatusCount(statusId: string): Promise<n
   try {
     const url = buildAiApiUrl(
       `/api/statuses/${encodeURIComponent(statusId)}/views`,
-      getConfiguredApiBase(),
+      getStatusApiBaseUrl(),
     );
     const resp = await fetch(url, {
       method: "GET",

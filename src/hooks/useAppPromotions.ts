@@ -11,6 +11,7 @@ import { useRealtimeScope } from '@/hooks/useRealtimeScope';
 import { realtimeManager } from '@/lib/realtime/realtimeManager';
 import {
   fetchViewedStatusIds,
+  getOrCreateClientDeviceUuid,
   postStatusView,
   reconcileAnonymousDeviceViews,
 } from '@/lib/promotions/statusViewsClient';
@@ -102,6 +103,57 @@ export function useAppPromotions() {
   const accessToken = session?.access_token ?? null;
   const identityKey = userId ?? 'anon';
 
+  const isAppOwnerRef = useRef(isAppOwner);
+  isAppOwnerRef.current = isAppOwner;
+
+  const ensureUserReconciled = useCallback(
+    async (targetUserId: string, targetToken: string): Promise<void> => {
+      const sessionMarker = `${targetUserId}:${targetToken.slice(-16)}`;
+      if (reconciledUserSessions.has(sessionMarker)) return;
+
+      let existing = inFlightReconciliations.get(targetUserId);
+      if (!existing) {
+        existing = (async () => {
+          try {
+            let reconciled = false;
+            const res = await reconcileAnonymousDeviceViews(targetToken);
+            if (res.ok) {
+              reconciled = true;
+            } else if (res.unavailable) {
+              const fallbackUuid = getOrCreateClientDeviceUuid();
+              if (fallbackUuid) {
+                const { error } = await supabase.rpc('reconcile_anonymous_status_views', {
+                  p_anonymous_device_id: fallbackUuid,
+                });
+                if (!error) reconciled = true;
+              }
+            }
+
+            if (reconciled) {
+              reconciledUserSessions.add(sessionMarker);
+              for (const key of Array.from(recordedPromoViewsInSession)) {
+                if (key.startsWith('anon:')) recordedPromoViewsInSession.delete(key);
+              }
+              void queryClient.invalidateQueries({ queryKey: ['app-promotions'] });
+              if (isAppOwnerRef.current) {
+                void queryClient.invalidateQueries({ queryKey: ['app-promotion-owner-counts'] });
+              }
+              postStatusBroadcast({ type: 'status-reconciled', identityKey: targetUserId });
+            }
+          } catch {
+            // Non-fatal: will retry on next session hydrate if needed
+          } finally {
+            inFlightReconciliations.delete(targetUserId);
+          }
+        })();
+        inFlightReconciliations.set(targetUserId, existing);
+      }
+
+      await existing;
+    },
+    [queryClient],
+  );
+
   // Fetch currently active (non-expired) status updates in chronological order
   const { data: promotions = [], isLoading } = useQuery({
     queryKey: ['app-promotions'],
@@ -132,36 +184,10 @@ export function useAppPromotions() {
   // Reconcile prior anonymous device views cleanly when a user authenticates
   useEffect(() => {
     if (!userId || !accessToken) return;
-    const sessionMarker = `${userId}:${accessToken.slice(-16)}`;
-    if (reconciledUserSessions.has(sessionMarker)) return;
-
-    let existing = inFlightReconciliations.get(userId);
-    if (!existing) {
-      existing = (async () => {
-        try {
-          const res = await reconcileAnonymousDeviceViews(accessToken);
-          if (res.ok) {
-            reconciledUserSessions.add(sessionMarker);
-            // Clear anon recorded-in-session cache so subsequent logout/account switch stays accurate
-            for (const key of Array.from(recordedPromoViewsInSession)) {
-              if (key.startsWith('anon:')) recordedPromoViewsInSession.delete(key);
-            }
-            void queryClient.invalidateQueries({ queryKey: ['app-promotion-views'] });
-            void queryClient.invalidateQueries({ queryKey: ['app-promotions'] });
-            if (isAppOwner) {
-              void queryClient.invalidateQueries({ queryKey: ['app-promotion-owner-counts'] });
-            }
-            postStatusBroadcast({ type: 'status-reconciled', identityKey: userId });
-          }
-        } catch {
-          // Non-fatal: will retry on next session hydrate if needed
-        } finally {
-          inFlightReconciliations.delete(userId);
-        }
-      })();
-      inFlightReconciliations.set(userId, existing);
-    }
-  }, [userId, accessToken, isAppOwner, queryClient]);
+    void ensureUserReconciled(userId, accessToken).then(() => {
+      void queryClient.invalidateQueries({ queryKey: ['app-promotion-views', userId] });
+    });
+  }, [userId, accessToken, ensureUserReconciled, queryClient]);
 
   // Instant cross-tab sync for viewed status rings & authoritative view counts
   useEffect(() => {
@@ -215,12 +241,32 @@ export function useAppPromotions() {
   const { data: viewedIds = new Set<string>() } = useQuery({
     queryKey: viewsQueryKey,
     queryFn: async () => {
+      if (userId && accessToken) {
+        await ensureUserReconciled(userId, accessToken);
+      }
+
       const apiRes = await fetchViewedStatusIds(accessToken);
       if (apiRes.ok) {
         for (const pid of apiRes.viewedIds) {
           recordedPromoViewsInSession.add(`${identityKey}:${pid}`);
         }
         return new Set<string>(apiRes.viewedIds);
+      }
+
+      if (apiRes.unavailable) {
+        const fallbackUuid = !userId ? getOrCreateClientDeviceUuid() : null;
+        if (userId || fallbackUuid) {
+          const { data: rpcIds, error: rpcErr } = await supabase.rpc('get_my_status_views', {
+            p_anonymous_device_id: fallbackUuid,
+          });
+          if (!rpcErr && Array.isArray(rpcIds)) {
+            const validIds = rpcIds.filter((v): v is string => typeof v === 'string');
+            for (const pid of validIds) {
+              recordedPromoViewsInSession.add(`${identityKey}:${pid}`);
+            }
+            return new Set<string>(validIds);
+          }
+        }
       }
 
       if (!userId) {
@@ -277,8 +323,6 @@ export function useAppPromotions() {
 
   const promotionsRef = useRef(promotions);
   promotionsRef.current = promotions;
-  const isAppOwnerRef = useRef(isAppOwner);
-  isAppOwnerRef.current = isAppOwner;
 
   // Auto-remove expired status updates the moment their expires_at time arrives
   useEffect(() => {
@@ -442,53 +486,80 @@ export function useAppPromotions() {
       }
 
       inFlightPromoViews.add(sessionKey);
+      const recordSuccess = (totalViews?: number) => {
+        recordedPromoViewsInSession.add(sessionKey);
+        queryClient.setQueryData<Set<string>>(['app-promotion-views', identityKey], (prev) => {
+          if (prev?.has(promotionId)) return prev;
+          const next = new Set(prev ?? []);
+          next.add(promotionId);
+          return next;
+        });
+
+        if (typeof totalViews === 'number') {
+          realtimeManager.applyPromotionChange('UPDATE', {
+            id: promotionId,
+            views_count: totalViews,
+          });
+        }
+        postStatusBroadcast({
+          type: 'status-viewed',
+          identityKey,
+          promotionId,
+          totalViews,
+        });
+        if (isAppOwnerRef.current) {
+          void queryClient.invalidateQueries({ queryKey: ['app-promotion-owner-counts'] });
+        }
+      };
+
       try {
+        if (userId && accessToken) {
+          await ensureUserReconciled(userId, accessToken);
+        }
+
         const res = await postStatusView(promotionId, accessToken);
         if (res.ok) {
-          recordedPromoViewsInSession.add(sessionKey);
-          queryClient.setQueryData<Set<string>>(['app-promotion-views', identityKey], (prev) => {
-            if (prev?.has(promotionId)) return prev;
-            const next = new Set(prev ?? []);
-            next.add(promotionId);
-            return next;
-          });
-
-          if (typeof res.totalViews === 'number') {
-            realtimeManager.applyPromotionChange('UPDATE', {
-              id: promotionId,
-              views_count: res.totalViews,
-            });
-          }
-          postStatusBroadcast({
-            type: 'status-viewed',
-            identityKey,
-            promotionId,
-            totalViews: res.totalViews,
-          });
-          if (isAppOwnerRef.current) {
-            void queryClient.invalidateQueries({ queryKey: ['app-promotion-owner-counts'] });
-          }
+          recordSuccess(res.totalViews);
           return;
         }
 
-        // Graceful fallback for authenticated callers if backend RPC migration is still pending
-        if (res.unavailable && userId) {
-          const { data: rpcCount, error: rpcError } = await supabase.rpc('record_app_promotion_view', {
-            p_promotion_id: promotionId,
-          });
-          if (!rpcError && typeof rpcCount === 'number') {
-            recordedPromoViewsInSession.add(sessionKey);
-            queryClient.setQueryData<Set<string>>(['app-promotion-views', identityKey], (prev) => {
-              const next = new Set(prev ?? []);
-              next.add(promotionId);
-              return next;
+        // Graceful fallback if backend Express API is unreachable (e.g. offline native APK) or RPC migration is partial
+        if (res.unavailable) {
+          if (!res.migrationPending) {
+            const fallbackDeviceUuid = getOrCreateClientDeviceUuid();
+            if (userId || fallbackDeviceUuid) {
+              const { data: unifiedData, error: unifiedErr } = await supabase.rpc('record_status_view', {
+                p_promotion_id: promotionId,
+                p_anonymous_device_id: fallbackDeviceUuid,
+              });
+              if (!unifiedErr && unifiedData && typeof unifiedData === 'object') {
+                const payload = unifiedData as { success?: boolean; total_views?: unknown };
+                if (payload.success) {
+                  const total = typeof payload.total_views === 'number' ? payload.total_views : Number(payload.total_views);
+                  recordSuccess(Number.isFinite(total) ? total : undefined);
+                  return;
+                }
+              }
+            }
+          }
+
+          if (userId) {
+            const { data: rpcCount, error: rpcError } = await supabase.rpc('record_app_promotion_view', {
+              p_promotion_id: promotionId,
             });
-            realtimeManager.applyPromotionChange('UPDATE', {
-              id: promotionId,
-              views_count: rpcCount,
-            });
-            if (isAppOwnerRef.current) {
-              void queryClient.invalidateQueries({ queryKey: ['app-promotion-owner-counts'] });
+            if (!rpcError && typeof rpcCount === 'number') {
+              recordSuccess(rpcCount);
+              return;
+            }
+
+            const { error: upsertErr } = await supabase
+              .from('app_promotion_views')
+              .upsert(
+                { promotion_id: promotionId, viewer_id: userId },
+                { onConflict: 'promotion_id,viewer_id', ignoreDuplicates: true },
+              );
+            if (!upsertErr) {
+              recordSuccess(undefined);
             }
           }
         }
@@ -498,7 +569,7 @@ export function useAppPromotions() {
         inFlightPromoViews.delete(sessionKey);
       }
     },
-    [identityKey, userId, accessToken, queryClient],
+    [identityKey, userId, accessToken, ensureUserReconciled, queryClient],
   );
 
   const activePromotions = useMemo(

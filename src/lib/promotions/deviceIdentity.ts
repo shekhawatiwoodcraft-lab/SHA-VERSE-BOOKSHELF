@@ -79,9 +79,24 @@ export function parseCookieHeader(cookieHeader?: string | null): Record<string, 
   return result;
 }
 
-export function buildAnonDeviceSetCookie(signedToken: string): string {
+export function buildAnonDeviceSetCookie(
+  signedToken: string,
+  options?: { isSecure?: boolean },
+): string {
   const encoded = encodeURIComponent(signedToken);
-  return `${ANON_DEVICE_COOKIE_NAME}=${encoded}; Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=None; Partitioned`;
+  const isSecure = options?.isSecure !== false;
+  if (isSecure) {
+    return `${ANON_DEVICE_COOKIE_NAME}=${encoded}; Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=None; Partitioned`;
+  }
+  return `${ANON_DEVICE_COOKIE_NAME}=${encoded}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax`;
+}
+
+export function buildClearAnonDeviceCookie(options?: { isSecure?: boolean }): string {
+  const isSecure = options?.isSecure !== false;
+  if (isSecure) {
+    return `${ANON_DEVICE_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`;
+  }
+  return `${ANON_DEVICE_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`;
 }
 
 export function isTrustedMutationRequest(params: {

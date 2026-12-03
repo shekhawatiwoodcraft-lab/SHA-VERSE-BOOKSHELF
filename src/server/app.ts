@@ -1,5 +1,6 @@
 import express, { type Request, type Response } from "express";
 import path from "path";
+import os from "os";
 import crypto from "crypto";
 import fs from "fs";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
@@ -457,6 +458,38 @@ function createSupabaseStatusExecutor(): StatusViewsBackendExecutor {
               },
             };
           }
+
+          // Final fallback for authenticated callers if neither RPC is deployed yet
+          const upsertResp = await fetch(
+            `${SUPABASE_URL}/rest/v1/app_promotion_views?on_conflict=promotion_id,viewer_id`,
+            {
+              method: "POST",
+              headers: {
+                ...buildHeaders(userToken),
+                Prefer: "resolution=ignore-duplicates,return=minimal",
+              },
+              body: JSON.stringify({
+                promotion_id: statusId,
+                viewer_id: userId,
+              }),
+            },
+          );
+          if (upsertResp.ok || upsertResp.status === 409) {
+            const authInfo = await this.getAuthoritativeStatusViews({ statusId });
+            return {
+              httpStatus: 200,
+              body: {
+                success: true,
+                counted: !alreadyViewed && upsertResp.status !== 409,
+                status_id: statusId,
+                total_views: alreadyViewed ? authInfo.total_views : Math.max(1, authInfo.total_views),
+                identity_type: "authenticated",
+                message: alreadyViewed
+                  ? "Status already viewed by this identity"
+                  : "View registered successfully",
+              },
+            };
+          }
         }
 
         return {
@@ -605,10 +638,33 @@ export async function startServer() {
     next();
   });
 
-  const deviceSigningSecret =
-    process.env.DEVICE_ID_SECRET?.trim() ||
-    process.env.SUPABASE_SECRET_KEY?.trim() ||
-    crypto.randomBytes(32).toString("hex");
+  const resolveDeviceSigningSecret = (): string => {
+    const envSecret =
+      process.env.DEVICE_ID_SECRET?.trim() ||
+      process.env.SUPABASE_SECRET_KEY?.trim() ||
+      process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+    if (envSecret) return envSecret;
+
+    const keyFile = path.join(os.tmpdir(), "sha-verse-device-signing-secret.key");
+    try {
+      const existing = fs.readFileSync(keyFile, "utf8").trim();
+      if (/^[a-f0-9]{64}$/i.test(existing)) {
+        return existing;
+      }
+    } catch {
+      // Not persisted yet; generate below
+    }
+
+    const generated = crypto.randomBytes(32).toString("hex");
+    try {
+      fs.writeFileSync(keyFile, generated, { encoding: "utf8", mode: 0o600 });
+    } catch {
+      // Ignore ephemeral filesystem errors and keep in-memory CSPRNG secret
+    }
+    return generated;
+  };
+
+  const deviceSigningSecret = resolveDeviceSigningSecret();
 
   registerStatusViewRoutes(app, {
     verifyStrictAuth,

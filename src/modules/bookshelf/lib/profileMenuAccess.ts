@@ -1,5 +1,6 @@
 export interface ProfileMenuVisibility {
-  showYourChannel: true;
+  showYourChannel: boolean;
+  showCreateChannel: boolean;
   showLibraryWorkspace: boolean;
   showAccountSettings: boolean;
   showAdminPanel: boolean;
@@ -10,14 +11,21 @@ export interface ProfileMenuVisibility {
 /**
  * Pure visibility policy for the Bookshelf profile dropdown menu.
  *
- * - All signed-in users see: Your Channel, Logout, and their login account details.
+ * - Signed-in users with a channel see: Your Channel, Logout, and login account details.
+ * - Signed-in users WITHOUT a channel still get the profile menu with:
+ *   Create Author Channel, Logout, and login account details.
  * - Only the App Owner (owner email or admin role) sees: Library Workspace,
  *   Account & Settings, and Admin Panel.
  */
-export function getProfileMenuVisibility(isAppOwner: boolean): ProfileMenuVisibility {
+export function getProfileMenuVisibility(
+  isAppOwner: boolean,
+  hasChannel = true,
+): ProfileMenuVisibility {
   const ownerOnly = Boolean(isAppOwner);
+  const channelPresent = Boolean(hasChannel);
   return {
-    showYourChannel: true,
+    showYourChannel: channelPresent,
+    showCreateChannel: !channelPresent,
     showLibraryWorkspace: ownerOnly,
     showAccountSettings: ownerOnly,
     showAdminPanel: ownerOnly,

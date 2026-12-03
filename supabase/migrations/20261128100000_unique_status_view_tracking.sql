@@ -23,6 +23,15 @@ BEGIN
     ALTER TABLE public.app_promotion_views
       ADD COLUMN IF NOT EXISTS reconciled_from_device_id uuid;
 
+    ALTER TABLE public.app_promotion_views
+      ADD COLUMN IF NOT EXISTS reconciled_device_ids uuid[] NOT NULL DEFAULT '{}'::uuid[];
+
+    -- Backfill array column if upgrading from an earlier schema containing reconciled_from_device_id
+    UPDATE public.app_promotion_views
+    SET reconciled_device_ids = ARRAY[reconciled_from_device_id]
+    WHERE reconciled_from_device_id IS NOT NULL
+      AND NOT (reconciled_from_device_id = ANY(reconciled_device_ids));
+
     -- Ensure no invalid rows violate the XOR identity constraint before adding it
     DELETE FROM public.app_promotion_views
     WHERE (viewer_id IS NULL AND anonymous_device_id IS NULL)
@@ -93,6 +102,9 @@ CREATE INDEX IF NOT EXISTS idx_app_promo_views_device
 CREATE INDEX IF NOT EXISTS idx_app_promo_views_reconciled_device
   ON public.app_promotion_views(promotion_id, reconciled_from_device_id)
   WHERE reconciled_from_device_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_app_promo_views_reconciled_devices_gin
+  ON public.app_promotion_views USING gin (reconciled_device_ids);
 
 -- 2. Trigger keeping app_promotions.views_count synchronized
 CREATE OR REPLACE FUNCTION public.sync_app_promotion_views_count()
@@ -198,7 +210,11 @@ BEGIN
           AND viewer_id = _uid
       ) THEN
         UPDATE public.app_promotion_views
-        SET reconciled_from_device_id = COALESCE(reconciled_from_device_id, p_anonymous_device_id)
+        SET reconciled_from_device_id = COALESCE(reconciled_from_device_id, p_anonymous_device_id),
+            reconciled_device_ids = CASE
+              WHEN p_anonymous_device_id = ANY(reconciled_device_ids) THEN reconciled_device_ids
+              ELSE array_append(reconciled_device_ids, p_anonymous_device_id)
+            END
         WHERE promotion_id = p_promotion_id
           AND viewer_id = _uid;
 
@@ -209,7 +225,11 @@ BEGIN
         UPDATE public.app_promotion_views
         SET viewer_id = _uid,
             anonymous_device_id = NULL,
-            reconciled_from_device_id = p_anonymous_device_id
+            reconciled_from_device_id = COALESCE(reconciled_from_device_id, p_anonymous_device_id),
+            reconciled_device_ids = CASE
+              WHEN p_anonymous_device_id = ANY(reconciled_device_ids) THEN reconciled_device_ids
+              ELSE array_append(reconciled_device_ids, p_anonymous_device_id)
+            END
         WHERE promotion_id = p_promotion_id
           AND anonymous_device_id = p_anonymous_device_id
         RETURNING id INTO _inserted_id;
@@ -240,7 +260,10 @@ BEGIN
       SELECT 1
       FROM public.app_promotion_views
       WHERE promotion_id = p_promotion_id
-        AND reconciled_from_device_id = p_anonymous_device_id
+        AND (
+          reconciled_from_device_id = p_anonymous_device_id
+          OR p_anonymous_device_id = ANY(reconciled_device_ids)
+        )
     ) THEN
       _inserted_id := NULL;
     ELSE
@@ -332,7 +355,11 @@ BEGIN
         AND viewer_id = _uid
     ) THEN
       UPDATE public.app_promotion_views
-      SET reconciled_from_device_id = COALESCE(reconciled_from_device_id, p_anonymous_device_id)
+      SET reconciled_from_device_id = COALESCE(reconciled_from_device_id, p_anonymous_device_id),
+          reconciled_device_ids = CASE
+            WHEN p_anonymous_device_id = ANY(reconciled_device_ids) THEN reconciled_device_ids
+            ELSE array_append(reconciled_device_ids, p_anonymous_device_id)
+          END
       WHERE promotion_id = _promo_id
         AND viewer_id = _uid;
 
@@ -343,7 +370,11 @@ BEGIN
       UPDATE public.app_promotion_views
       SET viewer_id = _uid,
           anonymous_device_id = NULL,
-          reconciled_from_device_id = p_anonymous_device_id
+          reconciled_from_device_id = COALESCE(reconciled_from_device_id, p_anonymous_device_id),
+          reconciled_device_ids = CASE
+            WHEN p_anonymous_device_id = ANY(reconciled_device_ids) THEN reconciled_device_ids
+            ELSE array_append(reconciled_device_ids, p_anonymous_device_id)
+          END
       WHERE promotion_id = _promo_id
         AND anonymous_device_id = p_anonymous_device_id;
     END IF;
@@ -398,6 +429,7 @@ BEGIN
         FROM public.app_promotion_views
         WHERE anonymous_device_id = p_anonymous_device_id
            OR reconciled_from_device_id = p_anonymous_device_id
+           OR p_anonymous_device_id = ANY(reconciled_device_ids)
       ),
       ARRAY[]::uuid[]
     );
@@ -410,7 +442,67 @@ $$;
 REVOKE ALL ON FUNCTION public.get_my_status_views(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.get_my_status_views(uuid) TO anon, authenticated;
 
--- 6. Re-sync existing totals cleanly
+-- 6. Self-contained RLS policies & Realtime publication setup
+DO $$
+BEGIN
+  IF to_regclass('public.app_promotions') IS NOT NULL THEN
+    ALTER TABLE public.app_promotions ENABLE ROW LEVEL SECURITY;
+    BEGIN
+      ALTER TABLE public.app_promotions REPLICA IDENTITY FULL;
+    EXCEPTION WHEN OTHERS THEN NULL;
+    END;
+    BEGIN
+      DROP POLICY IF EXISTS "App owner can update app promotions" ON public.app_promotions;
+      CREATE POLICY "App owner can update app promotions"
+        ON public.app_promotions FOR UPDATE
+        TO authenticated
+        USING (
+          public.is_admin(auth.uid())
+          OR lower(coalesce(auth.jwt() ->> 'email', '')) = 'shashaaiteam@gmail.com'
+        )
+        WITH CHECK (
+          public.is_admin(auth.uid())
+          OR lower(coalesce(auth.jwt() ->> 'email', '')) = 'shashaaiteam@gmail.com'
+        );
+    EXCEPTION WHEN OTHERS THEN NULL;
+    END;
+  END IF;
+
+  IF to_regclass('public.app_promotion_views') IS NOT NULL THEN
+    ALTER TABLE public.app_promotion_views ENABLE ROW LEVEL SECURITY;
+    BEGIN
+      ALTER TABLE public.app_promotion_views REPLICA IDENTITY FULL;
+    EXCEPTION WHEN OTHERS THEN NULL;
+    END;
+    BEGIN
+      DROP POLICY IF EXISTS "Users manage own promo views" ON public.app_promotion_views;
+      CREATE POLICY "Users manage own promo views"
+        ON public.app_promotion_views FOR ALL
+        TO authenticated
+        USING (auth.uid() = viewer_id)
+        WITH CHECK (auth.uid() = viewer_id);
+
+      DROP POLICY IF EXISTS "App owner can view all promo views" ON public.app_promotion_views;
+      CREATE POLICY "App owner can view all promo views"
+        ON public.app_promotion_views FOR SELECT
+        TO authenticated
+        USING (
+          public.is_admin(auth.uid())
+          OR lower(coalesce(auth.jwt() ->> 'email', '')) = 'shashaaiteam@gmail.com'
+        );
+    EXCEPTION WHEN OTHERS THEN NULL;
+    END;
+  END IF;
+
+  IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+    BEGIN ALTER PUBLICATION supabase_realtime ADD TABLE public.app_promotions; EXCEPTION WHEN duplicate_object THEN NULL; END;
+    BEGIN ALTER PUBLICATION supabase_realtime ADD TABLE public.app_promotion_views; EXCEPTION WHEN duplicate_object THEN NULL; END;
+  END IF;
+EXCEPTION WHEN OTHERS THEN
+  NULL;
+END $$;
+
+-- 7. Re-sync existing totals cleanly
 UPDATE public.app_promotions p
 SET views_count = COALESCE((
   SELECT count(*)::int
