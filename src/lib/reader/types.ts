@@ -230,5 +230,5 @@ export interface Highlight {
   createdAt: number;
 }
 
-export const REFLOW_MODEL_VERSION = 8;
+export const REFLOW_MODEL_VERSION = 9;
 export const SEMANTIC_SCHEMA_VERSION = 1;

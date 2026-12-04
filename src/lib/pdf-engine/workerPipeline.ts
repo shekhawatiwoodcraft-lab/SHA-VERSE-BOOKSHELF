@@ -22,6 +22,8 @@ import {
   type Line,
 } from "../reader/layoutEngine";
 import { normalizeReaderText } from "../reader/sanitize";
+import { inferBookOcrLanguage } from "../reader/extractHeuristics";
+import { isBoilerplate, isGarbageLine } from "../reader/quality";
 import { classifyPdfPage, type PdfTextSpanSignal } from "./pdfClassifier";
 import { runServerOcrOnImages, type OcrProviderMode, type PageImagePayload } from "./ocrAdapter";
 import { rasterizePdfPageInNode } from "./nodePageRasterizer";
@@ -481,7 +483,16 @@ export async function runPdfToFlowingTextPipeline(
       if (info.images.length > 0) {
         const scriptLang = cls.scriptProfile && cls.scriptProfile !== "und" ? cls.scriptProfile : "";
         const metaLang = docLanguage && docLanguage !== "und" ? docLanguage : "";
-        const effectiveLang = ocrLanguage || scriptLang || metaLang || "auto";
+        const effectiveLang = inferBookOcrLanguage({
+          ocrLanguage,
+          metadataLanguage: scriptLang || metaLang,
+          title: docMetaTitle,
+          author: docMetaAuthor,
+          sampleTexts: rawPageData
+            .slice(0, 10)
+            .map((r) => r.lines.map((l) => l.text).join(" "))
+            .filter(Boolean),
+        });
         const ocrRes = await runServerOcrOnImages({
           images: info.images,
           languageHint: effectiveLang,
@@ -494,11 +505,13 @@ export async function runPdfToFlowingTextPipeline(
           warnings.push(ocrRes.warning);
         }
 
-        if (ocrRes.paragraphs.length > 0) {
+        const usableOcrParagraphs = ocrRes.paragraphs
+          .map((para) => ({ ...para, clean: normalizeReaderText(para.text) }))
+          .filter((para) => para.clean && !isGarbageLine(para.clean) && !isBoilerplate(para.clean));
+
+        if (usableOcrParagraphs.length > 0) {
           ocrPages += 1;
-          for (const para of ocrRes.paragraphs) {
-            const clean = normalizeReaderText(para.text);
-            if (!clean) continue;
+          for (const para of usableOcrParagraphs) {
             const isLow = para.confidence < 0.65;
             if (isLow) lowConfidencePages.add(pageNum);
             ocrConfidenceSum += para.confidence;
@@ -507,7 +520,7 @@ export async function runPdfToFlowingTextPipeline(
               id: nextId(),
               page: pageNum,
               type: "paragraph",
-              text: clean,
+              text: para.clean,
               dir: cls.dir,
               bbox: para.bbox,
               confidence: Number(para.confidence.toFixed(3)),

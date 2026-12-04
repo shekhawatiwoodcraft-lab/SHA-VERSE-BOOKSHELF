@@ -18,8 +18,8 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { Highlighter, StickyNote, Copy, X, Volume2, Pause, Languages, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { Block, Highlight, ImageBlock, InlineRun, ReflowBook } from "@/lib/reader/types";
-import { isHiddenMetadata, normalizeReaderText } from "@/lib/reader/sanitize";
-import { isBoilerplate, isGarbageLine } from "@/lib/reader/quality";
+import { normalizeReaderText } from "@/lib/reader/sanitize";
+import { sanitizeAndFilterFlowingBlocks } from "@/lib/reader/extractHeuristics";
 
 import PagedFlow, { type PagedFlowHandle } from "@/components/bookshelf/reader/PagedFlow";
 
@@ -1035,21 +1035,9 @@ const PaginatedReader = ({
 
   /* --- sanitise blocks once per book revision -----------------------------
    * Second line of defence (older cached books were extracted before the
-   * quality gate existed): repairs Unicode, then drops PDF metadata, glyph
-   * soup and distributor boilerplate so only real book content can render.  */
-  const blocks = useMemo(() => {
-    const out: Block[] = [];
-    for (const raw of book.blocks) {
-      if (raw.type === "paragraph" || raw.type === "heading") {
-        const text = normalizeReaderText(raw.text);
-        if (!text || isHiddenMetadata(text) || isBoilerplate(text) || isGarbageLine(text)) continue;
-        out.push({ ...raw, text });
-      } else {
-        out.push(raw);
-      }
-    }
-    return out;
-  }, [book.blocks]);
+   * quality gate existed): repairs Unicode, drops PDF metadata, glyph soup,
+   * distributor boilerplate, and redundant fullPage scans on text pages.   */
+  const blocks = useMemo(() => sanitizeAndFilterFlowingBlocks(book.blocks), [book.blocks]);
 
   // Offscreen skipping breaks CSS column measurement, so it stays scroll-only.
   const virtualize = !paged && blocks.length > VIRTUALIZE_THRESHOLD;

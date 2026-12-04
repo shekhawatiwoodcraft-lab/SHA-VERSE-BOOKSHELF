@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { computePdfCanvasMetrics, getDefaultPdfFitMode } from "./pdfLayout";
+import {
+  computePdfCanvasMetrics,
+  computeReaderViewportInsets,
+  getDefaultPdfFitMode,
+} from "./pdfLayout";
 
 test("getDefaultPdfFitMode picks width on phones and page on tablet/desktop", () => {
   assert.equal(getDefaultPdfFitMode(390), "width");
@@ -51,3 +55,42 @@ test("computePdfCanvasMetrics allows scaled zoom > 1x while reporting both overf
   assert.equal(zoomed.overflowsHorizontally, true);
   assert.equal(zoomed.overflowsVertically, true);
 });
+
+test("computeReaderViewportInsets matches measured chrome bounds and collapses to 0px when hidden", () => {
+  const visible = computeReaderViewportInsets({
+    showControls: true,
+    isMobile: true,
+    headerHeight: 56,
+    footerHeight: 68,
+    footerVisible: true,
+    showNativeReaderAd: false,
+    nativeAdHeight: 0,
+  });
+  assert.equal(visible.top, "56px");
+  assert.equal(visible.bottom, "68px");
+
+  const withAd = computeReaderViewportInsets({
+    showControls: true,
+    isMobile: true,
+    headerHeight: 56,
+    footerHeight: 68,
+    footerVisible: true,
+    showNativeReaderAd: true,
+    nativeAdHeight: 145,
+  });
+  assert.equal(withAd.bottom, "calc(68px + 145px)");
+  assert.equal(withAd.nativeAdBottom, "68px");
+
+  const immersive = computeReaderViewportInsets({
+    showControls: false,
+    isMobile: true,
+    headerHeight: 56,
+    footerHeight: 68,
+    footerVisible: false,
+    showNativeReaderAd: false,
+    nativeAdHeight: 0,
+  });
+  assert.equal(immersive.top, "0px");
+  assert.equal(immersive.bottom, "0px");
+});
+

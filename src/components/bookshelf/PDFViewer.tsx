@@ -76,12 +76,12 @@ const PDFViewer = ({
   const [isLoading, setIsLoading] = useState(true);
   const [isPageLoading, setIsPageLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [containerWidth, setContainerWidth] = useState(0);
+  const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
   const [retryCount, setRetryCount] = useState(0);
   const renderTaskRef = useRef<pdfjsLib.RenderTask | null>(null);
   const touchRef = useRef<{ x: number; y: number; time: number } | null>(null);
 
-  // Update container width on resize using ResizeObserver for reliability
+  // Update container width & height on resize using ResizeObserver for reliability
   useEffect(() => {
     if (isLoading) return;
 
@@ -89,14 +89,24 @@ const PDFViewer = ({
     if (!container) return;
 
     const measureContainer = () => {
-      setContainerWidth(getEffectiveContainerWidth(container, 0));
+      const nextWidth = getEffectiveContainerWidth(container, 0);
+      const nextHeight = Math.floor(container.clientHeight || container.getBoundingClientRect().height || 0);
+      setContainerSize((prev) =>
+        prev.width === nextWidth && prev.height === nextHeight
+          ? prev
+          : { width: nextWidth, height: nextHeight }
+      );
     };
 
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const width = Math.floor(entry.contentRect.width);
-        if (width > 0) {
-          setContainerWidth(width);
+        const height = Math.floor(entry.contentRect.height);
+        if (width > 0 || height > 0) {
+          setContainerSize((prev) => ({
+            width: width > 0 ? width : getEffectiveContainerWidth(container, prev.width),
+            height: height > 0 ? height : prev.height,
+          }));
           return;
         }
       }
@@ -126,7 +136,7 @@ const PDFViewer = ({
         setPdfDoc(null);
         setError(null);
         setRetryCount(0);
-        setContainerWidth(0);
+        setContainerSize({ width: 0, height: 0 });
 
         // Use PDF.js native URL loading so the worker streams the file in
         // small HTTP-range chunks instead of buffering the whole file in memory.
@@ -226,7 +236,7 @@ const PDFViewer = ({
 
     const effectiveContainerWidth = getEffectiveContainerWidth(
       containerRef.current,
-      containerWidth
+      containerSize.width
     );
 
     try {
@@ -253,9 +263,15 @@ const PDFViewer = ({
       // Calculate scale according to fitMode ("page" fits both width & height; "width" fits width)
       const originalViewport = page.getViewport({ scale: 1 });
       const containerEl = containerRef.current;
+      const effectiveContainerHeight =
+        containerSize.height > 0
+          ? containerSize.height
+          : containerEl && containerEl.clientHeight > 0
+            ? containerEl.clientHeight
+            : window.innerHeight - 120;
       const metrics = computePdfCanvasMetrics({
         containerWidth: effectiveContainerWidth,
-        containerHeight: containerEl ? containerEl.clientHeight : window.innerHeight - 120,
+        containerHeight: effectiveContainerHeight,
         pageWidth: originalViewport.width,
         pageHeight: originalViewport.height,
         fitMode,
@@ -292,7 +308,7 @@ const PDFViewer = ({
     } finally {
       setIsPageLoading(false);
     }
-  }, [pdfDoc, currentPage, containerWidth, scale, fitMode, isLoading]);
+  }, [pdfDoc, currentPage, containerSize.width, containerSize.height, scale, fitMode, isLoading]);
 
   // Render page when dependencies change
   useEffect(() => {
@@ -425,7 +441,7 @@ const PDFViewer = ({
         else onTap?.();
       }}
     >
-      <div className="relative m-auto shrink-0 p-1.5 sm:p-3">
+      <div className="relative m-auto shrink-0 p-0 sm:p-2">
         {isPageLoading && (
           <div className="absolute inset-0 flex items-center justify-center bg-background/50 backdrop-blur-sm z-10">
             <Loader2 className="w-6 h-6 animate-spin text-primary" />
@@ -433,7 +449,7 @@ const PDFViewer = ({
         )}
         <canvas
           ref={canvasRef}
-          className="bg-background rounded-md block transition-[filter] duration-200"
+          className="bg-background rounded-none sm:rounded-md block transition-[filter] duration-200"
           style={{
             filter: paperFilter,
             boxShadow: "0 8px 24px -4px rgba(0,0,0,0.18), 0 2px 8px -2px rgba(0,0,0,0.10)",

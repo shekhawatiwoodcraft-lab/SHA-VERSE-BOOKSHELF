@@ -20,6 +20,11 @@ import type {
 import { REFLOW_MODEL_VERSION } from "./types";
 import { assessPageText, isBoilerplate, isGarbageLine } from "./quality";
 import {
+  inferBookOcrLanguage,
+  isMostlyBlankPageRgba,
+  shouldSkipExtractedPageImage,
+} from "./extractHeuristics";
+import {
   BULLET_RE,
   buildLines,
   dedupeRawItems,
@@ -95,38 +100,144 @@ function detectScriptProfile(samples: string[]): string {
   return "en";
 }
 
+function multiplyCtm(m: number[], a: number[]): number[] {
+  return [
+    m[0] * a[0] + m[2] * a[1],
+    m[1] * a[0] + m[3] * a[1],
+    m[0] * a[2] + m[2] * a[3],
+    m[1] * a[2] + m[3] * a[3],
+    m[0] * a[4] + m[2] * a[5] + m[4],
+    m[1] * a[4] + m[3] * a[5] + m[5],
+  ];
+}
+
+async function sampleBookTexts(pdf: pdfjsLib.PDFDocumentProxy, initialSamples: string[]): Promise<string[]> {
+  const samples = [...initialSamples];
+  const total = pdf.numPages;
+  const candidatePages = Array.from(
+    new Set([
+      1,
+      2,
+      Math.min(total, 5),
+      Math.min(total, 10),
+      Math.min(total, Math.max(1, Math.floor(total * 0.15))),
+      Math.min(total, Math.max(1, Math.floor(total * 0.4))),
+    ]),
+  ).filter((p) => p >= 1 && p <= total);
+
+  for (const pNum of candidatePages) {
+    try {
+      const p = await pdf.getPage(pNum);
+      const tc = await p.getTextContent();
+      const txt = (tc.items as any[])
+        .map((it) => (typeof it?.str === "string" ? it.str : ""))
+        .join(" ")
+        .trim();
+      if (txt) samples.push(txt.slice(0, 600));
+      p.cleanup();
+    } catch {
+      /* ignore sample read errors */
+    }
+  }
+  return samples;
+}
+
 async function extractPageImages(
   page: any,
   pageNumber: number,
   nextId: () => string,
+  pageWidth: number,
+  pageHeight: number,
+  hasUsableText: boolean,
 ): Promise<Block[]> {
   const blocks: Block[] = [];
   if (typeof document === "undefined") return blocks;
   try {
     const ops = await page.getOperatorList();
-    const names: string[] = [];
-    const imageOps = [
-      pdfjsLib.OPS.paintImageXObject,
-      (pdfjsLib.OPS as Record<string, number>).paintJpegXObject,
+    const OPS = pdfjsLib.OPS as Record<string, number>;
+    const imageOps = [OPS.paintImageXObject, OPS.paintJpegXObject].filter(
+      (op) => typeof op === "number",
+    );
+    const textShowOps = [
+      OPS.showText,
+      OPS.showSpacedText,
+      OPS.nextLineShowText,
+      OPS.nextLineSetSpacingShowText,
     ].filter((op) => typeof op === "number");
+
+    let ctm = [1, 0, 0, 1, 0, 0];
+    const stack: Array<{ ctm: number[]; textMode: number }> = [];
+    let textMode = 0;
+    let hasInvisibleOcrText = false;
+
+    const candidates = new Map<string, { name: string; paintedWidth: number; paintedHeight: number }>();
+
     for (let i = 0; i < ops.fnArray.length; i++) {
-      if (imageOps.includes(ops.fnArray[i])) {
-        const name = ops.argsArray[i]?.[0];
-        if (typeof name === "string" && !names.includes(name)) names.push(name);
+      const fn = ops.fnArray[i];
+      const args = ops.argsArray[i];
+      if (fn === OPS.save) {
+        stack.push({ ctm: [...ctm], textMode });
+      } else if (fn === OPS.restore) {
+        const prev = stack.pop();
+        if (prev) {
+          ctm = prev.ctm;
+          textMode = prev.textMode;
+        }
+      } else if (fn === OPS.transform && Array.isArray(args) && args.length >= 6) {
+        ctm = multiplyCtm(ctm, args.slice(0, 6).map(Number));
+      } else if (fn === OPS.setTextRenderingMode && Array.isArray(args)) {
+        textMode = Number(args[0] ?? 0);
+      } else if (textShowOps.includes(fn)) {
+        if (textMode === 3) hasInvisibleOcrText = true;
+      } else if (imageOps.includes(fn)) {
+        const name = args?.[0];
+        if (typeof name === "string") {
+          const paintedWidth = Math.hypot(ctm[0], ctm[1]);
+          const paintedHeight = Math.hypot(ctm[2], ctm[3]);
+          const existing = candidates.get(name);
+          if (
+            !existing ||
+            paintedWidth * paintedHeight > existing.paintedWidth * existing.paintedHeight
+          ) {
+            candidates.set(name, { name, paintedWidth, paintedHeight });
+          }
+        }
       }
     }
 
-    for (const name of names.slice(0, 6)) {
+    const seenDimKeys = new Set<string>();
+    for (const candidate of Array.from(candidates.values()).slice(0, 6)) {
       const img: any = await new Promise((resolve) => {
         try {
-          if (page.objs.has(name)) resolve(page.objs.get(name));
-          else page.objs.get(name, resolve);
+          if (page.objs.has(candidate.name)) resolve(page.objs.get(candidate.name));
+          else page.objs.get(candidate.name, resolve);
         } catch {
           resolve(null);
         }
       });
       if (!img || !img.width || !img.height) continue;
       if (img.width < 120 || img.height < 120) continue;
+
+      if (
+        shouldSkipExtractedPageImage({
+          hasUsableText,
+          hasInvisibleOcrText,
+          pageWidth,
+          pageHeight,
+          paintedWidth: candidate.paintedWidth,
+          paintedHeight: candidate.paintedHeight,
+          rawWidth: img.width,
+          rawHeight: img.height,
+        })
+      ) {
+        continue;
+      }
+
+      if (hasUsableText) {
+        const dimKey = `${img.width}x${img.height}`;
+        if (seenDimKeys.has(dimKey)) continue;
+        seenDimKeys.add(dimKey);
+      }
 
       const canvas = document.createElement("canvas");
       canvas.width = img.width;
@@ -184,7 +295,7 @@ async function extractPageImages(
 async function renderPageToBlob(
   page: any,
   targetWidth = 1400,
-): Promise<{ blob: Blob; width: number; height: number } | null> {
+): Promise<{ blob: Blob; width: number; height: number; isMostlyBlank: boolean } | null> {
   if (typeof document === "undefined") return null;
   const base = page.getViewport({ scale: 1 });
   const scale = Math.min(2.4, Math.max(1, targetWidth / base.width));
@@ -195,10 +306,17 @@ async function renderPageToBlob(
   const context = canvas.getContext("2d");
   if (!context) return null;
   await page.render({ canvasContext: context, viewport, canvas }).promise;
+  let isMostlyBlank = false;
+  try {
+    const imgData = context.getImageData(0, 0, canvas.width, canvas.height);
+    isMostlyBlank = isMostlyBlankPageRgba(imgData.data, canvas.width, canvas.height);
+  } catch {
+    /* ignore tainted canvas readback */
+  }
   const blob = await new Promise<Blob | null>((resolve) =>
     canvas.toBlob((b) => resolve(b), "image/webp", 0.85),
   );
-  return blob ? { blob, width: canvas.width, height: canvas.height } : null;
+  return blob ? { blob, width: canvas.width, height: canvas.height, isMostlyBlank } : null;
 }
 
 export interface ExtractOptions {
@@ -234,8 +352,7 @@ export async function* extractReflowBook(
   let counter = 0;
   const nextId = () => `b${counter++}`;
   const ctx: GroupContext = { bodySize: 12, bodySamples: [], dehyphenatedCount: 0 };
-  const edgeStats: EdgeFilterStats = { removedHeaders: 0, removedFooterCount: 0 } as unknown as EdgeFilterStats;
-  edgeStats.removedFooters = 0;
+  const edgeStats: EdgeFilterStats = { removedHeaders: 0, removedFooters: 0 };
 
   let info: any = {};
   try {
@@ -301,6 +418,8 @@ export async function* extractReflowBook(
 
   let ocrUsed = false;
   let ocrWorker: OcrWorker | null = null;
+  let resolvedOcrLang: string | null = null;
+  const seenTextSamples: string[] = [];
   const edgeTextCounts = new Map<string, number>();
   let pendingContinuation: ParagraphBlock | null = null;
   const pageClassifications: PageClassificationSummary[] = [];
@@ -326,6 +445,10 @@ export async function* extractReflowBook(
         edgeStats,
       );
 
+      if (lines.length && seenTextSamples.length < 12) {
+        seenTextSamples.push(lines.map((l) => l.text).join(" ").slice(0, 400));
+      }
+
       const quality = assessPageText(lines.map((l) => l.text));
       const startIndex = book.blocks.length;
       const scriptProfile = detectScriptProfile(lines.map((l) => l.text));
@@ -336,13 +459,30 @@ export async function* extractReflowBook(
 
         const rendered = await renderPageToBlob(page);
         let recognised = false;
+        const blankInteriorPage = Boolean(rendered?.isMostlyBlank && pageNumber > 1);
 
-        // OCR is attempted when no extractable text exists or CMap script is corrupted
-        if (options.ocr && rendered && (quality.reason === "empty" || quality.reason === "broken-script" || quality.reason === "glyph-damage")) {
+        // OCR is attempted when no extractable text exists or CMap script is corrupted,
+        // skipping blank flyleafs/endpapers that only carry binding paper grain.
+        if (
+          options.ocr &&
+          rendered &&
+          !blankInteriorPage &&
+          (quality.reason === "empty" || quality.reason === "broken-script" || quality.reason === "glyph-damage")
+        ) {
           try {
             if (!ocrWorker) {
+              if (!resolvedOcrLang) {
+                const samples = await sampleBookTexts(pdf, seenTextSamples);
+                resolvedOcrLang = inferBookOcrLanguage({
+                  ocrLanguage: options.ocrLanguage,
+                  metadataLanguage: info.Language,
+                  title: meta.title,
+                  author: meta.author,
+                  sampleTexts: samples,
+                });
+              }
               const { createOcrWorker } = await import("./ocr");
-              ocrWorker = await createOcrWorker(options.ocrLanguage || "eng+hin");
+              ocrWorker = await createOcrWorker(resolvedOcrLang);
             }
             const ocrRes = await ocrWorker.recognizeDetailed(rendered.blob);
             const cleanParagraphs = ocrRes.paragraphs
@@ -387,7 +527,7 @@ export async function* extractReflowBook(
           }
         }
 
-        if (!recognised && rendered) {
+        if (!recognised && rendered && !blankInteriorPage) {
           meta.rasterizedPages = (meta.rasterizedPages ?? 0) + 1;
           lowConfidencePages.push(pageNumber);
           confidenceSum += 0.4;
@@ -429,7 +569,15 @@ export async function* extractReflowBook(
           ctx,
           nextId,
         );
-        const imageBlocks = await extractPageImages(page, pageNumber, nextId);
+        const hasUsableText = textBlocks.some((b) => b.type !== "pagebreak");
+        const imageBlocks = await extractPageImages(
+          page,
+          pageNumber,
+          nextId,
+          viewport.width,
+          viewport.height,
+          hasUsableText,
+        );
 
         const firstBlock = textBlocks[0];
         if (

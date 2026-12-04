@@ -314,7 +314,7 @@ export function buildLines(
 
           if (
             !noSpaceBefore &&
-            (sawExplicitSpace || horizontalGap > refSize * 0.18) &&
+            (sawExplicitSpace || horizontalGap > refSize * 0.24) &&
             !/\s$/.test(text) &&
             !/^\s/.test(s)
           ) {

@@ -420,7 +420,27 @@ export function preprocessRgbaForOcr(
     }
   }
 
-  const span = Math.max(16, high - low);
+  // Guard blank/uniform paper scans (narrow dynamic range + no meaningful dark ink outliers)
+  // so subtle paper grain is never stretched 10x into fake OCR speckle noise.
+  const sortedBoundsGap = high - low;
+  if (sortedBoundsGap < 28) {
+    const inkCutoff = Math.max(0, low - 18);
+    let inkOutliers = 0;
+    for (let i = 0; i < totalPixels; i++) {
+      if (gray[i] < inkCutoff) inkOutliers += 1;
+    }
+    if (inkOutliers <= totalPixels * 0.0015) {
+      for (let i = 0, p = 0; i < totalPixels; i++, p += 4) {
+        out[p] = 255;
+        out[p + 1] = 255;
+        out[p + 2] = 255;
+        out[p + 3] = 255;
+      }
+      return out;
+    }
+  }
+
+  const span = Math.max(28, sortedBoundsGap);
   const stretched = new Uint8Array(totalPixels);
   for (let i = 0; i < totalPixels; i++) {
     const norm = Math.round(((gray[i] - low) * 255) / span);

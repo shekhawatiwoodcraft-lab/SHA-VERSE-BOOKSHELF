@@ -67,9 +67,9 @@ export function hasMathEquationSyntax(rawText: string): boolean {
   if (!text) return false;
   if (/[≈≠≤≥∑∫∏√±×÷∂∇∞∈∉⊂⊆∪∩∀∃⇒⇔]/.test(text)) return true;
 
-  // Reject OCR glyph soup dense with pipes/backslashes/semicolon noise before matching ASCII operators.
+  // Reject OCR glyph soup dense with pipes/backslashes/semicolon noise or mixed non-math Indic/RTL scripts.
   const ocrNoiseCount = text.match(/[|\\;]/g)?.length ?? 0;
-  if (ocrNoiseCount >= 2 || text.length > 160) return false;
+  if (ocrNoiseCount >= 2 || text.length > 160 || /[\u0600-\u06FF\u0900-\u097F]/.test(text)) return false;
 
   const hasMathFunc = /\b(?:sin|cos|tan|cot|sec|csc|log|ln|exp|lim|max|min|sqrt|det)\s*\(/i.test(text);
   if (hasMathFunc) return true;

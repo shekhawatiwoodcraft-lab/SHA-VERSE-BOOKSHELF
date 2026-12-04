@@ -60,40 +60,92 @@ export function devanagariLooksBroken(text: string): boolean {
   return marks / letters < 0.15;
 }
 
+const NON_LATIN_PROSE_RE = /[\u0600-\u06FF\u0900-\u097F\u0980-\u09FF\u0A00-\u0A7F\u0A80-\u0AFF\u0B00-\u0B7F\u0B80-\u0BFF\u0C00-\u0C7F\u0C80-\u0CFF\u0D00-\u0D7F\u3040-\u30FF\u4E00-\u9FFF]/g;
+const COMMON_SHORT_LATIN_RE =
+  /^(a|i|an|as|at|be|by|do|go|he|if|in|is|it|me|my|no|of|on|or|so|to|up|us|we|am|hi|ok|mr|ms|dr|st|vs|pm|et|al)$/i;
+
 /**
  * 0 = clean prose, 1 = pure garbage. Tuned against OCR noise and PDF glyph
  * soup like: `i = HE EE | v' : TEE egy. ih = el HE ; : 1 i SAR ii] ik LE el 2`
- * while preserving genuine ALL-CAPS titles, Roman numerals, and math equations.
+ * or mixed-script OCR speckles while preserving genuine prose, ALL-CAPS titles,
+ * Roman numerals, and math equations.
  */
 export function garbageScore(text: string): number {
   const trimmed = text.trim();
-  if (trimmed.length < 8) return 0;
+  if (!trimmed) return 1;
 
   // Never misclassify valid mathematical equations/formulas/expressions as garbage.
   if (hasMathEquationSyntax(trimmed)) return 0;
 
-  // Non-Latin scripts (Devanagari, Arabic, CJK…) are checked separately.
-  const latin = trimmed.match(LATIN_WORD_RE)?.join("").length ?? 0;
-  if (latin / trimmed.length < 0.4) return 0;
-
   const tokens = trimmed.split(/\s+/).filter(Boolean);
-  if (tokens.length < 4) return 0;
+  const latin = trimmed.match(LATIN_WORD_RE)?.join("").length ?? 0;
+  const nonLatin = trimmed.match(NON_LATIN_PROSE_RE)?.length ?? 0;
+  const symbolMatches = trimmed.match(/[=|\\/<>\[\]{}~^_`@#$%*+—–\-.;:!?,()'"]/g)?.length ?? 0;
+  const alphaCount = latin + nonLatin;
+
+  // Short fragments (< 8 chars): catch OCR specks like `. 1 --`, `1 4 h`, `2 os BE`
+  // while keeping real short headings/dialogue like `Part I`, `Day 1`, `Prologue`, `1914`.
+  if (trimmed.length < 8) {
+    if (alphaCount === 0) {
+      return /^\d{1,5}[.)]?$/.test(trimmed) ? 0 : 0.95;
+    }
+    if (tokens.length >= 2) {
+      const hasCleanMultiCharWord = tokens.some((tok) => {
+        const lettersOnly = tok.replace(/[^A-Za-zÀ-ÿ\u0900-\u097F\u0600-\u06FF]/g, "");
+        if (lettersOnly.length >= 3) return /^[A-Za-zÀ-ÿ\u0900-\u097F\u0600-\u06FF]+$/.test(tok.replace(/[.,!?:;'"]+$/, ""));
+        return false;
+      });
+      if (!hasCleanMultiCharWord) {
+        const allCleanShort = tokens.every((tok) => {
+          const cleanTok = tok.replace(/[.,!?:;'"]+$/, "");
+          return COMMON_SHORT_LATIN_RE.test(cleanTok) || /^[\u0900-\u097F\u0600-\u06FF]{2,}$/.test(cleanTok) || ROMAN_NUMERAL_RE.test(cleanTok);
+        });
+        if (!allCleanShort || /\d/.test(trimmed) || symbolMatches >= 2) {
+          return 0.85;
+        }
+      }
+    }
+    return 0;
+  }
+
+  // Genuine non-Latin prose (clean Hindi/Urdu/CJK without heavy Latin+symbol soup)
+  // is evaluated by dedicated script checks (glyphDamageRatio / devanagariLooksBroken).
+  const hardSymbols = trimmed.match(/[=|\\/<>\[\]{}~^_`@#$%*+—]/g)?.length ?? 0;
+  if (nonLatin / trimmed.length >= 0.4 && latin / trimmed.length < 0.22 && hardSymbols <= 1) {
+    return 0;
+  }
+  if (latin / trimmed.length < 0.2 && nonLatin === 0) {
+    return hardSymbols / trimmed.length >= 0.15 || symbolMatches / trimmed.length >= 0.4 ? 0.9 : 0;
+  }
+
+  if (tokens.length < 4) {
+    // Even short 2-3 token lines with mixed non-Latin/Latin/symbol soup (e.g. `Ex ASE आ`) are OCR noise.
+    if (nonLatin > 0 && latin > 0 && hardSymbols >= 1) return 0.85;
+    return 0;
+  }
 
   const upperCount = trimmed.match(/[A-ZÀ-Ý]/g)?.length ?? 0;
-  const isAllCapsHeadingLine = latin > 0 && upperCount / latin >= 0.72;
+  const isAllCapsHeadingLine = latin > 0 && nonLatin === 0 && upperCount / latin >= 0.72;
 
   let suspicious = 0;
   for (const token of tokens) {
     const word = token.replace(/[^A-Za-zÀ-ÿ]/g, "");
+    const indicWord = token.replace(/[^\u0900-\u097F\u0600-\u06FF]/g, "");
     const hasDigit = /\d/.test(token);
-    const isSymbolOnly = word.length === 0 && !hasDigit;
+    const isSymbolOnly = word.length === 0 && indicWord.length === 0 && !hasDigit;
+
+    // Mixed Devanagari/Arabic 1-2 char hallucinations inside ASCII noise lines (e.g. `ही`, `आ`, `जा`, `नस` among `=`, `-`, `L oy`)
+    const isMixedIndicNoise =
+      indicWord.length > 0 &&
+      indicWord.length <= 2 &&
+      latin > 0 &&
+      hardSymbols >= 1;
+
     // Very short fragments that are not real English words or Roman numerals/units.
     const isStub =
       word.length > 0 &&
       word.length <= 2 &&
-      !/^(a|i|an|as|at|be|by|do|go|he|if|in|is|it|me|my|no|of|on|or|so|to|up|us|we|am|hi|ok|mr|ms|dr|st|vs|pm|et|al)$/i.test(
-        word
-      ) &&
+      !COMMON_SHORT_LATIN_RE.test(word) &&
       !ROMAN_NUMERAL_RE.test(word) &&
       !MATH_VAR_RE.test(word);
     // ALLCAPS fragments mixed inside normal mixed-case prose (HE EE TEE SAR) —
@@ -107,7 +159,9 @@ export function garbageScore(text: string): number {
       !isAllCapsHeadingLine &&
       /^[a-z]{1,3}[A-Z][a-z]{1,5}$/.test(word) &&
       !/^(eBook|iOS|iPad|iPod|iMac|eBay|dBm|kHz|mAh|mEq|pKa|pH)$/i.test(word);
-    if (isSymbolOnly || isStub || isShout || isVowelless || isOcrMixedCase) suspicious++;
+    if (isSymbolOnly || isMixedIndicNoise || isStub || isShout || isVowelless || isOcrMixedCase) {
+      suspicious++;
+    }
   }
 
   const symbolDensity =
@@ -157,7 +211,8 @@ export interface PageQuality {
  * `unusable` → the extractor renders the page as an image instead.
  */
 export function assessPageText(rawLines: string[]): PageQuality {
-  const joined = rawLines.join(" ");
+  const nonEmpty = rawLines.map((l) => l.trim()).filter(Boolean);
+  const joined = nonEmpty.join(" ");
   const plain = joined.replace(/\s/g, "");
   if (plain.length < 12) {
     return { unusable: true, glyphDamage: 0, garbageRatio: 0, reason: "empty" };
@@ -172,14 +227,23 @@ export function assessPageText(rawLines: string[]): PageQuality {
     return { unusable: true, glyphDamage, garbageRatio: 0, reason: "broken-script" };
   }
 
-  const substantial = rawLines.filter((l) => l.trim().length >= 12);
-  const bad = substantial.filter((l) => isGarbageLine(l)).length;
-  const garbageRatio = substantial.length ? bad / substantial.length : 0;
+  const substantial = nonEmpty.filter((l) => l.length >= 12);
+  const badSubstantial = substantial.filter((l) => isGarbageLine(l)).length;
+  const garbageRatio = substantial.length ? badSubstantial / substantial.length : 0;
+  const badAll = nonEmpty.filter((l) => isGarbageLine(l)).length;
+  const overallBadRatio = nonEmpty.length ? badAll / nonEmpty.length : 0;
+
   if (
     (substantial.length >= 4 && garbageRatio >= 0.5) ||
-    (substantial.length >= 1 && plain.length < 100 && garbageRatio >= 0.5)
+    (substantial.length >= 1 && plain.length < 180 && (garbageRatio >= 0.5 || overallBadRatio >= 0.5)) ||
+    (nonEmpty.length >= 2 && overallBadRatio >= 0.55)
   ) {
-    return { unusable: true, glyphDamage, garbageRatio, reason: "ocr-noise" };
+    return {
+      unusable: true,
+      glyphDamage,
+      garbageRatio: Math.max(garbageRatio, overallBadRatio),
+      reason: "ocr-noise",
+    };
   }
 
   return { unusable: false, glyphDamage, garbageRatio, reason: "ok" };

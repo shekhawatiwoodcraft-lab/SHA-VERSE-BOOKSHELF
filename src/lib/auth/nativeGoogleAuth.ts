@@ -6,6 +6,9 @@ import {
   GOOGLE_WEB_CLIENT_ID,
   GOOGLE_IOS_CLIENT_ID,
 } from "@/config/googleAuth";
+import { buildNativeGoogleLoginRequest } from "./nativeGoogleRequest";
+
+export { buildNativeGoogleLoginRequest };
 
 let initialized = false;
 
@@ -113,12 +116,7 @@ export async function nativeGoogleSignIn(): Promise<void> {
 
   let res: unknown;
   try {
-    res = await SocialLogin.login({
-      provider: "google",
-      options: {
-        scopes: ["email", "profile"],
-      },
-    });
+    res = await SocialLogin.login(buildNativeGoogleLoginRequest());
   } catch (e) {
     if (isUnimplemented(e)) {
       const err = new Error(

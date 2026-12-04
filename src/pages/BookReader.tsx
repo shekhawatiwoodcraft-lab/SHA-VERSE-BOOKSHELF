@@ -21,7 +21,7 @@ import {
   useReaderSettings,
 } from "@/lib/reader/settings";
 import { loadAnchor, saveAnchor } from "@/lib/reader/cache";
-import { getDefaultPdfFitMode } from "@/lib/reader/pdfLayout";
+import { computeReaderViewportInsets, getDefaultPdfFitMode } from "@/lib/reader/pdfLayout";
 import { hasPaginationChanged } from "@/lib/reader/scrollPerf";
 import {
   ArrowLeft, ChevronLeft, ChevronRight, Bookmark, BookmarkCheck, Settings,
@@ -74,6 +74,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
@@ -119,6 +120,10 @@ const BookReader = () => {
   const queryClient = useQueryClient();
   const isMobile = useIsMobile();
   const epubRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLElement>(null);
+  const footerRef = useRef<HTMLElement>(null);
+  const nativeAdRef = useRef<HTMLDivElement>(null);
+  const [chromeHeights, setChromeHeights] = useState({ header: 0, footer: 0, nativeAd: 0 });
   const lastSavedProgressRef = useRef<string>("");
 
   const [currentPage, setCurrentPage] = useState(1);
@@ -271,6 +276,34 @@ const BookReader = () => {
   }, [isReaderMode, aiExtractionRequested]);
   const observedDisplayPage = isReaderMode ? readerPagination.page : currentPage;
   const nativeReaderAdsEnabled = isNativeAdsSupported();
+  const showNativeReaderAdEarly = nativeReaderAdsEnabled && nativeAdPage === observedDisplayPage;
+
+  useEffect(() => {
+    if (typeof ResizeObserver === "undefined") return;
+    const measure = () => {
+      const nextHeader = Math.ceil(headerRef.current?.getBoundingClientRect().height ?? 0);
+      const nextFooter = Math.ceil(footerRef.current?.getBoundingClientRect().height ?? 0);
+      const nextAd = showNativeReaderAdEarly
+        ? Math.ceil(nativeAdRef.current?.getBoundingClientRect().height ?? 0)
+        : 0;
+      setChromeHeights((prev) =>
+        prev.header === nextHeader && prev.footer === nextFooter && prev.nativeAd === nextAd
+          ? prev
+          : { header: nextHeader, footer: nextFooter, nativeAd: nextAd },
+      );
+    };
+
+    measure();
+    const observer = new ResizeObserver(measure);
+    if (headerRef.current) observer.observe(headerRef.current);
+    if (footerRef.current) observer.observe(footerRef.current);
+    if (nativeAdRef.current) observer.observe(nativeAdRef.current);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [isLoading, book?.id, showNativeReaderAdEarly, fileType, isReaderMode, isMobile, nativeReaderAdsEnabled]);
 
   const reflow = useReflowBook({
     bookId,
@@ -2431,6 +2464,20 @@ const BookReader = () => {
     ? "original"
     : translationReadingMode;
   const showNativeReaderAd = nativeReaderAdsEnabled && nativeAdPage === displayPage;
+  const footerVisible =
+    showControls &&
+    (READER_AUDIO_TRANSLATION_HIDDEN ||
+      !(audiobook.session?.bookId === book.id && audiobook.isDrawerOpen && !audiobook.isMinimized));
+
+  const readerViewportInsets = computeReaderViewportInsets({
+    showControls,
+    isMobile,
+    headerHeight: chromeHeights.header,
+    footerHeight: chromeHeights.footer,
+    footerVisible,
+    showNativeReaderAd,
+    nativeAdHeight: chromeHeights.nativeAd,
+  });
 
   return (
     <div
@@ -2444,6 +2491,7 @@ const BookReader = () => {
     >
       {/* Top Bar */}
       <header
+        ref={headerRef}
         className={cn(
           "fixed top-0 left-0 right-0 z-50 transition-transform duration-300 backdrop-blur-sm border-b",
           showControls ? "translate-y-0" : "-translate-y-full"
@@ -2456,19 +2504,20 @@ const BookReader = () => {
           color: activeThemePalette.text,
         }}
       >
-        <div className="flex items-center justify-between px-3 sm:px-4 py-2.5 sm:py-3">
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+        <div className="flex items-center justify-between px-2 sm:px-4 py-2 sm:py-3">
+          <div className="flex items-center gap-1.5 sm:gap-3 flex-1 min-w-0 mr-1.5">
             <Button
               variant="ghost"
               size="icon"
+              className="shrink-0 h-8 w-8 sm:h-9 sm:w-9"
               aria-label="Back"
               onClick={() => handleBack()}
             >
               <ArrowLeft className="w-5 h-5" />
             </Button>
-            <div className="min-w-0">
-              <h1 className="font-semibold truncate max-w-[32vw] sm:max-w-[280px] text-sm sm:text-base">{book.title}</h1>
-              <p className="truncate max-w-[32vw] sm:max-w-[280px] text-[11px] opacity-75">
+            <div className="min-w-0 flex-1">
+              <h1 className="font-semibold truncate sm:max-w-[280px] text-sm sm:text-base">{book.title}</h1>
+              <p className="truncate sm:max-w-[280px] text-[11px] opacity-75">
                 {isReaderMode && readerPagination.chapterTitle
                   ? readerPagination.chapterTitle
                   : book.author}
@@ -2478,12 +2527,12 @@ const BookReader = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
             {fileType === "pdf" && (
               <div
                 role="group"
                 aria-label="Reading mode"
-                className="mr-1 inline-flex items-center rounded-lg border p-0.5 text-[11px]"
+                className="mr-0.5 sm:mr-1 inline-flex items-center rounded-lg border p-0.5 text-[11px]"
                 style={{ borderColor: activeThemePalette.border }}
               >
                 <button
@@ -2491,7 +2540,7 @@ const BookReader = () => {
                   onClick={() => switchReadingViewMode("original")}
                   aria-pressed={!isReaderMode}
                   className={cn(
-                    "rounded-md px-2 py-1 font-medium transition-colors whitespace-nowrap",
+                    "rounded-md px-1.5 sm:px-2 py-1 font-medium transition-colors whitespace-nowrap",
                     !isReaderMode ? "bg-primary text-primary-foreground shadow-sm" : "opacity-75 hover:opacity-100",
                   )}
                 >
@@ -2503,7 +2552,7 @@ const BookReader = () => {
                   onClick={() => switchReadingViewMode("reader")}
                   aria-pressed={isReaderMode}
                   className={cn(
-                    "rounded-md px-2 py-1 font-medium transition-colors whitespace-nowrap",
+                    "rounded-md px-1.5 sm:px-2 py-1 font-medium transition-colors whitespace-nowrap",
                     isReaderMode ? "bg-primary text-primary-foreground shadow-sm" : "opacity-75 hover:opacity-100",
                   )}
                 >
@@ -2543,6 +2592,7 @@ const BookReader = () => {
                     <Button
                       variant="ghost"
                       size="icon"
+                      className="h-8 w-8 sm:h-9 sm:w-9"
                       aria-label="Search in book"
                       onClick={() => { setShowSearch(true); setShowToc(false); setShowBookmarks(false); }}
                     >
@@ -2554,6 +2604,7 @@ const BookReader = () => {
                     <Button
                       variant="ghost"
                       size="icon"
+                      className="hidden sm:inline-flex"
                       aria-label={pdfFitMode === "page" ? "Fit to width" : "Fit full page"}
                       title={pdfFitMode === "page" ? "Fit Width" : "Fit Page"}
                       onClick={() => {
@@ -2567,10 +2618,22 @@ const BookReader = () => {
                         <Maximize2 className="w-5 h-5" />
                       )}
                     </Button>
-                    <Button variant="ghost" size="icon" aria-label="Zoom out" onClick={() => setScale(prev => Math.max(prev - 0.25, 1))}>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="hidden sm:inline-flex"
+                      aria-label="Zoom out"
+                      onClick={() => setScale(prev => Math.max(prev - 0.25, 1))}
+                    >
                       <ZoomOut className="w-5 h-5" />
                     </Button>
-                    <Button variant="ghost" size="icon" aria-label="Zoom in" onClick={() => setScale(prev => Math.min(prev + 0.25, 3))}>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="hidden sm:inline-flex"
+                      aria-label="Zoom in"
+                      onClick={() => setScale(prev => Math.min(prev + 0.25, 3))}
+                    >
                       <ZoomIn className="w-5 h-5" />
                     </Button>
                   </>
@@ -2582,6 +2645,7 @@ const BookReader = () => {
             <Button
               variant="ghost"
               size="icon"
+              className="h-8 w-8 sm:h-9 sm:w-9"
               aria-label={isCurrentPageBookmarked ? "Remove page bookmark" : "Bookmark this page"}
               onClick={handleBookmarkToggle}
             >
@@ -2614,14 +2678,43 @@ const BookReader = () => {
               <Bookmark className="w-5 h-5" />
             </Button>
 
-            {/* Mobile overflow menu: TOC + Bookmarks list */}
+            {/* Mobile overflow menu: TOC + Bookmarks + Original PDF fit/zoom controls */}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon" className="sm:hidden" aria-label="More options">
+                <Button variant="ghost" size="icon" className="sm:hidden h-8 w-8" aria-label="More options">
                   <MoreVertical className="w-5 h-5" />
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="z-[60]">
+                {fileType === "pdf" && !isReaderMode && (
+                  <>
+                    <DropdownMenuItem
+                      onClick={() => {
+                        setPdfFitMode((m) => (m === "page" ? "width" : "page"));
+                        setScale(1);
+                      }}
+                    >
+                      {pdfFitMode === "page" ? (
+                        <MoveHorizontal className="w-4 h-4 mr-2" />
+                      ) : (
+                        <Maximize2 className="w-4 h-4 mr-2" />
+                      )}
+                      {pdfFitMode === "page" ? "Fit Width" : "Fit Full Page"}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => setScale((prev) => Math.min(prev + 0.25, 3))}>
+                      <ZoomIn className="w-4 h-4 mr-2" />
+                      Zoom In ({Math.round(Math.min(scale + 0.25, 3) * 100)}%)
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      disabled={scale <= 1}
+                      onClick={() => setScale((prev) => Math.max(prev - 0.25, 1))}
+                    >
+                      <ZoomOut className="w-4 h-4 mr-2" />
+                      Zoom Out
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                  </>
+                )}
                 <DropdownMenuItem onClick={() => { setShowToc(true); setShowBookmarks(false); }}>
                   <List className="w-4 h-4 mr-2" />
                   Table of Contents
@@ -2637,6 +2730,7 @@ const BookReader = () => {
             <Button
               variant="ghost"
               size="icon"
+              className="h-8 w-8 sm:h-9 sm:w-9"
               aria-label="Reading settings"
               aria-expanded={showSettingsSheet}
               onClick={openSettingsOverlay}
@@ -3274,23 +3368,13 @@ const BookReader = () => {
       )}
 
 
-      {/* Main Content — true edge-to-edge. Clears fixed header + status bar inset
-          when controls are shown, and clears footer / native ad + nav inset. */}
+      {/* Main Content — true edge-to-edge. Clears measured header + status bar inset
+          when controls are shown, and clears measured footer / native ad + nav inset. */}
       <main
         className="absolute inset-x-0 overflow-hidden transition-[top,bottom] duration-300"
         style={{
-          top: showControls ? "calc(3.85rem + env(safe-area-inset-top, 0px))" : "0px",
-          bottom: showControls
-            ? showNativeReaderAd
-              ? isMobile
-                ? "calc(14.75rem + env(safe-area-inset-bottom, 0px))"
-                : "calc(13.75rem + env(safe-area-inset-bottom, 0px))"
-              : isMobile
-                ? "calc(6rem + env(safe-area-inset-bottom, 0px))"
-                : "calc(5rem + env(safe-area-inset-bottom, 0px))"
-            : showNativeReaderAd
-              ? "calc(9.5rem + env(safe-area-inset-bottom, 0px))"
-              : "0px",
+          top: readerViewportInsets.top,
+          bottom: readerViewportInsets.bottom,
         }}
       >
         <div className="relative w-full h-full overflow-hidden flex flex-col" style={{ backgroundColor: activeThemePalette.bg }}>
@@ -3766,9 +3850,10 @@ const BookReader = () => {
 
       {showNativeReaderAd && (
         <div
+          ref={nativeAdRef}
           className="fixed inset-x-0 z-40 border-t px-3 py-3"
           style={{
-            bottom: showControls ? "calc(96px + env(safe-area-inset-bottom, 0px))" : "env(safe-area-inset-bottom, 0px)",
+            bottom: readerViewportInsets.nativeAdBottom,
             backgroundColor: activeThemePalette.chromeBg,
             borderColor: activeThemePalette.border,
           }}
@@ -3807,13 +3892,10 @@ const BookReader = () => {
 
       {/* Bottom Navigation */}
       <footer
+        ref={footerRef}
         className={cn(
           "fixed bottom-0 left-0 right-0 z-50 transition-transform duration-300 backdrop-blur-sm border-t",
-          showControls &&
-            (READER_AUDIO_TRANSLATION_HIDDEN ||
-              !(audiobook.session?.bookId === book.id && audiobook.isDrawerOpen && !audiobook.isMinimized))
-            ? "translate-y-0"
-            : "translate-y-full"
+          footerVisible ? "translate-y-0" : "translate-y-full"
         )}
         onClick={(e) => e.stopPropagation()}
         style={{

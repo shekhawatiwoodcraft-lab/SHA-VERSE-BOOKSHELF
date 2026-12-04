@@ -63,3 +63,60 @@ export function computePdfCanvasMetrics({
     overflowsVertically: renderedHeight > safeContainerHeight,
   };
 }
+
+export interface ReaderViewportInsetsInput {
+  showControls: boolean;
+  isMobile: boolean;
+  headerHeight: number;
+  footerHeight: number;
+  footerVisible: boolean;
+  showNativeReaderAd: boolean;
+  nativeAdHeight: number;
+}
+
+export function computeReaderViewportInsets({
+  showControls,
+  isMobile,
+  headerHeight,
+  footerHeight,
+  footerVisible,
+  showNativeReaderAd,
+  nativeAdHeight,
+}: ReaderViewportInsetsInput): {
+  top: string;
+  bottom: string;
+  nativeAdBottom: string;
+} {
+  const top = showControls
+    ? headerHeight > 0
+      ? `${Math.ceil(headerHeight)}px`
+      : "calc(3.5rem + env(safe-area-inset-top, 0px))"
+    : "0px";
+
+  const footerCss = footerVisible
+    ? footerHeight > 0
+      ? `${Math.ceil(footerHeight)}px`
+      : isMobile
+        ? "calc(4.5rem + env(safe-area-inset-bottom, 0px))"
+        : "calc(4.25rem + env(safe-area-inset-bottom, 0px))"
+    : "0px";
+
+  const nativeAdBottom = footerVisible
+    ? footerHeight > 0
+      ? `${Math.ceil(footerHeight)}px`
+      : isMobile
+        ? "calc(4.5rem + env(safe-area-inset-bottom, 0px))"
+        : "calc(4.25rem + env(safe-area-inset-bottom, 0px))"
+    : "env(safe-area-inset-bottom, 0px)";
+
+  let bottom = footerCss;
+  if (showNativeReaderAd) {
+    const adCss = nativeAdHeight > 0 ? `${Math.ceil(nativeAdHeight)}px` : "9.5rem";
+    bottom = footerVisible
+      ? `calc(${footerCss} + ${adCss})`
+      : `calc(${adCss} + env(safe-area-inset-bottom, 0px))`;
+  }
+
+  return { top, bottom, nativeAdBottom };
+}
+
