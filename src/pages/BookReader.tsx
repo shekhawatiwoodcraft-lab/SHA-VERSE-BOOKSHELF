@@ -129,7 +129,7 @@ const BookReader = () => {
 
   const [currentPage, setCurrentPage] = useState(1);
   const [totalPages, setTotalPages] = useState(0);
-  const [showControls, setShowControls] = useState(true);
+  const showControls = true;
   const [showToc, setShowToc] = useState(false);
   const [showBookmarks, setShowBookmarks] = useState(false);
   const [pdfOutline, setPdfOutline] = useState<PDFOutlineItem[]>([]);
@@ -2310,14 +2310,7 @@ const BookReader = () => {
     if (href) setActiveEpubHref(href);
   }, []);
 
-  const toggleControls = () => setShowControls((prev) => !prev);
-
-  // Auto-hide controls after 3s of inactivity (disabled while Settings is open)
-  useEffect(() => {
-    if (!showControls || showSettingsSheet) return;
-    const timer = window.setTimeout(() => setShowControls(false), 3000);
-    return () => window.clearTimeout(timer);
-  }, [showControls, showSettingsSheet, currentPage, readerPagination.page]);
+  const toggleControls = useCallback(() => {}, []);
 
   type EpubMethods = {
     nextPage: () => void;
@@ -2356,10 +2349,7 @@ const BookReader = () => {
       if (e.key === "Escape") {
         if (appNavController.popOverlay()) {
           e.preventDefault();
-          return;
         }
-        e.preventDefault();
-        setShowControls((prev) => !prev);
         return;
       }
 
@@ -2374,13 +2364,11 @@ const BookReader = () => {
         if (isReaderMode) requestFlip(-1);
         else if (fileType === "epub") epubPrev();
         else setCurrentPage((p) => Math.max(1, p - 1));
-        setShowControls(true);
       } else if (e.key === "ArrowRight" || e.key === "PageDown" || (e.key === " " && isReaderMode)) {
         e.preventDefault();
         if (isReaderMode) requestFlip(1);
         else if (fileType === "epub") epubNext();
         else setCurrentPage((p) => (totalPages > 0 ? Math.min(totalPages, p + 1) : p + 1));
-        setShowControls(true);
       }
     };
     window.addEventListener("keydown", handler);
