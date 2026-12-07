@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { dynamicFrom } from "@/integrations/supabase/dynamic";
 import { compressImage } from "@/lib/media/compressImage";
 import { triggerImageCompression } from "@/lib/compressImage";
 import { useAuth } from "@/contexts/AuthContext";
@@ -22,6 +23,17 @@ const CATEGORIES = [
   "Cooking", "Poetry", "Religion"
 ];
 
+interface EditBookRecord {
+  id: string;
+  title: string;
+  author: string;
+  description: string | null;
+  pages: number | null;
+  category: string | null;
+  language: string | null;
+  cover_url: string | null;
+}
+
 const EditBook = () => {
   const { bookId } = useParams<{ bookId: string }>();
   const navigate = useNavigate();
@@ -29,7 +41,7 @@ const EditBook = () => {
   const { user } = useAuth();
   const queryClient = useQueryClient();
 
-  const [book, setBook] = useState<any>(null);
+  const [book, setBook] = useState<EditBookRecord | null>(null);
   const [bookLoading, setBookLoading] = useState(true);
   const [formData, setFormData] = useState({
     title: "",
@@ -151,8 +163,7 @@ const EditBook = () => {
         triggerImageCompression("books", coverName);
       }
 
-      const { data: updatedRow, error } = await (supabase as any)
-        .from("books")
+      const { data: updatedRow, error } = await dynamicFrom<BookPatch>("books")
         .update({
           ...updates,
           cover_url: finalCoverUrl,

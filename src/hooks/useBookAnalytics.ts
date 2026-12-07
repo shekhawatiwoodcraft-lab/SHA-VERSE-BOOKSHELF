@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { supabase } from "@/integrations/supabase/client";
+import { dynamicFrom } from "@/integrations/supabase/dynamic";
 import { BOOK_PUBLIC_COLUMNS } from "@/lib/constants/bookshelf";
 import { isSchemaMissingError } from "@/integrations/supabase/config";
 import { useRealtimeScope } from "@/hooks/useRealtimeScope";
@@ -24,30 +24,68 @@ import type {
 const EXTENDED_BOOK_COLUMNS =
   `${BOOK_PUBLIC_COLUMNS}, shares_count, saves_count, unique_views_count, reading_sessions_count, total_reading_seconds, pages_read_total, last_activity_at`;
 
-async function fetchSingleBook(bookId: string): Promise<RawBookAnalyticsRecord & { channel?: any }> {
-  const ext = await (supabase as any)
-    .from("books")
+export interface BookAnalyticsChannelSummary {
+  id: string;
+  name: string;
+  avatar_url: string | null;
+  user_id: string;
+  subscribers_count: number | null;
+}
+
+type BookAnalyticsRecord = RawBookAnalyticsRecord & {
+  channel?: BookAnalyticsChannelSummary | null;
+};
+
+interface SavedBookMetaRow {
+  book_id: string | null;
+  user_id: string | null;
+  created_at: string | null;
+}
+
+interface ReadingProgressMetaRow {
+  book_id: string | null;
+  user_id: string | null;
+  last_read_at: string | null;
+}
+
+interface CounterEventMetaRow {
+  id: string;
+  book_id: string;
+  user_id: string | null;
+  kind: string;
+  created_at: string;
+}
+
+interface SimpleActivityRow {
+  id: string;
+  book_id: string;
+  user_id: string | null;
+  created_at: string | null;
+}
+
+async function fetchSingleBook(bookId: string): Promise<BookAnalyticsRecord> {
+  const ext = await dynamicFrom<BookAnalyticsRecord>("books")
     .select(
       `${EXTENDED_BOOK_COLUMNS}, channel:channels!books_channel_id_fkey(id, name, avatar_url, user_id, subscribers_count)`,
     )
     .eq("id", bookId)
     .single();
-  if (!ext.error) return ext.data;
-  if (!isSchemaMissingError(ext.error)) throw ext.error;
+  if (!ext.error && ext.data) return ext.data;
+  if (ext.error && !isSchemaMissingError(ext.error)) throw ext.error;
 
-  const fb = await (supabase as any)
-    .from("books")
+  const fb = await dynamicFrom<BookAnalyticsRecord>("books")
     .select(
       `${BOOK_PUBLIC_COLUMNS}, channel:channels!books_channel_id_fkey(id, name, avatar_url, user_id, subscribers_count)`,
     )
     .eq("id", bookId)
     .single();
   if (fb.error) throw fb.error;
+  if (!fb.data) throw new Error("Book not found");
   return fb.data;
 }
 
 export interface BookAnalyticsDetailData {
-  book: RawBookAnalyticsRecord & { channel?: any };
+  book: BookAnalyticsRecord;
   metrics: BookAnalyticsMetrics;
   lifetimeMetrics: BookAnalyticsMetrics;
   timeSeries: AnalyticsTimeSeriesPoint[];
@@ -84,23 +122,20 @@ export function useBookAnalytics(options: {
       const book = await fetchSingleBook(bookId);
 
       const [savedRes, progressRes, evRes] = await Promise.all([
-        (supabase as any)
-          .from("saved_books")
+        dynamicFrom<SavedBookMetaRow>("saved_books")
           .select("book_id, user_id, created_at")
           .eq("book_id", bookId),
-        (supabase as any)
-          .from("book_reading_progress")
+        dynamicFrom<ReadingProgressMetaRow>("book_reading_progress")
           .select("book_id, user_id, last_read_at")
           .eq("book_id", bookId),
-        (supabase as any)
-          .from("book_analytics_events")
+        dynamicFrom<AnalyticsEventRecord>("book_analytics_events")
           .select("id, book_id, channel_id, user_id, session_id, event_type, duration_seconds, pages_read, created_at")
           .eq("book_id", bookId)
           .order("created_at", { ascending: false })
           .limit(3000),
       ]);
 
-      const filteredSaved = (savedRes.data || []).filter((r: any) => !r.book_id || r.book_id === bookId);
+      const filteredSaved = (savedRes.data || []).filter((r) => !r.book_id || r.book_id === bookId);
       const bookmarkCount = filteredSaved.length;
       const readers = new Set<string>();
       for (const r of progressRes.data || []) {
@@ -123,16 +158,13 @@ export function useBookAnalytics(options: {
       } else {
         // Fallback synthesis from existing timestamped tables
         const [counterRes, likesRes, commentsRes] = await Promise.all([
-          (supabase as any)
-            .from("book_counter_events")
+          dynamicFrom<CounterEventMetaRow>("book_counter_events")
             .select("id, book_id, user_id, kind, created_at")
             .eq("book_id", bookId),
-          (supabase as any)
-            .from("likes")
+          dynamicFrom<SimpleActivityRow>("likes")
             .select("id, book_id, user_id, created_at")
             .eq("book_id", bookId),
-          (supabase as any)
-            .from("book_comments")
+          dynamicFrom<SimpleActivityRow>("book_comments")
             .select("id, book_id, user_id, created_at")
             .eq("book_id", bookId),
         ]);

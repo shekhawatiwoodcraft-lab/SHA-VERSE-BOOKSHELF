@@ -1,4 +1,4 @@
-import { supabase } from "@/integrations/supabase/client";
+import { dynamicRpc, type DynamicSupabaseError } from "@/integrations/supabase/dynamic";
 
 const VIEW_DEDUP_WINDOW_MS = 30 * 60 * 1000; // 30-minute session view deduplication window
 const SESSION_ID_STORAGE_KEY = "shaverse:analytics_session_id:v1";
@@ -95,7 +95,7 @@ export function createIdempotencyKey(prefix: string, entityId: string): string {
   return `${prefix}:${entityId}:${rand}`;
 }
 
-function isMissingRpcError(error: any): boolean {
+function isMissingRpcError(error: DynamicSupabaseError | null | undefined): boolean {
   const code = String(error?.code || "");
   const msg = String(error?.message || "");
   return (
@@ -116,13 +116,13 @@ export async function recordBookView(bookId: string): Promise<boolean> {
   inFlightViews.add(bookId);
   try {
     const sessionKey = getAnalyticsSessionId();
-    const { error } = await (supabase as any).rpc("record_book_view_v2", {
+    const { error } = await dynamicRpc("record_book_view_v2", {
       p_book_id: bookId,
       p_session_key: sessionKey,
     });
 
     if (error && isMissingRpcError(error)) {
-      const legacy = await (supabase as any).rpc("increment_book_views", {
+      const legacy = await dynamicRpc("increment_book_views", {
         book_id: bookId,
       });
       if (legacy.error) return false;
@@ -147,12 +147,12 @@ export async function recordBookView(bookId: string): Promise<boolean> {
 export async function recordBookDownload(bookId: string, idempotencyKey: string): Promise<boolean> {
   if (!bookId || !idempotencyKey) return false;
   try {
-    const { error } = await (supabase as any).rpc("record_book_download", {
+    const { error } = await dynamicRpc("record_book_download", {
       p_book_id: bookId,
       p_idempotency_key: idempotencyKey,
     });
     if (error && isMissingRpcError(error)) {
-      const legacy = await (supabase as any).rpc("increment_book_downloads", {
+      const legacy = await dynamicRpc("increment_book_downloads", {
         book_id: bookId,
       });
       return !legacy.error;
@@ -173,7 +173,7 @@ export async function recordBookShare(
 ): Promise<boolean> {
   if (!bookId) return false;
   try {
-    const { error } = await (supabase as any).rpc("record_book_share", {
+    const { error } = await dynamicRpc("record_book_share", {
       p_book_id: bookId,
       p_platform: platform,
       p_idempotency_key: idempotencyKey,
@@ -199,7 +199,7 @@ export async function recordReadingSessionHeartbeat(params: {
   const { bookId, deltaSeconds, pagesRead = 0, sessionKey = getAnalyticsSessionId() } = params;
   if (!bookId || deltaSeconds <= 0) return false;
   try {
-    const { error } = await (supabase as any).rpc("record_reading_session_heartbeat", {
+    const { error } = await dynamicRpc("record_reading_session_heartbeat", {
       p_book_id: bookId,
       p_session_key: sessionKey,
       p_delta_seconds: Math.round(deltaSeconds),

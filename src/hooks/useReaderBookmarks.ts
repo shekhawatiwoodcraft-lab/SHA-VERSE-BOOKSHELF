@@ -1,5 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { supabase } from "@/integrations/supabase/client";
+import { dynamicFrom } from "@/integrations/supabase/dynamic";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
 import { isSchemaMissingError } from "@/integrations/supabase/config";
@@ -23,8 +23,7 @@ export const useReaderBookmarks = (bookId?: string) => {
     queryKey: ["reader-bookmarks", bookId, user?.id],
     queryFn: async () => {
       if (!user?.id || !bookId) return [];
-      const { data, error } = await supabase
-        .from("reader_bookmarks" as any)
+      const { data, error } = await dynamicFrom<ReaderBookmark>("reader_bookmarks")
         .select("*")
         .eq("user_id", user.id)
         .eq("book_id", bookId)
@@ -33,7 +32,7 @@ export const useReaderBookmarks = (bookId?: string) => {
         if (isSchemaMissingError(error)) return [];
         throw error;
       }
-      return (data || []) as unknown as ReaderBookmark[];
+      return data || [];
     },
     enabled: !!bookId && !!user?.id,
   });
@@ -41,14 +40,13 @@ export const useReaderBookmarks = (bookId?: string) => {
   const addBookmark = useMutation({
     mutationFn: async ({ location, label }: { location: { page?: number; cfi?: string }; label?: string }) => {
       if (!user?.id || !bookId) throw new Error("Not authenticated");
-      const { error } = await supabase
-        .from("reader_bookmarks" as any)
+      const { error } = await dynamicFrom("reader_bookmarks")
         .insert({
           user_id: user.id,
           book_id: bookId,
           location,
           label: label || `Page ${location.page || '?'}`,
-        } as any);
+        });
       if (error) throw error;
     },
     onSuccess: () => {
@@ -60,8 +58,7 @@ export const useReaderBookmarks = (bookId?: string) => {
 
   const removeBookmark = useMutation({
     mutationFn: async (id: string) => {
-      const { error } = await supabase
-        .from("reader_bookmarks" as any)
+      const { error } = await dynamicFrom("reader_bookmarks")
         .delete()
         .eq("id", id);
       if (error) throw error;

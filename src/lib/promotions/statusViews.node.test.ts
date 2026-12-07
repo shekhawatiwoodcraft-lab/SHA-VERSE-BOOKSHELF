@@ -19,8 +19,10 @@ import {
 } from "./deviceIdentity";
 import {
   clearStoredDeviceToken,
+  fetchViewedStatusIds,
   getOrCreateClientDeviceUuid,
   getStoredDeviceToken,
+  postStatusView,
   saveStoredDeviceToken,
 } from "./statusViewsClient";
 import {
@@ -859,7 +861,7 @@ test("tracks unique views via x-sv-device-token header without cookies (Web/Tabl
   }
 });
 
-test("client device token storage persists across web and tablet browsers (not gated to native)", () => {
+test("client device token storage persists across web and tablet browsers and keeps fallback UUID across token reset", () => {
   const store = new Map<string, string>();
   const prevWindow = (globalThis as Record<string, unknown>).window;
   (globalThis as Record<string, unknown>).window = {
@@ -883,10 +885,54 @@ test("client device token storage persists across web and tablet browsers (not g
     assert.equal(getStoredDeviceToken(), signed);
     assert.equal(getOrCreateClientDeviceUuid(), uuid);
 
+    // Clearing a rejected signed token (e.g., server HMAC secret rotated next day) preserves stable fallback UUID
     clearStoredDeviceToken();
     assert.equal(getStoredDeviceToken(), null);
+    assert.equal(getOrCreateClientDeviceUuid(), uuid);
   } finally {
     clearStoredDeviceToken();
     (globalThis as Record<string, unknown>).window = prevWindow;
+  }
+});
+
+test("statusViewsClient enables Supabase fallback on 401/403/404/HTML failures while keeping domain 410/404-status-missing final", async () => {
+  const prevFetch = globalThis.fetch;
+  const statusId = crypto.randomUUID();
+
+  try {
+    for (const status of [401, 403, 404, 405, 500, 503]) {
+      globalThis.fetch = (async () =>
+        new Response(status === 404 ? "<html>Not Found</html>" : JSON.stringify({ error: "fail" }), {
+          status,
+          headers: { "Content-Type": status === 404 ? "text/html" : "application/json" },
+        })) as typeof fetch;
+
+      const postRes = await postStatusView(statusId, "token-1");
+      assert.equal(postRes.ok, false);
+      assert.equal(postRes.unavailable, true, `Expected postStatusView unavailable=true for HTTP ${status}`);
+
+      const getRes = await fetchViewedStatusIds("token-1");
+      assert.equal(getRes.ok, false);
+      assert.equal(getRes.unavailable, true, `Expected fetchViewedStatusIds unavailable=true for HTTP ${status}`);
+    }
+
+    // Explicit business rejection (410 expired or API 404 Status not found) does NOT trigger unavailable fallback
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ success: false, status_id: statusId, error: "Status has expired" }), {
+        status: 410,
+        headers: { "Content-Type": "application/json" },
+      })) as typeof fetch;
+    const expiredRes = await postStatusView(statusId, "token-1");
+    assert.equal(expiredRes.unavailable, false);
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ success: false, status_id: statusId, error: "Status not found" }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      })) as typeof fetch;
+    const missingRes = await postStatusView(statusId, "token-1");
+    assert.equal(missingRes.unavailable, false);
+  } finally {
+    globalThis.fetch = prevFetch;
   }
 });

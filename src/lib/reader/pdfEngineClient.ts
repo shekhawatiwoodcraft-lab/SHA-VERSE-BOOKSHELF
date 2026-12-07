@@ -1,4 +1,4 @@
-import { buildAiApiUrl } from "@/lib/ai/apiBase";
+import { resolveClientApiUrl } from "@/lib/ai/apiBase";
 import { getAuthTokenForAi } from "@/lib/ai/cache";
 import type {
   Block,
@@ -8,7 +8,7 @@ import type {
 } from "@/lib/reader/types";
 
 function pdfApiUrl(path: string): string {
-  return buildAiApiUrl(path, import.meta.env.VITE_API_BASE_URL);
+  return resolveClientApiUrl(path);
 }
 
 async function pdfHeaders(extra?: Record<string, string>): Promise<Record<string, string>> {

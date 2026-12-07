@@ -44,7 +44,7 @@ export function startSessionRevocationWatcher(userId: string) {
         table: 'user_sessions',
         filter: `user_id=eq.${userId}`,
       },
-      (payload: any) => {
+      (payload: { old?: { session_token?: string } }) => {
         const deletedToken = payload?.old?.session_token;
         // If the deleted row belongs to THIS device, sign out immediately.
         // (Deactivation deletes ALL rows, so this also catches that case.)
@@ -62,7 +62,7 @@ export function startSessionRevocationWatcher(userId: string) {
         table: 'profiles',
         filter: `id=eq.${userId}`,
       },
-      (payload: any) => {
+      (payload: { new?: { is_deactivated?: boolean } }) => {
         if (payload?.new?.is_deactivated === true) {
           forceSignOut('account deactivated');
         }
@@ -77,7 +77,9 @@ export function stopSessionRevocationWatcher() {
   if (activeChannel) {
     try {
       supabase.removeChannel(activeChannel);
-    } catch {}
+    } catch {
+      // Ignore cleanup errors when socket channel is already closed
+    }
     activeChannel = null;
   }
   activeUserId = null;

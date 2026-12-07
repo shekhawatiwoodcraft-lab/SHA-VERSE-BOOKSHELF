@@ -29,7 +29,12 @@ export const GOOGLE_WEB_CLIENT_ID =
  */
 export const GOOGLE_ANDROID_CLIENT_ID = "";
 
-/** Signing keystore SHA-1 jo naye Google Cloud Android client me registered hai. */
+/**
+ * Signing keystore SHA-1 jo Google Cloud Android client me registered hai.
+ * Note: Android Studio se direct Run (Debug APK) chalane ke liye apne PC ke
+ * local `debug.keystore` ka SHA-1 bhi ek alag Android OAuth Client ke roop me
+ * Google Cloud Console (same package name: com.shaverse.bookshelf) me add karein.
+ */
 export const GOOGLE_ANDROID_SHA1 =
   "73:21:DB:20:86:D0:15:A2:E7:E4:3A:CC:04:BA:D5:F2:6B:D9:ED:A7";
 

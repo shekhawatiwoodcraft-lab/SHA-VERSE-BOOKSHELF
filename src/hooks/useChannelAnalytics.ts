@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { dynamicFrom } from "@/integrations/supabase/dynamic";
 import { BOOK_PUBLIC_COLUMNS, HIDE_SEED_BOOKS, SEED_BOOK_URL } from "@/lib/constants/bookshelf";
 import { excludeSeedBooks } from "@/modules/bookshelf/lib/seedFilter";
 import { isSchemaMissingError } from "@/integrations/supabase/config";
@@ -26,18 +27,53 @@ import type {
 const EXTENDED_BOOK_COLUMNS =
   `${BOOK_PUBLIC_COLUMNS}, shares_count, saves_count, unique_views_count, reading_sessions_count, total_reading_seconds, pages_read_total, last_activity_at`;
 
+type ChannelBookRow = RawBookAnalyticsRecord & { book_url?: string | null };
+
+interface SavedBookRow {
+  book_id: string;
+  user_id: string;
+  created_at: string | null;
+}
+
+interface ReadingProgressRow {
+  book_id: string;
+  user_id: string | null;
+  last_read_at: string | null;
+}
+
+interface CounterEventRow {
+  id: string;
+  book_id: string;
+  user_id: string | null;
+  kind: string;
+  created_at: string;
+}
+
+interface SimpleBookEventRow {
+  id: string;
+  book_id: string;
+  user_id: string | null;
+  created_at: string | null;
+}
+
+interface SubscriptionRow {
+  id: string;
+  channel_id: string;
+  user_id: string;
+  created_at: string | null;
+}
+
 async function fetchChannelBooks(channelId: string): Promise<RawBookAnalyticsRecord[]> {
   const extendedQuery = excludeSeedBooks(
-    (supabase as any)
-      .from("books")
+    dynamicFrom<ChannelBookRow>("books")
       .select(EXTENDED_BOOK_COLUMNS)
       .eq("channel_id", channelId)
       .order("created_at", { ascending: false }),
   );
   const { data, error } = await extendedQuery;
   if (!error) {
-    return ((data || []) as RawBookAnalyticsRecord[]).filter(
-      (b) => !HIDE_SEED_BOOKS || (b as any).book_url !== SEED_BOOK_URL,
+    return (data || []).filter(
+      (b) => !HIDE_SEED_BOOKS || b.book_url !== SEED_BOOK_URL,
     );
   }
 
@@ -45,15 +81,14 @@ async function fetchChannelBooks(channelId: string): Promise<RawBookAnalyticsRec
 
   // Fallback for remote DB before extended columns migration is applied
   const fallbackQuery = excludeSeedBooks(
-    (supabase as any)
-      .from("books")
+    dynamicFrom<RawBookAnalyticsRecord>("books")
       .select(BOOK_PUBLIC_COLUMNS)
       .eq("channel_id", channelId)
       .order("created_at", { ascending: false }),
   );
   const fb = await fallbackQuery;
   if (fb.error) throw fb.error;
-  return (fb.data || []) as RawBookAnalyticsRecord[];
+  return fb.data || [];
 }
 
 async function fetchChannelEventsAndFallback(
@@ -91,12 +126,10 @@ async function fetchChannelEventsAndFallback(
 
   // Always read saved_books & reading progress so bookmarks and distinct readers stay exact
   const [savedRes, progressRes] = await Promise.all([
-    (supabase as any)
-      .from("saved_books")
+    dynamicFrom<SavedBookRow>("saved_books")
       .select("book_id, user_id, created_at")
       .in("book_id", bookIds),
-    (supabase as any)
-      .from("book_reading_progress")
+    dynamicFrom<ReadingProgressRow>("book_reading_progress")
       .select("book_id, user_id, last_read_at")
       .in("book_id", bookIds),
   ]);
@@ -114,14 +147,12 @@ async function fetchChannelEventsAndFallback(
 
   // Try rich book_analytics_events table first
   const [evRes, subEvRes] = await Promise.all([
-    (supabase as any)
-      .from("book_analytics_events")
+    dynamicFrom<AnalyticsEventRecord>("book_analytics_events")
       .select("id, book_id, channel_id, user_id, session_id, event_type, duration_seconds, pages_read, created_at")
       .eq("channel_id", channelId)
       .order("created_at", { ascending: false })
       .limit(5000),
-    (supabase as any)
-      .from("channel_subscription_events")
+    dynamicFrom<SubscriptionEventRecord>("channel_subscription_events")
       .select("id, channel_id, user_id, event_type, created_at")
       .eq("channel_id", channelId)
       .order("created_at", { ascending: false })
@@ -164,23 +195,19 @@ async function fetchChannelEventsAndFallback(
   // Graceful fallback: synthesize real timestamped events from existing tables
   // (book_counter_events, likes, book_comments, saved_books, subscriptions)
   const [counterRes, likesRes, commentsRes, subsRes] = await Promise.all([
-    (supabase as any)
-      .from("book_counter_events")
+    dynamicFrom<CounterEventRow>("book_counter_events")
       .select("id, book_id, user_id, kind, created_at")
       .in("book_id", bookIds)
       .limit(5000),
-    (supabase as any)
-      .from("likes")
+    dynamicFrom<SimpleBookEventRow>("likes")
       .select("id, book_id, user_id, created_at")
       .in("book_id", bookIds)
       .limit(5000),
-    (supabase as any)
-      .from("book_comments")
+    dynamicFrom<SimpleBookEventRow>("book_comments")
       .select("id, book_id, user_id, created_at")
       .in("book_id", bookIds)
       .limit(5000),
-    (supabase as any)
-      .from("subscriptions")
+    dynamicFrom<SubscriptionRow>("subscriptions")
       .select("id, channel_id, user_id, created_at")
       .eq("channel_id", channelId)
       .limit(2000),
@@ -238,7 +265,7 @@ async function fetchChannelEventsAndFallback(
     });
   }
 
-  const subEvents: SubscriptionEventRecord[] = (subsRes.data || []).map((s: any) => ({
+  const subEvents: SubscriptionEventRecord[] = (subsRes.data || []).map((s) => ({
     id: `sub-${s.id}`,
     channel_id: channelId,
     user_id: s.user_id,

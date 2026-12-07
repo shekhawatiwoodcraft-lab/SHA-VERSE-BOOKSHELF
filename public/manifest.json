@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "Sha-Verse - Your Social Universe",
+  "name": "SHA-VERSE: The Bookshelf",
   "short_name": "Sha-Verse",
-  "description": "Connect, share, and explore with Sha-Verse - a unified platform for social networking, videos, AI chat, books, and communities",
+  "description": "Discover, read, and manage digital PDF and EPUB books with AI translation, audiobook narration, author channels, and custom reading shelves.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
@@ -11,7 +11,7 @@
   "theme_color": "#2563eb",
   "lang": "en",
   "dir": "ltr",
-  "categories": ["social", "entertainment", "lifestyle"],
+  "categories": ["books", "education", "lifestyle"],
   "icons": [
     { "src": "/icons/icon-72x72.png", "sizes": "72x72", "type": "image/png", "purpose": "any" },
     { "src": "/icons/icon-96x96.png", "sizes": "96x96", "type": "image/png", "purpose": "any" },
@@ -26,21 +26,21 @@
 
   "shortcuts": [
     {
-      "name": "Home Feed",
-      "short_name": "Home",
+      "name": "Bookshelf Discover",
+      "short_name": "Bookshelf",
       "url": "/",
       "icons": [{ "src": "/icons/icon-96x96.png", "sizes": "96x96", "type": "image/png" }]
     },
     {
-      "name": "Movion Videos",
-      "short_name": "Movion",
-      "url": "/movion",
+      "name": "My Library",
+      "short_name": "Library",
+      "url": "/dashboard",
       "icons": [{ "src": "/icons/icon-96x96.png", "sizes": "96x96", "type": "image/png" }]
     },
     {
-      "name": "NovaChat AI",
-      "short_name": "NovaChat",
-      "url": "/novachat",
+      "name": "Settings",
+      "short_name": "Settings",
+      "url": "/settings",
       "icons": [{ "src": "/icons/icon-96x96.png", "sizes": "96x96", "type": "image/png" }]
     }
   ]

@@ -129,7 +129,7 @@ async function sampleBookTexts(pdf: pdfjsLib.PDFDocumentProxy, initialSamples: s
     try {
       const p = await pdf.getPage(pNum);
       const tc = await p.getTextContent();
-      const txt = (tc.items as any[])
+      const txt = (tc.items as Array<{ str?: unknown }>)
         .map((it) => (typeof it?.str === "string" ? it.str : ""))
         .join(" ")
         .trim();
@@ -142,8 +142,15 @@ async function sampleBookTexts(pdf: pdfjsLib.PDFDocumentProxy, initialSamples: s
   return samples;
 }
 
+interface PdfPageImageObj {
+  width?: number;
+  height?: number;
+  bitmap?: ImageBitmap;
+  data?: Uint8ClampedArray;
+}
+
 async function extractPageImages(
-  page: any,
+  page: pdfjsLib.PDFPageProxy,
   pageNumber: number,
   nextId: () => string,
   pageWidth: number,
@@ -207,10 +214,15 @@ async function extractPageImages(
 
     const seenDimKeys = new Set<string>();
     for (const candidate of Array.from(candidates.values()).slice(0, 6)) {
-      const img: any = await new Promise((resolve) => {
+      const img = await new Promise<PdfPageImageObj | null>((resolve) => {
         try {
-          if (page.objs.has(candidate.name)) resolve(page.objs.get(candidate.name));
-          else page.objs.get(candidate.name, resolve);
+          if (page.objs.has(candidate.name)) {
+            resolve(page.objs.get(candidate.name) as PdfPageImageObj | null);
+          } else {
+            page.objs.get(candidate.name, (val: unknown) => {
+              resolve((val as PdfPageImageObj | null) ?? null);
+            });
+          }
         } catch {
           resolve(null);
         }
@@ -293,7 +305,7 @@ async function extractPageImages(
 
 /** Render a page to a Blob (used as fallback for scanned / corrupt-font pages). */
 async function renderPageToBlob(
-  page: any,
+  page: pdfjsLib.PDFPageProxy,
   targetWidth = 1400,
 ): Promise<{ blob: Blob; width: number; height: number; isMostlyBlank: boolean } | null> {
   if (typeof document === "undefined") return null;
@@ -354,9 +366,14 @@ export async function* extractReflowBook(
   const ctx: GroupContext = { bodySize: 12, bodySamples: [], dehyphenatedCount: 0 };
   const edgeStats: EdgeFilterStats = { removedHeaders: 0, removedFooters: 0 };
 
-  let info: any = {};
+  interface PdfMetadataInfo {
+    Title?: string;
+    Author?: string;
+    Language?: string;
+  }
+  let info: PdfMetadataInfo = {};
   try {
-    info = (await pdf.getMetadata())?.info ?? {};
+    info = ((await pdf.getMetadata())?.info as PdfMetadataInfo | undefined) ?? {};
   } catch {
     /* metadata is optional */
   }
@@ -386,7 +403,8 @@ export async function* extractReflowBook(
   try {
     const outline = await pdf.getOutline();
     if (outline?.length) {
-      const walk = async (items: any[], level: number) => {
+      type PdfOutlineNode = NonNullable<typeof outline>[number];
+      const walk = async (items: PdfOutlineNode[], level: number) => {
         for (const item of items) {
           try {
             const dest =
@@ -434,7 +452,7 @@ export async function* extractReflowBook(
       const page = await pdf.getPage(pageNumber);
       const viewport = page.getViewport({ scale: 1 });
       const content = await page.getTextContent();
-      let lines = buildLines(content.items as any[]);
+      let lines = buildLines(content.items as Parameters<typeof buildLines>[0]);
       lines = orderColumns(lines, viewport.width);
       lines = filterRunningEdges(
         lines,
@@ -592,7 +610,7 @@ export async function* extractReflowBook(
           !carry.small &&
           !BULLET_RE.test(firstBlock.text)
         ) {
-          if (/[-\u2010\u00AD]$/.test(carry.text) && /^[a-zà-öø-ÿ\u0900-\u097F]/i.test(firstBlock.text)) {
+          if (/[-\u2010\u00AD]$/.test(carry.text) && /^[\u0900-\u097Fa-zà-öø-ÿ]/i.test(firstBlock.text)) {
             carry.text = carry.text.replace(/[-\u2010\u00AD]$/, "") + firstBlock.text;
           } else {
             carry.text = `${carry.text} ${firstBlock.text}`.replace(/\s+/g, " ").trim();
@@ -628,7 +646,7 @@ export async function* extractReflowBook(
         }
       }
 
-      if (book.blocks.some((b) => b.type !== "pagebreak" && (b as any).dir === "rtl")) {
+      if (book.blocks.some((b) => b.type !== "pagebreak" && "dir" in b && b.dir === "rtl")) {
         meta.dir = "rtl";
       }
 

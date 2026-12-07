@@ -15,6 +15,13 @@ import {
   postStatusView,
   reconcileAnonymousDeviceViews,
 } from '@/lib/promotions/statusViewsClient';
+import {
+  getPersistedViewedStatusIds,
+  getStatusIdentityKey,
+  isStatusSyncedForIdentity,
+  mergeServerViewedStatuses,
+  persistViewedStatus,
+} from '@/lib/promotions/viewedStorage';
 
 export interface AppPromotion {
   id: string;
@@ -102,6 +109,7 @@ export function useAppPromotions() {
   const userId = user?.id ?? null;
   const accessToken = session?.access_token ?? null;
   const identityKey = userId ?? 'anon';
+  const storageIdentityKey = getStatusIdentityKey(userId);
 
   const isAppOwnerRef = useRef(isAppOwner);
   isAppOwnerRef.current = isAppOwner;
@@ -235,11 +243,15 @@ export function useAppPromotions() {
     };
   }, [identityKey, queryClient]);
 
+  const promotionsRef = useRef<AppPromotion[]>([]);
+
   const viewsQueryKey = ['app-promotion-views', identityKey] as const;
 
   // Fetch which promotions current authenticated user OR anonymous device has already seen
-  const { data: viewedIds = new Set<string>() } = useQuery({
+  const { data: viewedIds = getPersistedViewedStatusIds(storageIdentityKey, promotionsRef.current) } = useQuery({
     queryKey: viewsQueryKey,
+    initialData: () => getPersistedViewedStatusIds(storageIdentityKey, promotionsRef.current),
+    initialDataUpdatedAt: 0,
     queryFn: async () => {
       if (userId && accessToken) {
         await ensureUserReconciled(userId, accessToken);
@@ -250,7 +262,11 @@ export function useAppPromotions() {
         for (const pid of apiRes.viewedIds) {
           recordedPromoViewsInSession.add(`${identityKey}:${pid}`);
         }
-        return new Set<string>(apiRes.viewedIds);
+        return mergeServerViewedStatuses({
+          identityKey: storageIdentityKey,
+          serverIds: apiRes.viewedIds,
+          activePromotions: promotionsRef.current,
+        });
       }
 
       if (apiRes.unavailable) {
@@ -264,13 +280,17 @@ export function useAppPromotions() {
             for (const pid of validIds) {
               recordedPromoViewsInSession.add(`${identityKey}:${pid}`);
             }
-            return new Set<string>(validIds);
+            return mergeServerViewedStatuses({
+              identityKey: storageIdentityKey,
+              serverIds: validIds,
+              activePromotions: promotionsRef.current,
+            });
           }
         }
       }
 
       if (!userId) {
-        return new Set<string>();
+        return getPersistedViewedStatusIds(storageIdentityKey, promotionsRef.current);
       }
 
       const { data, error } = await supabase
@@ -278,14 +298,20 @@ export function useAppPromotions() {
         .select('promotion_id')
         .eq('viewer_id', userId);
 
-      if (error || !data) return new Set<string>();
+      if (error || !data) {
+        return getPersistedViewedStatusIds(storageIdentityKey, promotionsRef.current);
+      }
       const dbIds = data
         .map((row) => row.promotion_id)
         .filter((v): v is string => typeof v === 'string');
       for (const pid of dbIds) {
         recordedPromoViewsInSession.add(`${userId}:${pid}`);
       }
-      return new Set<string>(dbIds);
+      return mergeServerViewedStatuses({
+        identityKey: storageIdentityKey,
+        serverIds: dbIds,
+        activePromotions: promotionsRef.current,
+      });
     },
     staleTime: 1000 * 30,
   });
@@ -299,29 +325,38 @@ export function useAppPromotions() {
     [promotions],
   );
 
-  // Reconcile accurate unique view counts for app owner via RLS-permitted query on app_promotion_views
+  // Reconcile accurate unique view counts for app owner via exact head counts (avoids 1000-row cap)
   const { data: ownerViewCounts } = useQuery({
     queryKey: ['app-promotion-owner-counts', userId ?? 'none', activePromoIdsKey],
     enabled: Boolean(userId && isAppOwner && activePromoIdsKey.length > 0),
     queryFn: async () => {
       const ids = activePromoIdsKey.split(',').filter(Boolean);
       if (ids.length === 0) return {} as Record<string, number>;
-      const { data, error } = await supabase
-        .from('app_promotion_views')
-        .select('promotion_id')
-        .in('promotion_id', ids);
 
-      if (error || !data) return {} as Record<string, number>;
+      const entries = await Promise.all(
+        ids.map(async (id) => {
+          const { count, error } = await supabase
+            .from('app_promotion_views')
+            .select('id', { count: 'exact', head: true })
+            .eq('promotion_id', id);
+          if (!error && typeof count === 'number') {
+            return [id, count] as const;
+          }
+          return null;
+        }),
+      );
+
       const counts: Record<string, number> = {};
-      for (const row of data) {
-        counts[row.promotion_id] = (counts[row.promotion_id] ?? 0) + 1;
+      for (const entry of entries) {
+        if (entry) {
+          counts[entry[0]] = entry[1];
+        }
       }
       return counts;
     },
     staleTime: 1000 * 15,
   });
 
-  const promotionsRef = useRef(promotions);
   promotionsRef.current = promotions;
 
   // Auto-remove expired status updates the moment their expires_at time arrives
@@ -480,14 +515,44 @@ export function useAppPromotions() {
         return;
       }
 
+      // Persist seen state immediately for this identity so the ring stays muted across days/reloads
+      persistViewedStatus({
+        identityKey: storageIdentityKey,
+        statusId: promotionId,
+        expiresAt: target?.expires_at,
+        synced: false,
+      });
+      queryClient.setQueryData<Set<string>>(['app-promotion-views', identityKey], (prev) => {
+        if (prev?.has(promotionId)) return prev;
+        const next = new Set(prev ?? []);
+        next.add(promotionId);
+        return next;
+      });
+      postStatusBroadcast({
+        type: 'status-viewed',
+        identityKey,
+        promotionId,
+      });
+
       const sessionKey = `${identityKey}:${promotionId}`;
-      if (inFlightPromoViews.has(sessionKey) || recordedPromoViewsInSession.has(sessionKey)) {
+      if (
+        inFlightPromoViews.has(sessionKey) ||
+        recordedPromoViewsInSession.has(sessionKey) ||
+        isStatusSyncedForIdentity(storageIdentityKey, promotionId)
+      ) {
+        recordedPromoViewsInSession.add(sessionKey);
         return;
       }
 
       inFlightPromoViews.add(sessionKey);
       const recordSuccess = (totalViews?: number) => {
         recordedPromoViewsInSession.add(sessionKey);
+        persistViewedStatus({
+          identityKey: storageIdentityKey,
+          statusId: promotionId,
+          expiresAt: target?.expires_at,
+          synced: true,
+        });
         queryClient.setQueryData<Set<string>>(['app-promotion-views', identityKey], (prev) => {
           if (prev?.has(promotionId)) return prev;
           const next = new Set(prev ?? []);
@@ -509,21 +574,28 @@ export function useAppPromotions() {
         });
         if (isAppOwnerRef.current) {
           void queryClient.invalidateQueries({ queryKey: ['app-promotion-owner-counts'] });
+          void queryClient.invalidateQueries({ queryKey: ['app-promotions'] });
         }
       };
 
       try {
-        if (userId && accessToken) {
-          await ensureUserReconciled(userId, accessToken);
+        let effectiveToken = accessToken;
+        if (userId && effectiveToken) {
+          await ensureUserReconciled(userId, effectiveToken);
         }
 
-        const res = await postStatusView(promotionId, accessToken);
+        const res = await postStatusView(promotionId, effectiveToken);
         if (res.ok) {
           recordSuccess(res.totalViews);
           return;
         }
 
-        // Graceful fallback if backend Express API is unreachable (e.g. offline native APK) or RPC migration is partial
+        if (res.statusCode === 401 && userId) {
+          const { data: sessionData } = await supabase.auth.getSession();
+          effectiveToken = sessionData.session?.access_token ?? effectiveToken;
+        }
+
+        // Fallback to direct Supabase RPC / table whenever backend Express API is unreachable or rejects
         if (res.unavailable) {
           if (!res.migrationPending) {
             const fallbackDeviceUuid = getOrCreateClientDeviceUuid();
@@ -564,20 +636,31 @@ export function useAppPromotions() {
           }
         }
       } catch {
-        // Ignore transient network errors without distorting authoritative counts
+        // Ignore transient network errors; synced remains false so next online view will sync
       } finally {
         inFlightPromoViews.delete(sessionKey);
       }
     },
-    [identityKey, userId, accessToken, ensureUserReconciled, queryClient],
+    [identityKey, storageIdentityKey, userId, accessToken, ensureUserReconciled, queryClient],
   );
+
+  const refreshOwnerCounts = useCallback(() => {
+    if (!isAppOwnerRef.current) return;
+    void queryClient.invalidateQueries({ queryKey: ['app-promotion-owner-counts'] });
+    void queryClient.invalidateQueries({ queryKey: ['app-promotions'] });
+  }, [queryClient]);
 
   const activePromotions = useMemo(
     () =>
       promotions
         .filter((p) => isStatusActive(p.expires_at))
         .map((p) => {
-          const counted = isAppOwner ? ownerViewCounts?.[p.id] : undefined;
+          const counted =
+            isAppOwner &&
+            ownerViewCounts &&
+            Object.prototype.hasOwnProperty.call(ownerViewCounts, p.id)
+              ? ownerViewCounts[p.id]
+              : undefined;
           if (typeof counted === 'number' && counted > (p.views_count || 0)) {
             return { ...p, views_count: counted };
           }
@@ -599,5 +682,6 @@ export function useAppPromotions() {
     createPromotions,
     deletePromotion,
     markViewed,
+    refreshOwnerCounts,
   };
 }

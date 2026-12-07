@@ -27,17 +27,24 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
-import { useBooks } from "@/hooks/useBooks";
+import { useBooks, type Book as BookRecord } from "@/hooks/useBooks";
 
 import { useChannels } from "@/hooks/useChannels";
 
-import { useSavedBooks, useSubscribedBookChannels, useSubscribedBooks, useVisibleBookChannels } from "@/hooks/useBookFeeds";
+import {
+  useSavedBooks,
+  useSubscribedBookChannels,
+  useSubscribedBooks,
+  useVisibleBookChannels,
+  type SubscribedBookChannel,
+} from "@/hooks/useBookFeeds";
 import {
   computeReadingProgressStats,
   filterReadingHistory,
   formatWeekRangeLabel,
   getCurrentWeekWindow,
   type LibraryProgressFilter,
+  type ReadingHistoryEntry,
 } from "@/lib/bookshelf/trending";
 
 import { useAuth } from "@/contexts/AuthContext";
@@ -45,6 +52,7 @@ import { useAppOwner } from "@/hooks/useAppOwner";
 import { getProfileMenuVisibility } from "@/modules/bookshelf/lib/profileMenuAccess";
 
 import { supabase } from "@/integrations/supabase/client";
+import { dynamicFrom } from "@/integrations/supabase/dynamic";
 
 import UploadBookDialog from "@/components/bookshelf/UploadBookDialog";
 
@@ -175,7 +183,9 @@ const Bookshelf = () => {
   // Subscribed book channels & books feed for Subscribed tab
   const { data: subscribedChannels = [] } = useSubscribedBookChannels();
   // Also hide seed-only demo authors from the Subscribed tab.
-  const visibleSubscribedChannels = useVisibleBookChannels(subscribedChannels as { id: string }[]);
+  const visibleSubscribedChannels = useVisibleBookChannels(
+    subscribedChannels as SubscribedBookChannel[],
+  );
 
   const { data: subscribedBooks = [], isLoading: isLoadingSubscribedBooks } = useSubscribedBooks({
     search: searchQuery,
@@ -213,9 +223,7 @@ const Bookshelf = () => {
 
 
 
-      const { data } = await (supabase as any)
-
-        .from("book_reading_progress")
+      const { data } = await dynamicFrom<ReadingHistoryEntry>("book_reading_progress")
 
         .select(`
 
@@ -310,7 +318,7 @@ const Bookshelf = () => {
   };
 
   // Interleaves a SponsoredBookCard (book-shaped native ad) every `every` items.
-  const renderBooksWithAds = (items: any[], every = 4, keyPrefix = "ad") => {
+  const renderBooksWithAds = (items: BookRecord[], every = 4, keyPrefix = "ad") => {
     return items.flatMap((book, idx) => {
       const card = <BookCard key={book.id} book={book} />;
       if ((idx + 1) % every === 0 && idx !== items.length - 1) {
@@ -976,7 +984,7 @@ const Bookshelf = () => {
                     All Authors ({visibleSubscribedChannels.length})
                   </button>
 
-                  {visibleSubscribedChannels.map((channel: any) => {
+                  {visibleSubscribedChannels.map((channel) => {
                     const isSelected = selectedSubscribedAuthorId === channel.id;
                     return (
                       <button
@@ -1066,12 +1074,12 @@ const Bookshelf = () => {
 
           <TabsContent value="library" className="space-y-8">
             {(() => {
-              const allTracked = filterReadingHistory(readingHistory as any[], {
+              const allTracked = filterReadingHistory(readingHistory, {
                 filter: "all",
                 search: searchQuery,
                 category: selectedCategory,
               });
-              const filteredTracked = filterReadingHistory(readingHistory as any[], {
+              const filteredTracked = filterReadingHistory(readingHistory, {
                 filter: libraryFilter,
                 search: searchQuery,
                 category: selectedCategory,
@@ -1153,7 +1161,7 @@ const Bookshelf = () => {
                   {filteredTracked.length > 0 ? (
                     viewMode === "grid" ? (
                       <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4">
-                        {filteredTracked.map((item: any) => {
+                        {filteredTracked.map((item) => {
                           if (!item.book) return null;
                           const stats = computeReadingProgressStats(item);
                           const timeAgo = item.last_read_at
@@ -1227,7 +1235,7 @@ const Bookshelf = () => {
                       </div>
                     ) : (
                       <div className="space-y-3">
-                        {filteredTracked.map((item: any) => {
+                        {filteredTracked.map((item) => {
                           if (!item.book) return null;
                           const stats = computeReadingProgressStats(item);
                           const timeAgo = item.last_read_at

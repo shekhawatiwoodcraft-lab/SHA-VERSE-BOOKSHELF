@@ -59,7 +59,7 @@ export async function registerCurrentSession(): Promise<void> {
     if (user) {
       await supabase
         .from('profiles')
-        .update({ is_deactivated: false, deactivated_at: null } as any)
+        .update({ is_deactivated: false, deactivated_at: null } as never)
         .eq('id', user.id)
         .eq('is_deactivated', true);
     }

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { dynamicRpc } from "@/integrations/supabase/dynamic";
 import { useAuth } from "@/contexts/AuthContext";
 import { useRealtimeScope } from "@/hooks/useRealtimeScope";
 import { formatDistanceToNow } from "date-fns";
@@ -123,20 +124,20 @@ const AuthorChannel = () => {
     mutationFn: async () => {
       if (!user?.id || !channelId) throw new Error("Not authenticated");
       if (isSubscribed) {
-        const { error } = await (supabase as any).rpc("unsubscribe_from_channel", { target_channel_id: channelId });
+        const { error } = await dynamicRpc("unsubscribe_from_channel", { target_channel_id: channelId });
         if (error) throw error;
       } else {
-        const { error } = await (supabase as any).rpc("subscribe_to_channel", { target_channel_id: channelId });
+        const { error } = await dynamicRpc("subscribe_to_channel", { target_channel_id: channelId });
         if (error) throw error;
       }
     },
     onMutate: async () => {
       await queryClient.cancelQueries({ queryKey: ["author-channel", channelId] });
       await queryClient.cancelQueries({ queryKey: ["author-subscribed", channelId, user?.id] });
-      const prevChannel = queryClient.getQueryData(["author-channel", channelId]);
-      const prevSubscribed = queryClient.getQueryData(["author-subscribed", channelId, user?.id]);
+      const prevChannel = queryClient.getQueryData<typeof channel>(["author-channel", channelId]);
+      const prevSubscribed = queryClient.getQueryData<boolean>(["author-subscribed", channelId, user?.id]);
       queryClient.setQueryData(["author-subscribed", channelId, user?.id], !isSubscribed);
-      queryClient.setQueryData(["author-channel", channelId], (old: any) => old ? {
+      queryClient.setQueryData<typeof channel>(["author-channel", channelId], (old) => old ? {
         ...old,
         subscribers_count: isSubscribed
           ? Math.max(0, (old.subscribers_count || 0) - 1)
@@ -144,7 +145,11 @@ const AuthorChannel = () => {
       } : old);
       return { prevChannel, prevSubscribed };
     },
-    onError: (_err: any, _vars: any, context: any) => {
+    onError: (
+      _err: unknown,
+      _vars: void,
+      context: { prevChannel?: typeof channel; prevSubscribed?: boolean } | undefined,
+    ) => {
       queryClient.setQueryData(["author-channel", channelId], context?.prevChannel);
       queryClient.setQueryData(["author-subscribed", channelId, user?.id], context?.prevSubscribed);
     },

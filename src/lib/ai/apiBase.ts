@@ -1,3 +1,7 @@
+import { Capacitor } from "@capacitor/core";
+
+export const DEFAULT_NATIVE_API_BASE_URL = "https://sha-verse-thebookshelf.ai.studio";
+
 const DEFAULT_ALLOWED_ORIGINS = new Set<string>([
   "https://localhost",
   "http://localhost",
@@ -43,6 +47,42 @@ export function buildAiApiUrl(path: string, configuredBaseUrl?: string | null): 
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
   const base = normalizeApiBaseUrl(configuredBaseUrl);
   return base ? `${base}${normalizedPath}` : normalizedPath;
+}
+
+export function resolveConfiguredOrNativeApiUrl(
+  path: string,
+  configuredBaseUrl?: string | null,
+  isNative = false,
+): string {
+  const base = normalizeApiBaseUrl(configuredBaseUrl);
+  if (base) {
+    return buildAiApiUrl(path, base);
+  }
+  return buildAiApiUrl(path, isNative ? DEFAULT_NATIVE_API_BASE_URL : undefined);
+}
+
+export function getConfiguredOrNativeApiBaseUrl(): string | undefined {
+  let configured: string | undefined;
+  try {
+    configured = (import.meta as unknown as { env?: Record<string, string | undefined> })?.env
+      ?.VITE_API_BASE_URL;
+  } catch {
+    configured = undefined;
+  }
+  const normalized = normalizeApiBaseUrl(configured);
+  if (normalized) return normalized;
+
+  let isNative = false;
+  try {
+    isNative = Capacitor.isNativePlatform();
+  } catch {
+    isNative = false;
+  }
+  return isNative ? DEFAULT_NATIVE_API_BASE_URL : undefined;
+}
+
+export function resolveClientApiUrl(path: string): string {
+  return buildAiApiUrl(path, getConfiguredOrNativeApiBaseUrl());
 }
 
 export function getAllowedCorsOrigins(appUrlEnv?: string | null, extraOriginsCsv?: string | null): Set<string> {

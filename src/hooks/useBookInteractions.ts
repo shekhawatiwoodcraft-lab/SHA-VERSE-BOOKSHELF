@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { dynamicFrom } from "@/integrations/supabase/dynamic";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
 import { createIdempotencyKey, recordBookDownload, recordBookView } from "@/lib/analytics/tracking";
@@ -23,6 +24,48 @@ export interface BookRating {
   };
 }
 
+export interface BookReadingProgressRow {
+  id: string;
+  book_id: string;
+  user_id: string;
+  current_page: number;
+  total_pages: number | null;
+  last_read_at: string | null;
+  completed: boolean | null;
+  reading_mode?: "original" | "reflow" | null;
+  chapter_id?: string | null;
+  block_id?: string | null;
+  char_offset?: number | null;
+  scroll_position?: number | null;
+  document_version?: number | null;
+  client_updated_at?: string | null;
+}
+
+export interface BookWithChannelRow {
+  id: string;
+  title: string;
+  author: string;
+  description: string | null;
+  cover_url: string | null;
+  book_url: string | null;
+  pages: number | null;
+  category: string | null;
+  language: string | null;
+  views_count: number;
+  likes_count: number;
+  downloads_count: number;
+  rating_avg: number | null;
+  rating_count: number | null;
+  channel_id: string;
+  created_at: string;
+  channel?: {
+    id: string;
+    name: string;
+    avatar_url: string | null;
+    user_id: string;
+  } | null;
+}
+
 export const useBookInteractions = (bookId?: string) => {
   const { user } = useAuth();
   const queryClient = useQueryClient();
@@ -32,8 +75,7 @@ export const useBookInteractions = (bookId?: string) => {
     queryKey: ["book-liked", bookId, user?.id],
     queryFn: async () => {
       if (!user?.id || !bookId) return false;
-      const { data } = await (supabase as any)
-        .from("likes")
+      const { data } = await dynamicFrom<{ id: string }>("likes")
         .select("id")
         .eq("book_id", bookId)
         .eq("user_id", user.id)
@@ -48,8 +90,7 @@ export const useBookInteractions = (bookId?: string) => {
     queryKey: ["book-saved", bookId, user?.id],
     queryFn: async () => {
       if (!user?.id || !bookId) return false;
-      const { data } = await (supabase as any)
-        .from("saved_books")
+      const { data } = await dynamicFrom<{ id: string }>("saved_books")
         .select("id")
         .eq("book_id", bookId)
         .eq("user_id", user.id)
@@ -64,8 +105,7 @@ export const useBookInteractions = (bookId?: string) => {
     queryKey: ["book-user-rating", bookId, user?.id],
     queryFn: async () => {
       if (!user?.id || !bookId) return null;
-      const { data } = await (supabase as any)
-        .from("book_ratings")
+      const { data } = await dynamicFrom<BookRating>("book_ratings")
         .select("*")
         .eq("book_id", bookId)
         .eq("user_id", user.id)
@@ -80,8 +120,7 @@ export const useBookInteractions = (bookId?: string) => {
     queryKey: ["book-ratings", bookId],
     queryFn: async () => {
       if (!bookId) return [];
-      const { data, error } = await (supabase as any)
-        .from("book_ratings")
+      const { data, error } = await dynamicFrom<BookRating>("book_ratings")
         .select("*")
         .eq("book_id", bookId)
         .order("created_at", { ascending: false });
@@ -89,7 +128,7 @@ export const useBookInteractions = (bookId?: string) => {
         if (isSchemaMissingError(error)) return [];
         throw error;
       }
-      return data as BookRating[];
+      return data || [];
     },
     enabled: !!bookId,
   });
@@ -99,8 +138,7 @@ export const useBookInteractions = (bookId?: string) => {
     queryKey: ["book-progress", bookId, user?.id],
     queryFn: async () => {
       if (!user?.id || !bookId) return null;
-      const { data, error } = await (supabase as any)
-        .from("book_reading_progress")
+      const { data, error } = await dynamicFrom<BookReadingProgressRow>("book_reading_progress")
         .select("*")
         .eq("book_id", bookId)
         .eq("user_id", user.id)
@@ -124,15 +162,13 @@ export const useBookInteractions = (bookId?: string) => {
       // Counters are maintained server-side by a trigger on `likes`,
       // so the client only writes the like row itself.
       if (isLiked) {
-        const { error } = await (supabase as any)
-          .from("likes")
+        const { error } = await dynamicFrom("likes")
           .delete()
           .eq("book_id", bookId)
           .eq("user_id", user.id);
         if (error) throw error;
       } else {
-        const { error } = await (supabase as any)
-          .from("likes")
+        const { error } = await dynamicFrom("likes")
           .insert({ book_id: bookId, user_id: user.id });
         if (error) throw error;
       }
@@ -188,16 +224,14 @@ export const useBookInteractions = (bookId?: string) => {
       if (!user?.id || !bookId) throw new Error("Not authenticated");
 
       if (isSaved) {
-        const { error } = await (supabase as any)
-          .from("saved_books")
+        const { error } = await dynamicFrom("saved_books")
           .delete()
           .eq("book_id", bookId)
           .eq("user_id", user.id);
         if (error) throw error;
         return false;
       } else {
-        const { error } = await (supabase as any)
-          .from("saved_books")
+        const { error } = await dynamicFrom("saved_books")
           .insert({ book_id: bookId, user_id: user.id });
         if (error) throw error;
         return true;
@@ -233,8 +267,7 @@ export const useBookInteractions = (bookId?: string) => {
     mutationFn: async ({ rating, review }: { rating: number; review?: string }) => {
       if (!user?.id || !bookId) throw new Error("Not authenticated");
 
-      const { error } = await (supabase as any)
-        .from("book_ratings")
+      const { error } = await dynamicFrom("book_ratings")
         .upsert({
           book_id: bookId,
           user_id: user.id,
@@ -312,16 +345,14 @@ export const useBookInteractions = (bookId?: string) => {
         return;
       }
 
-      const { error } = await (supabase as any)
-        .from("book_reading_progress")
+      const { error } = await dynamicFrom("book_reading_progress")
         .upsert(richPayload, { onConflict: "book_id,user_id" });
 
       if (error) {
         const msg = `${error.code ?? ""} ${error.message ?? ""}`;
         if (/42703|PGRST204|column/i.test(msg)) {
           // Graceful backward compatibility before new SQL migration columns exist
-          const legacyRes = await (supabase as any)
-            .from("book_reading_progress")
+          const legacyRes = await dynamicFrom("book_reading_progress")
             .upsert(legacyPayload, { onConflict: "book_id,user_id" });
           if (!legacyRes.error) {
             try {
@@ -447,8 +478,7 @@ export const useBookInteractions = (bookId?: string) => {
     mutationFn: async ({ reason, description }: { reason: string; description?: string }) => {
       if (!user?.id || !bookId) throw new Error("Not authenticated");
 
-      const { error } = await (supabase as any)
-        .from("book_deletion_requests")
+      const { error } = await dynamicFrom("book_deletion_requests")
         .insert({
           book_id: bookId,
           user_id: user.id,
@@ -482,8 +512,7 @@ export const useBookInteractions = (bookId?: string) => {
 
       try {
         const parsed = JSON.parse(raw) as Record<string, unknown>;
-        const { error } = await (supabase as any)
-          .from("book_reading_progress")
+        const { error } = await dynamicFrom("book_reading_progress")
           .upsert(parsed, { onConflict: "book_id,user_id" });
         if (error) {
           const msg = `${error.code ?? ""} ${error.message ?? ""}`;
@@ -496,8 +525,7 @@ export const useBookInteractions = (bookId?: string) => {
               last_read_at: parsed.last_read_at,
               completed: parsed.completed,
             };
-            const legacyRes = await (supabase as any)
-              .from("book_reading_progress")
+            const legacyRes = await dynamicFrom("book_reading_progress")
               .upsert(legacy, { onConflict: "book_id,user_id" });
             if (legacyRes.error) return;
           } else {
@@ -556,8 +584,13 @@ export const useSavedBooks = () => {
     queryKey: ["saved-books", user?.id],
     queryFn: async () => {
       if (!user?.id) return [];
-      const { data, error } = await (supabase as any)
-        .from("saved_books")
+      const { data, error } = await dynamicFrom<{
+        id: string;
+        book_id: string;
+        user_id: string;
+        created_at: string;
+        book: BookWithChannelRow | null;
+      }>("saved_books")
         .select(`
           *,
           book:books(
@@ -569,7 +602,7 @@ export const useSavedBooks = () => {
         .order("created_at", { ascending: false });
 
       if (error) throw error;
-      return data;
+      return data || [];
     },
     enabled: !!user?.id,
   });
@@ -584,8 +617,9 @@ export const useReadingHistory = () => {
     queryKey: ["reading-history", user?.id],
     queryFn: async () => {
       if (!user?.id) return [];
-      const { data, error } = await (supabase as any)
-        .from("book_reading_progress")
+      const { data, error } = await dynamicFrom<
+        BookReadingProgressRow & { book: BookWithChannelRow | null }
+      >("book_reading_progress")
         .select(`
           *,
           book:books(
@@ -597,7 +631,7 @@ export const useReadingHistory = () => {
         .order("last_read_at", { ascending: false });
 
       if (error) throw error;
-      return data;
+      return data || [];
     },
     enabled: !!user?.id,
   });

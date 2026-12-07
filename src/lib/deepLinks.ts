@@ -36,8 +36,8 @@ export const handleShare = async (
     try {
       await navigator.share({ title: shareTitle, text: shareText, url });
       return 'shared';
-    } catch (err: any) {
-      if (err?.name === 'AbortError') return 'failed';
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError') return 'failed';
     }
   }
 

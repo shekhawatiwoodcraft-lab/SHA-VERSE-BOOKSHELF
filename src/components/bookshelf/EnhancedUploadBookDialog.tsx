@@ -464,14 +464,14 @@ const EnhancedUploadBookDialog = ({
       localStorage.removeItem(`book_draft_${channelId}`);
 
       setStep("success");
-    } catch (error: any) {
+    } catch (error: unknown) {
       // Mark current step as error
       setProcessingSteps(prev => prev.map((s, idx) =>
         idx === currentProcessingStep ? { ...s, status: "error" } : s
       ));
       setStep("error");
       // Hook already shows a specific toast for duplicates; avoid generic override.
-      const msg = error?.message || "";
+      const msg = error instanceof Error ? error.message : "";
       const isDuplicate = msg.includes("already exists") || msg.includes("title and author");
       if (!isDuplicate) {
         toast.error("Failed to publish book. Please try again.");

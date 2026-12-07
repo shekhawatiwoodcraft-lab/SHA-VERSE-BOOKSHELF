@@ -1,5 +1,5 @@
 import { getAuthTokenForAi, refreshAuthTokenForAi } from "@/lib/ai/cache";
-import { buildAiApiUrl } from "@/lib/ai/apiBase";
+import { resolveClientApiUrl } from "@/lib/ai/apiBase";
 import type {
   GeminiPrebuiltVoiceId,
   NarrationStyleId,
@@ -8,7 +8,7 @@ import type {
 } from "@/lib/ai/languages";
 
 function aiApiUrl(path: string): string {
-  return buildAiApiUrl(path, import.meta.env.VITE_API_BASE_URL);
+  return resolveClientApiUrl(path);
 }
 
 export class AiServiceError extends Error {

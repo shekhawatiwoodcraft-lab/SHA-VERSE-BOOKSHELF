@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildAiApiUrl, normalizeApiBaseUrl, resolveCorsOrigin } from "./apiBase";
+import {
+  buildAiApiUrl,
+  DEFAULT_NATIVE_API_BASE_URL,
+  normalizeApiBaseUrl,
+  resolveConfiguredOrNativeApiUrl,
+  resolveCorsOrigin,
+} from "./apiBase";
 
 test("normalizeApiBaseUrl strips trailing slashes and blocks unsafe schemes", () => {
   assert.equal(normalizeApiBaseUrl(undefined), "");
@@ -17,6 +23,18 @@ test("buildAiApiUrl keeps relative paths on web and prefixes configured base URL
     buildAiApiUrl("api/ai/tts", "https://api.shaverse.example/"),
     "https://api.shaverse.example/api/ai/tts",
   );
+});
+
+test("resolveConfiguredOrNativeApiUrl falls back to production host on native Capacitor builds", () => {
+  assert.equal(
+    resolveConfiguredOrNativeApiUrl("/api/ai/translate", "", true),
+    `${DEFAULT_NATIVE_API_BASE_URL}/api/ai/translate`,
+  );
+  assert.equal(
+    resolveConfiguredOrNativeApiUrl("/api/pdf/process", "https://custom.shaverse.com/", true),
+    "https://custom.shaverse.com/api/pdf/process",
+  );
+  assert.equal(resolveConfiguredOrNativeApiUrl("/api/ai/translate", "", false), "/api/ai/translate");
 });
 
 test("resolveCorsOrigin permits Capacitor and configured origins without wildcard", () => {

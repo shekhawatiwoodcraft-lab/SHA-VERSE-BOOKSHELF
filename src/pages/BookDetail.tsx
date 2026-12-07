@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { dynamicFrom } from "@/integrations/supabase/dynamic";
 import { useAuth } from "@/contexts/AuthContext";
 import { useBookInteractions } from "@/hooks/useBookInteractions";
 import { useBookComments } from "@/hooks/useBookComments";
@@ -36,6 +37,36 @@ import { useRegisterBackOverlay, useSmartBack } from "@/lib/navigation";
 import { isSchemaMissingError } from "@/integrations/supabase/config";
 import { useRealtimeScope } from "@/hooks/useRealtimeScope";
 
+interface BookDetailRecord {
+  id: string;
+  title: string;
+  author: string;
+  description: string | null;
+  cover_url: string | null;
+  book_url: string | null;
+  pages: number | null;
+  category: string | null;
+  language: string | null;
+  tags: string[] | null;
+  views_count: number;
+  downloads_count: number;
+  likes_count: number;
+  rating_avg: number | null;
+  rating_count: number | null;
+  created_at: string;
+  channel_id: string;
+  visibility?: string | null;
+  ratings_enabled?: boolean | null;
+  comments_enabled?: boolean | null;
+  channel?: {
+    id: string;
+    name: string;
+    avatar_url: string | null;
+    user_id: string;
+    subscribers_count: number | null;
+  } | null;
+}
+
 // BookDetail page component
 const BookDetail = () => {
   const { bookId } = useParams();
@@ -62,8 +93,8 @@ const BookDetail = () => {
   const { data: book, isLoading, isError, error } = useQuery({
     queryKey: ["book", bookId],
     queryFn: async () => {
-      const { data, error } = await (supabase as any)
-        .from("books")
+      if (!bookId) return null;
+      const { data, error } = await dynamicFrom<BookDetailRecord>("books")
         .select(`
           ${BOOK_PUBLIC_COLUMNS},
           channel:channels!books_channel_id_fkey(id, name, avatar_url, user_id, subscribers_count)
@@ -114,7 +145,7 @@ const BookDetail = () => {
         totalViews,
         totalDownloads,
         subscribers:
-          (channelRes.data as any)?.subscribers_count ?? (book?.channel?.subscribers_count || 0),
+          channelRes.data?.subscribers_count ?? (book?.channel?.subscribers_count || 0),
       };
     },
     enabled: !!channelId,
@@ -135,7 +166,7 @@ const BookDetail = () => {
         return;
       }
       const trackView = async () => {
-        if ((location.state as any)?.countedView) {
+        if ((location.state as { countedView?: boolean } | null)?.countedView) {
           setViewsTracked(true);
           return;
         }
@@ -212,7 +243,7 @@ const BookDetail = () => {
 
       toast.dismiss("book-download");
       toast.success("Download started!");
-    } catch (error: any) {
+    } catch (error: unknown) {
       toast.dismiss("book-download");
       console.error("Download failed:", error);
       // Fallback: try opening in new tab (may still be blocked by ad-blockers)
@@ -589,7 +620,7 @@ const BookDetail = () => {
         </Card>
 
         {/* Ratings & Reviews */}
-        {(book as any).ratings_enabled !== false && (
+        {book.ratings_enabled !== false && (
           <Card className="p-4 mb-6">
             {/* Ratings Header - Expandable */}
             <div className="w-full flex items-center justify-between mb-4 gap-2">
@@ -604,7 +635,7 @@ const BookDetail = () => {
                 </button>
               </h2>
               <div className="flex items-center gap-2 shrink-0">
-                {(book as any).ratings_enabled !== false && (
+                {book.ratings_enabled !== false && (
                   <Button
                     type="button"
                     variant="outline"
@@ -716,7 +747,7 @@ const BookDetail = () => {
         postType="book"
         postContent={book.title}
         postImage={book.cover_url}
-        postVisibility={(book as any).visibility || "public"}
+        postVisibility={book.visibility || "public"}
       />
 
       {/* Full Comment Section */}
@@ -724,7 +755,7 @@ const BookDetail = () => {
         <CommentSection
           bookId={bookId || ''}
           channelId={book?.channel_id || ''}
-          commentsEnabled={(book as any)?.comments_enabled !== false}
+          commentsEnabled={book?.comments_enabled !== false}
         />
       </div>
     </div>

@@ -1,7 +1,7 @@
 {
   "name": "com.shaverse.bookshelf",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -9,6 +9,8 @@
     "build": "vite build && esbuild src/server/app.ts --bundle --platform=node --format=esm --packages=external --outfile=dist-server/server.mjs",
     "build:dev": "vite build --mode development",
     "android:sync": "npm run build && cap sync android && node scripts/verify-social-login.mjs",
+    "test": "vitest run",
+    "test:node": "tsx --test \"src/**/*.node.test.ts\" \"src/integrations/supabase/*.test.ts\" \"src/lib/ai/jwtVerify.test.ts\" \"src/lib/promotions/viewedStorage.test.ts\" \"src/lib/reader/auditFixes.test.ts\" \"src/modules/auth/lib/authHelpers.test.ts\" \"src/modules/bookshelf/lib/bookDeletion.test.ts\" \"src/modules/bookshelf/lib/bookMetadataHeuristics.test.ts\" \"src/modules/bookshelf/lib/libraryWorkspace.test.ts\" \"src/modules/bookshelf/lib/uploadAccess.test.ts\"",
     "lint": "eslint .",
     "preview": "vite preview"
   },

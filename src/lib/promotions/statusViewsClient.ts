@@ -1,35 +1,15 @@
-import { Capacitor } from "@capacitor/core";
-import { buildAiApiUrl } from "@/lib/ai/apiBase";
+import { buildAiApiUrl, getConfiguredOrNativeApiBaseUrl } from "@/lib/ai/apiBase";
 import { ANON_DEVICE_HEADER_NAME, isValidUuid } from "./deviceIdentity";
 
 const DEVICE_TOKEN_STORAGE_KEY = "sv_anon_device_token";
 const LEGACY_NATIVE_DEVICE_TOKEN_STORAGE_KEY = "sv_native_anon_device_token";
 const FALLBACK_DEVICE_UUID_STORAGE_KEY = "sv_anon_fallback_uuid";
-const DEFAULT_NATIVE_API_BASE_URL = "https://sha-verse-thebookshelf.ai.studio";
 
 let inMemoryDeviceToken: string | null = null;
 let inMemoryFallbackUuid: string | null = null;
 
-function isNativePlatform(): boolean {
-  try {
-    return Capacitor.isNativePlatform();
-  } catch {
-    return false;
-  }
-}
-
 export function getStatusApiBaseUrl(): string | undefined {
-  let configured: string | undefined;
-  try {
-    configured = (import.meta as unknown as { env?: Record<string, string | undefined> })?.env
-      ?.VITE_API_BASE_URL;
-  } catch {
-    configured = undefined;
-  }
-  const trimmed = (configured ?? "").trim();
-  if (trimmed) return trimmed;
-  if (isNativePlatform()) return DEFAULT_NATIVE_API_BASE_URL;
-  return undefined;
+  return getConfiguredOrNativeApiBaseUrl();
 }
 
 export function getStoredDeviceToken(): string | null {
@@ -49,15 +29,51 @@ export function getStoredDeviceToken(): string | null {
   }
 }
 
+function generateClientUuidV4(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    if (typeof window.crypto?.randomUUID === "function") {
+      return window.crypto.randomUUID().toLowerCase();
+    }
+    if (typeof window.crypto?.getRandomValues === "function") {
+      const bytes = new Uint8Array(16);
+      window.crypto.getRandomValues(bytes);
+      bytes[6] = (bytes[6] & 0x0f) | 0x40;
+      bytes[8] = (bytes[8] & 0x3f) | 0x80;
+      const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+      return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+    }
+  } catch {
+    // Ignore crypto errors in restricted contexts
+  }
+  return null;
+}
+
 export function saveStoredDeviceToken(token?: string | null) {
   if (!token || typeof token !== "string") return;
   const trimmed = token.trim();
   if (!trimmed) return;
   inMemoryDeviceToken = trimmed;
-  if (typeof window === "undefined") return;
+
+  const dotIdx = trimmed.indexOf(".");
+  const tokenUuid = dotIdx > 0 ? trimmed.slice(0, dotIdx).toLowerCase() : "";
+
+  if (typeof window === "undefined") {
+    if (isValidUuid(tokenUuid) && !inMemoryFallbackUuid) {
+      inMemoryFallbackUuid = tokenUuid;
+    }
+    return;
+  }
   try {
     window.localStorage.setItem(DEVICE_TOKEN_STORAGE_KEY, trimmed);
     window.localStorage.setItem(LEGACY_NATIVE_DEVICE_TOKEN_STORAGE_KEY, trimmed);
+    if (isValidUuid(tokenUuid)) {
+      const existingFallback = window.localStorage.getItem(FALLBACK_DEVICE_UUID_STORAGE_KEY);
+      if (!isValidUuid(existingFallback)) {
+        window.localStorage.setItem(FALLBACK_DEVICE_UUID_STORAGE_KEY, tokenUuid);
+        inMemoryFallbackUuid = tokenUuid;
+      }
+    }
   } catch {
     // Ignore storage quota/privacy-mode errors
   }
@@ -77,7 +93,7 @@ export function clearStoredDeviceToken() {
 /**
  * Resolves the plain anonymous device UUID for direct Supabase RPC fallback paths
  * when the Express API route is unreachable (e.g. Capacitor native build offline/unconfigured).
- * Prefers the UUID prefix of the server-signed device token so server and fallback stay aligned.
+ * Prefers the persisted fallback UUID or the UUID prefix of the server-signed device token.
  */
 export function getOrCreateClientDeviceUuid(): string | null {
   const signed = getStoredDeviceToken();
@@ -85,8 +101,19 @@ export function getOrCreateClientDeviceUuid(): string | null {
     const dotIdx = signed.indexOf(".");
     const candidate = dotIdx > 0 ? signed.slice(0, dotIdx) : "";
     if (isValidUuid(candidate)) {
-      inMemoryFallbackUuid = candidate.toLowerCase();
-      return inMemoryFallbackUuid;
+      const normalized = candidate.toLowerCase();
+      inMemoryFallbackUuid = normalized;
+      if (typeof window !== "undefined") {
+        try {
+          const existing = window.localStorage.getItem(FALLBACK_DEVICE_UUID_STORAGE_KEY);
+          if (!isValidUuid(existing)) {
+            window.localStorage.setItem(FALLBACK_DEVICE_UUID_STORAGE_KEY, normalized);
+          }
+        } catch {
+          // Ignore storage errors
+        }
+      }
+      return normalized;
     }
   }
 
@@ -101,8 +128,8 @@ export function getOrCreateClientDeviceUuid(): string | null {
         inMemoryFallbackUuid = existing.toLowerCase();
         return inMemoryFallbackUuid;
       }
-      if (typeof window.crypto?.randomUUID === "function") {
-        const created = window.crypto.randomUUID().toLowerCase();
+      const created = generateClientUuidV4();
+      if (created && isValidUuid(created)) {
         inMemoryFallbackUuid = created;
         window.localStorage.setItem(FALLBACK_DEVICE_UUID_STORAGE_KEY, created);
         return created;
@@ -131,6 +158,12 @@ function buildRequestHeaders(options?: {
     headers[ANON_DEVICE_HEADER_NAME] = deviceToken;
   }
   return headers;
+}
+
+function isUnavailableHttpFailure(status: number, isValidJson: boolean): boolean {
+  if (!isValidJson) return true;
+  if (status >= 500 || status === 0) return true;
+  return status === 401 || status === 403 || status === 404 || status === 405;
 }
 
 export interface RecordStatusViewResponse {
@@ -168,15 +201,20 @@ export async function fetchViewedStatusIds(
       return fetchViewedStatusIds(accessToken, false);
     }
 
-    if (!resp.ok) {
-      return { ok: false, viewedIds: [], unavailable: resp.status >= 500 };
-    }
-
-    const body = (await resp.json()) as {
+    const body = (await resp.json().catch(() => null)) as {
       success?: boolean;
       viewedIds?: unknown;
       deviceToken?: string | null;
-    };
+    } | null;
+
+    if (!resp.ok || !body || typeof body !== "object" || body.success !== true) {
+      return {
+        ok: false,
+        viewedIds: [],
+        unavailable: isUnavailableHttpFailure(resp.status, Boolean(body)),
+      };
+    }
+
     if (body.deviceToken) saveStoredDeviceToken(body.deviceToken);
 
     const viewedIds = Array.isArray(body.viewedIds)
@@ -209,14 +247,16 @@ export async function postStatusView(
     const tokenHeader = resp.headers.get("X-SV-Device-Token");
     if (tokenHeader) saveStoredDeviceToken(tokenHeader);
 
-    const body = (await resp.json().catch(() => ({}))) as {
+    const parsed = (await resp.json().catch(() => null)) as {
       success?: boolean;
       counted?: boolean;
       total_views?: number;
+      status_id?: string;
       code?: string;
       error?: string;
       deviceToken?: string | null;
-    };
+    } | null;
+    const body = parsed && typeof parsed === "object" ? parsed : {};
     if (body.deviceToken) saveStoredDeviceToken(body.deviceToken);
 
     if (
@@ -229,12 +269,20 @@ export async function postStatusView(
     }
 
     const migrationPending = resp.status === 503 || body.code === "MIGRATION_PENDING";
-    if (!resp.ok) {
+    const isExplicitStatusNotFound =
+      resp.status === 404 &&
+      body.status_id === statusId &&
+      /status not found/i.test(String(body.error || ""));
+
+    if (!resp.ok || !parsed || typeof parsed !== "object" || typeof body.success !== "boolean") {
+      const routeUnavailable =
+        !isExplicitStatusNotFound &&
+        (migrationPending || isUnavailableHttpFailure(resp.status, Boolean(parsed)));
       return {
         ok: false,
         counted: false,
         statusCode: resp.status,
-        unavailable: migrationPending,
+        unavailable: routeUnavailable,
         migrationPending,
       };
     }
@@ -262,17 +310,21 @@ export async function reconcileAnonymousDeviceViews(
       body: JSON.stringify({}),
     });
     if (resp.status === 400) {
-      // Stale device token on client; clear so subsequent guest views receive a fresh signed token
+      // Stale device token on client; clear and allow Supabase fallback reconciliation via stable fallback UUID
       clearStoredDeviceToken();
-      return { ok: true, reconciledCount: 0 };
+      return { ok: false, reconciledCount: 0, unavailable: true };
     }
-    if (!resp.ok) {
-      return { ok: false, reconciledCount: 0, unavailable: resp.status >= 500 };
-    }
-    const body = (await resp.json().catch(() => ({}))) as {
+    const body = (await resp.json().catch(() => null)) as {
       success?: boolean;
       reconciledCount?: number;
-    };
+    } | null;
+    if (!resp.ok || !body || typeof body !== "object" || body.success !== true) {
+      return {
+        ok: false,
+        reconciledCount: 0,
+        unavailable: isUnavailableHttpFailure(resp.status, Boolean(body)),
+      };
+    }
     return {
       ok: Boolean(body.success),
       reconciledCount: Number(body.reconciledCount || 0),

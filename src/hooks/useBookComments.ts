@@ -1,5 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { supabase } from "@/integrations/supabase/client";
+import { dynamicFrom, dynamicRpc, type DynamicSupabaseError } from "@/integrations/supabase/dynamic";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
 import { isSchemaMissingError } from "@/integrations/supabase/config";
@@ -30,8 +30,7 @@ export const useBookComments = (bookId?: string) => {
     queryFn: async () => {
       if (!bookId) return [];
 
-      const { data, error } = await (supabase as any)
-        .from("book_comments")
+      const { data, error } = await dynamicFrom<BookComment>("book_comments")
         .select(`
           *,
           profile:profiles(display_name, avatar_url),
@@ -47,9 +46,9 @@ export const useBookComments = (bookId?: string) => {
       }
 
       // Count replies for each comment
-      return (data as any[]).map(comment => ({
+      return (data || []).map((comment) => ({
         ...comment,
-        reply_count: comment.replies?.length || 0
+        reply_count: comment.replies?.length || 0,
       })) as BookComment[];
     },
     enabled: !!bookId,
@@ -60,8 +59,7 @@ export const useBookComments = (bookId?: string) => {
     mutationFn: async ({ content, parentId }: { content: string; parentId?: string }) => {
       if (!user?.id || !bookId) throw new Error("Not authenticated");
 
-      const { data, error } = await (supabase as any)
-        .from("book_comments")
+      const { data, error } = await dynamicFrom<BookComment>("book_comments")
         .insert({
           book_id: bookId,
           user_id: user.id,
@@ -86,7 +84,7 @@ export const useBookComments = (bookId?: string) => {
       queryClient.invalidateQueries({ queryKey: ["book-analytics-raw", bookId] });
       toast.success("Comment added successfully!");
     },
-    onError: (error: any) => {
+    onError: (error: Error & DynamicSupabaseError) => {
       console.error("❌ [Book Comment Error]", error?.message, error?.code, error?.details, error?.hint);
       toast.error("Failed to add comment");
     },
@@ -97,8 +95,7 @@ export const useBookComments = (bookId?: string) => {
     mutationFn: async ({ commentId, content }: { commentId: string; content: string }) => {
       if (!user?.id) throw new Error("Not authenticated");
 
-      const { data, error } = await (supabase as any)
-        .from("book_comments")
+      const { data, error } = await dynamicFrom<BookComment>("book_comments")
         .update({
           content,
           updated_at: new Date().toISOString()
@@ -128,8 +125,7 @@ export const useBookComments = (bookId?: string) => {
     mutationFn: async (commentId: string) => {
       if (!user?.id) throw new Error("Not authenticated");
 
-      const { error } = await (supabase as any)
-        .from("book_comments")
+      const { error } = await dynamicFrom("book_comments")
         .delete()
         .eq("id", commentId)
         .eq("user_id", user.id);
@@ -159,8 +155,7 @@ export const useBookComments = (bookId?: string) => {
       if (!user?.id) throw new Error("Not authenticated");
 
       // Check if already liked
-      const { data: existingLike } = await (supabase as any)
-        .from("comment_likes")
+      const { data: existingLike } = await dynamicFrom<{ id: string }>("comment_likes")
         .select("id")
         .eq("comment_id", commentId)
         .eq("user_id", user.id)
@@ -168,32 +163,28 @@ export const useBookComments = (bookId?: string) => {
 
       if (existingLike) {
         // Unlike
-        await (supabase as any)
-          .from("comment_likes")
+        await dynamicFrom("comment_likes")
           .delete()
           .eq("id", existingLike.id);
 
         // Create atoms for better efficiency if possible, for now just update
-        const { data: newLikes } = await (supabase as any).rpc('comment_likes_count', { comment_id: commentId });
-        await (supabase as any)
-          .from("book_comments")
+        const { data: newLikes } = await dynamicRpc<number>('comment_likes_count', { comment_id: commentId });
+        await dynamicFrom("book_comments")
           .update({
             likes_count: newLikes || 0
           })
           .eq("id", commentId);
       } else {
         // Like
-        await (supabase as any)
-          .from("comment_likes")
+        await dynamicFrom("comment_likes")
           .insert({
             comment_id: commentId,
             user_id: user.id
           });
 
         // Increment like count
-        const { data: newLikes } = await (supabase as any).rpc('comment_likes_count', { comment_id: commentId });
-        await (supabase as any)
-          .from("book_comments")
+        const { data: newLikes } = await dynamicRpc<number>('comment_likes_count', { comment_id: commentId });
+        await dynamicFrom("book_comments")
           .update({
             likes_count: newLikes || 0
           })
@@ -212,8 +203,7 @@ export const useBookComments = (bookId?: string) => {
       queryFn: async () => {
         if (!user?.id || !commentId) return false;
 
-        const { data } = await (supabase as any)
-          .from("comment_likes")
+        const { data } = await dynamicFrom<{ id: string }>("comment_likes")
           .select("id")
           .eq("comment_id", commentId)
           .eq("user_id", user.id)

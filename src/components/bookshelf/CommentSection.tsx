@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Card } from "@/components/ui/card";
 import { useAuth } from "@/contexts/AuthContext";
-import { useBookComments } from "@/hooks/useBookComments";
+import { useBookComments, type BookComment } from "@/hooks/useBookComments";
 import Comment from "./Comment";
 
 interface CommentSectionProps {
@@ -165,6 +165,18 @@ const CommentSection = ({
   );
 };
 
+type BookCommentsHookResult = ReturnType<typeof useBookComments>;
+
+interface CommentItemProps {
+  comment: BookComment;
+  user: ReturnType<typeof useAuth>["user"];
+  useCommentLikeStatus: BookCommentsHookResult["useCommentLikeStatus"];
+  updateComment: BookCommentsHookResult["updateComment"];
+  deleteComment: BookCommentsHookResult["deleteComment"];
+  likeComment: BookCommentsHookResult["likeComment"];
+  isChannelOwner: boolean;
+}
+
 const CommentItem = ({
   comment,
   user,
@@ -173,7 +185,7 @@ const CommentItem = ({
   deleteComment,
   likeComment,
   isChannelOwner,
-}: any) => {
+}: CommentItemProps) => {
   const { data: isLiked } = useCommentLikeStatus(comment.id);
   const isOwner = comment.user_id === user?.id;
 

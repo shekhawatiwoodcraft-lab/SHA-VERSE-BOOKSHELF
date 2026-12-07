@@ -26,7 +26,7 @@ async function ensureInitialized() {
       // "online" mode is required so Google returns an idToken we can hand
       // to Supabase via signInWithIdToken.
       mode: "online",
-    } as any,
+    } as NonNullable<Parameters<typeof SocialLogin.initialize>[0]["google"]>,
   });
   initialized = true;
 }

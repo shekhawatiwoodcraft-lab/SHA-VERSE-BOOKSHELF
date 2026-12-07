@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import { supabase } from "@/integrations/supabase/client";
+import { dynamicRpc } from "@/integrations/supabase/dynamic";
 import { useAuth } from "@/contexts/AuthContext";
 import { useAds } from "@/contexts/AdContext";
 import { REWARDED_AD_REWARDS } from "@/lib/ads/adConfig";
@@ -52,7 +52,7 @@ export function useRewardedAd({
       const config = REWARDED_AD_REWARDS[rewardType];
       const value = customValue ?? config.value;
 
-      const { error } = await supabase.rpc("grant_rewarded_ad_unlock" as any, {
+      const { error } = await dynamicRpc("grant_rewarded_ad_unlock", {
         _reward_type: rewardType,
         _reward_value: value ?? null,
         _resource_id: resourceId ?? null,

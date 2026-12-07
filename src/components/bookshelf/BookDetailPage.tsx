@@ -27,7 +27,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useBook } from "@/hooks/useBookFeeds";
 import { useBookInteractions } from "@/hooks/useBookInteractions";
-import PDFViewer from "./PDFViewer";
+import PDFViewer, { type PDFOutlineItem } from "./PDFViewer";
 import BookRatingDialog from "./BookRatingDialog";
 import BookDeletionDialog from "./BookDeletionDialog";
 import BookReportDialog from "./BookReportDialog";
@@ -63,7 +63,7 @@ const BookDetailPage = () => {
   const [showRatingDialog, setShowRatingDialog] = useState(false);
   const [showDeletionDialog, setShowDeletionDialog] = useState(false);
   const [showReportDialog, setShowReportDialog] = useState(false);
-  const [pdfOutline, setPdfOutline] = useState<any[]>([]);
+  const [pdfOutline, setPdfOutline] = useState<PDFOutlineItem[]>([]);
 
   // Use debouncing for progress updates
   const progressTimeoutRef = useRef<NodeJS.Timeout>();
@@ -310,7 +310,7 @@ const BookDetailPage = () => {
                     </div>
 
                     <div className="flex gap-3 pt-2">
-                      {(book as any).is_premium && !isPremiumUnlocked ? (
+                      {(book as { is_premium?: boolean }).is_premium && !isPremiumUnlocked ? (
                         <RewardedAdButton
                           rewardType="bookshelf_premium"
                           placement="bookshelf_rewarded"

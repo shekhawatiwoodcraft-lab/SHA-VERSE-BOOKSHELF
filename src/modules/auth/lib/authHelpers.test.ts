@@ -36,6 +36,13 @@ test("formatAuthErrorMessage flags email not confirmed and rate limits cleanly",
 
   const rateLimited = formatAuthErrorMessage(new Error("Email rate limit exceeded"));
   assert.equal(rateLimited.isRateLimited, true);
+
+  const reauthFailed = formatAuthErrorMessage(
+    new Error("Google Sign-In failed: [16] Account reauth failed.")
+  );
+  assert.match(reauthFailed.message, /\[16\] Account reauth failed/i);
+  assert.match(reauthFailed.message, /SHA-1/i);
+  assert.match(reauthFailed.message, /com\.shaverse\.bookshelf/i);
 });
 
 test("extractOAuthErrorFromLocation parses query and hash OAuth errors", () => {

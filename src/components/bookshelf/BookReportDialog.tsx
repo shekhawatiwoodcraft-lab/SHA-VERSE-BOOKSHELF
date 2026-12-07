@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { supabase } from "@/integrations/supabase/client";
+import { dynamicFrom } from "@/integrations/supabase/dynamic";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
 import { Flag, Loader2 } from "lucide-react";
@@ -69,8 +69,7 @@ const BookReportDialog = ({
 
     setSubmitting(true);
     try {
-      const { error } = await (supabase as any)
-        .from("book_reports")
+      const { error } = await dynamicFrom("book_reports")
         .insert({
           book_id: bookId,
           reporter_id: user.id,
@@ -83,8 +82,9 @@ const BookReportDialog = ({
       toast.success("Report submitted. Our team will review it shortly.");
       reset();
       onOpenChange(false);
-    } catch (err: any) {
-      toast.error(`Failed to submit report: ${err.message}`);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Unknown error";
+      toast.error(`Failed to submit report: ${message}`);
     } finally {
       setSubmitting(false);
     }

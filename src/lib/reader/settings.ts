@@ -207,7 +207,19 @@ export function useReaderSettings(userId?: string) {
     let alive = true;
     void (async () => {
       try {
-        const { data, error } = await (supabase as any)
+        const prefClient = supabase as unknown as {
+          from: (table: string) => {
+            select: (cols: string) => {
+              eq: (col: string, val: string) => {
+                maybeSingle: () => Promise<{
+                  data: { settings?: Partial<ReaderSettings> } | null;
+                  error: { code?: string; message?: string; status?: number } | null;
+                }>;
+              };
+            };
+          };
+        };
+        const { data, error } = await prefClient
           .from("user_reader_preferences")
           .select("settings")
           .eq("user_id", userId)
@@ -235,7 +247,15 @@ export function useReaderSettings(userId?: string) {
       remoteSyncTimerRef.current = window.setTimeout(async () => {
         remoteSyncTimerRef.current = null;
         try {
-          const { error } = await (supabase as any)
+          const prefClient = supabase as unknown as {
+            from: (table: string) => {
+              upsert: (
+                row: Record<string, unknown>,
+                opts: { onConflict: string },
+              ) => Promise<{ error: { code?: string; message?: string; status?: number } | null }>;
+            };
+          };
+          const { error } = await prefClient
             .from("user_reader_preferences")
             .upsert(
               {

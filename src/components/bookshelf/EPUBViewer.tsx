@@ -36,6 +36,37 @@ export interface TocItem {
   subitems?: TocItem[];
 }
 
+interface RawNavItem {
+  label?: string;
+  href: string;
+  subitems?: RawNavItem[];
+}
+
+interface EpubContentHookPayload {
+  document?: Document;
+}
+
+interface EpubRelocatedPayload {
+  start: {
+    cfi: string;
+    href?: string;
+  };
+}
+
+interface EpubLocationsInternal {
+  total?: number;
+  _locations?: unknown[];
+}
+
+interface EpubViewerContainerElement extends HTMLDivElement {
+  __epubMethods?: {
+    nextPage: () => void;
+    prevPage: () => void;
+    goToHref: (href: string) => void;
+    goToCfi: (cfi: string) => void;
+  };
+}
+
 const EPUB_MARGIN_PADDING = [12, 24, 40, 56];
 
 function buildEpubStyles(settings: ReaderSettings): Record<string, string> {
@@ -140,7 +171,7 @@ const EPUBViewer = ({
         rendition.themes.fontSize(`${currentSettings.fontSize}px`);
 
         // Attach swipe, tap-zone, and per-paragraph Audio/Translate actions inside EPUB iframe
-        rendition.hooks.content.register((contents: any) => {
+        rendition.hooks.content.register((contents: EpubContentHookPayload) => {
           const doc = contents?.document as Document | undefined;
           if (!doc) return;
 
@@ -341,8 +372,8 @@ const EPUBViewer = ({
 
         const navigation = await book.loaded.navigation;
         if (navigation?.toc && onTocExtracted) {
-          const mapToc = (items: any[]): TocItem[] =>
-            items.map((item: any) => ({
+          const mapToc = (items: RawNavItem[]): TocItem[] =>
+            items.map((item) => ({
               label: item.label?.trim() || "Untitled",
               href: item.href,
               subitems: item.subitems ? mapToc(item.subitems) : undefined,
@@ -350,13 +381,14 @@ const EPUBViewer = ({
           onTocExtracted(mapToc(navigation.toc));
         }
 
-        rendition.on("relocated", (location: any) => {
+        rendition.on("relocated", (location: EpubRelocatedPayload) => {
           if (!isMounted) return;
           const cfi = location.start.cfi;
           const loc = book.locations.locationFromCfi(cfi);
           const currentPage = typeof loc === "number" ? loc : 0;
+          const locationsMeta = book.locations as unknown as EpubLocationsInternal;
           const totalPages =
-            (book.locations as any).total || (book.locations as any)._locations?.length || 1;
+            locationsMeta.total || locationsMeta._locations?.length || 1;
           onLocationChange?.(cfi, currentPage + 1, totalPages, location.start?.href);
         });
 
@@ -455,7 +487,7 @@ const EPUBViewer = ({
 
   useEffect(() => {
     if (viewerRef.current) {
-      (viewerRef.current as any).__epubMethods = {
+      (viewerRef.current as EpubViewerContainerElement).__epubMethods = {
         nextPage,
         prevPage,
         goToHref,

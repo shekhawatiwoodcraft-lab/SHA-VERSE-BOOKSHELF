@@ -95,7 +95,7 @@ function isContinuationCandidate(prev: ParagraphBlock, next: ParagraphBlock): bo
   if (!a || !b) return false;
   if (/[.!?।"”’)\]]$/.test(a)) return false;
   if (a.endsWith("-") && a.length >= 3) return true;
-  return /^[a-z\u0900-\u097F]/.test(b);
+  return /^[\u0900-\u097Fa-z]/.test(b);
 }
 
 /**

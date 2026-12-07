@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import type { Database } from "@/integrations/supabase/types";
 import { isSchemaMissingError } from "@/integrations/supabase/config";
 import { useBookInteractions } from "@/hooks/useBookInteractions";
 import { useAuth } from "@/contexts/AuthContext";
@@ -150,7 +151,9 @@ const BookReader = () => {
   const lastDisplayPageRef = useRef<number | null>(null);
   const completedPagesRef = useRef(0);
 
-  const [pinnedBookSnapshot, setPinnedBookSnapshot] = useState<any>(null);
+  const [pinnedBookSnapshot, setPinnedBookSnapshot] = useState<
+    Partial<Database["public"]["Tables"]["books"]["Row"]> | null
+  >(null);
   const [pinnedBookUrl, setPinnedBookUrl] = useState<string | null>(null);
   const [pendingUpdatedFileUrl, setPendingUpdatedFileUrl] = useState<string | null>(null);
   const [bookDeletedRemotely, setBookDeletedRemotely] = useState(false);

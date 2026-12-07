@@ -20,7 +20,9 @@ import { HIDE_SEED_BOOKS, SEED_BOOK_URL } from "@/lib/constants/bookshelf";
 export function excludeSeedBooks<T>(query: T): T {
   if (!HIDE_SEED_BOOKS) return query;
   // Keep rows where book_url is null OR not the seed placeholder URL.
-  return (query as any).or(`book_url.is.null,book_url.neq.${SEED_BOOK_URL}`) as T;
+  return (query as unknown as { or: (filter: string) => T }).or(
+    `book_url.is.null,book_url.neq.${SEED_BOOK_URL}`,
+  );
 }
 
 /**

@@ -140,7 +140,7 @@ export const useUpdateChannel = () => {
 
       const { data, error } = await supabase
         .from('channels')
-        .update(updates as any)
+        .update(updates as never)
         .eq('id', channelId)
         .select()
         .single();

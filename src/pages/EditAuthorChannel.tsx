@@ -136,8 +136,9 @@ const EditAuthorChannel = () => {
 
             navigate(`/bookshelf/channel/${channelId}`, { replace: true });
 
-        } catch (error: any) {
-            toast.error("Failed to update channel: " + error.message);
+        } catch (error: unknown) {
+            const message = error instanceof Error ? error.message : "Unknown error";
+            toast.error("Failed to update channel: " + message);
             console.error(error);
         } finally {
             setIsUploading(false);

@@ -60,7 +60,8 @@ export function devanagariLooksBroken(text: string): boolean {
   return marks / letters < 0.15;
 }
 
-const NON_LATIN_PROSE_RE = /[\u0600-\u06FF\u0900-\u097F\u0980-\u09FF\u0A00-\u0A7F\u0A80-\u0AFF\u0B00-\u0B7F\u0B80-\u0BFF\u0C00-\u0C7F\u0C80-\u0CFF\u0D00-\u0D7F\u3040-\u30FF\u4E00-\u9FFF]/g;
+const NON_LATIN_PROSE_RE =
+  /[\u0600-\u06FF]|[\u0900-\u097F]|[\u0980-\u09FF]|[\u0A00-\u0A7F]|[\u0A80-\u0AFF]|[\u0B00-\u0B7F]|[\u0B80-\u0BFF]|[\u0C00-\u0C7F]|[\u0C80-\u0CFF]|[\u0D00-\u0D7F]|[\u3040-\u30FF\u4E00-\u9FFF]/g;
 const COMMON_SHORT_LATIN_RE =
   /^(a|i|an|as|at|be|by|do|go|he|if|in|is|it|me|my|no|of|on|or|so|to|up|us|we|am|hi|ok|mr|ms|dr|st|vs|pm|et|al)$/i;
 
@@ -80,7 +81,7 @@ export function garbageScore(text: string): number {
   const tokens = trimmed.split(/\s+/).filter(Boolean);
   const latin = trimmed.match(LATIN_WORD_RE)?.join("").length ?? 0;
   const nonLatin = trimmed.match(NON_LATIN_PROSE_RE)?.length ?? 0;
-  const symbolMatches = trimmed.match(/[=|\\/<>\[\]{}~^_`@#$%*+—–\-.;:!?,()'"]/g)?.length ?? 0;
+  const symbolMatches = trimmed.match(/[=|\\/<>[\]{}~^_`@#$%*+—–\-.;:!?,()'"]/g)?.length ?? 0;
   const alphaCount = latin + nonLatin;
 
   // Short fragments (< 8 chars): catch OCR specks like `. 1 --`, `1 4 h`, `2 os BE`
@@ -91,8 +92,8 @@ export function garbageScore(text: string): number {
     }
     if (tokens.length >= 2) {
       const hasCleanMultiCharWord = tokens.some((tok) => {
-        const lettersOnly = tok.replace(/[^A-Za-zÀ-ÿ\u0900-\u097F\u0600-\u06FF]/g, "");
-        if (lettersOnly.length >= 3) return /^[A-Za-zÀ-ÿ\u0900-\u097F\u0600-\u06FF]+$/.test(tok.replace(/[.,!?:;'"]+$/, ""));
+        const lettersOnly = tok.replace(/[^\u0900-\u097FA-Za-zÀ-ÿ\u0600-\u06FF]/g, "");
+        if (lettersOnly.length >= 3) return /^[\u0900-\u097FA-Za-zÀ-ÿ\u0600-\u06FF]+$/.test(tok.replace(/[.,!?:;'"]+$/, ""));
         return false;
       });
       if (!hasCleanMultiCharWord) {
@@ -110,7 +111,7 @@ export function garbageScore(text: string): number {
 
   // Genuine non-Latin prose (clean Hindi/Urdu/CJK without heavy Latin+symbol soup)
   // is evaluated by dedicated script checks (glyphDamageRatio / devanagariLooksBroken).
-  const hardSymbols = trimmed.match(/[=|\\/<>\[\]{}~^_`@#$%*+—]/g)?.length ?? 0;
+  const hardSymbols = trimmed.match(/[=|\\/<>[\]{}~^_`@#$%*+—]/g)?.length ?? 0;
   if (nonLatin / trimmed.length >= 0.4 && latin / trimmed.length < 0.22 && hardSymbols <= 1) {
     return 0;
   }
@@ -165,7 +166,7 @@ export function garbageScore(text: string): number {
   }
 
   const symbolDensity =
-    (trimmed.match(/[=|\\/<>\[\]{}~^_`@#$%*+]/g)?.length ?? 0) / trimmed.length;
+    (trimmed.match(/[=|\\/<>[\]{}~^_`@#$%*+]/g)?.length ?? 0) / trimmed.length;
 
   return Math.min(1, suspicious / tokens.length + symbolDensity * 2);
 }

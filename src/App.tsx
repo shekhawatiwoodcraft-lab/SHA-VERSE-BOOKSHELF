@@ -19,7 +19,9 @@ import { useIsMobile } from "./hooks/use-mobile";
 import { shouldRetryQuery } from "./integrations/supabase/config";
 
 // Wrap React.lazy to auto-recover from stale chunk errors after a new deploy.
-const lazy = <T extends ComponentType<any>>(factory: () => Promise<{ default: T }>) =>
+const lazy = <T extends ComponentType<Record<string, never>>>(
+  factory: () => Promise<{ default: T }>,
+) =>
   reactLazy(() =>
     factory().catch((err) => {
       const msg = String(err?.message || err);
@@ -84,9 +86,15 @@ const withSuspense = (Component: React.ComponentType) => (
   </RouteErrorBoundary>
 );
 
+interface IdleCallbackWindow extends Window {
+  requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+  cancelIdleCallback?: (handle: number) => void;
+}
+
 const ModulePrefetcher = () => {
   useEffect(() => {
-    const ric: any = (window as any).requestIdleCallback || ((cb: any) => setTimeout(cb, 1500));
+    const win = window as IdleCallbackWindow;
+    const ric = win.requestIdleCallback ?? ((cb: () => void) => window.setTimeout(cb, 1500));
     const handle = ric(
       () => {
         bookshelfImport().catch(() => {});
@@ -94,8 +102,9 @@ const ModulePrefetcher = () => {
       { timeout: 4000 },
     );
     return () => {
-      const cic: any = (window as any).cancelIdleCallback;
-      if (cic && typeof handle === "number") cic(handle);
+      if (win.cancelIdleCallback && typeof handle === "number") {
+        win.cancelIdleCallback(handle);
+      }
     };
   }, []);
   return null;

@@ -190,7 +190,7 @@ const PDFViewer = ({
   // Process PDF outline to extract page numbers
   const processOutline = async (
     pdf: pdfjsLib.PDFDocumentProxy,
-    outline: any[]
+    outline: NonNullable<Awaited<ReturnType<pdfjsLib.PDFDocumentProxy["getOutline"]>>>
   ): Promise<PDFOutlineItem[]> => {
     const result: PDFOutlineItem[] = [];
 
@@ -204,7 +204,7 @@ const PDFViewer = ({
             : item.dest;
           
           if (dest && dest[0]) {
-            const pageRef = dest[0];
+            const pageRef = dest[0] as Parameters<pdfjsLib.PDFDocumentProxy["getPageIndex"]>[0];
             const pageIndex = await pdf.getPageIndex(pageRef);
             pageNumber = pageIndex + 1;
           }
@@ -300,8 +300,8 @@ const PDFViewer = ({
       renderTaskRef.current = page.render(renderContext);
       await renderTaskRef.current.promise;
       setError(null);
-    } catch (err: any) {
-      if (err?.name !== "RenderingCancelledException") {
+    } catch (err: unknown) {
+      if (!(err instanceof Error && err.name === "RenderingCancelledException")) {
         console.error("[PDFViewer] Error rendering page:", err);
         setError("Failed to render page.");
       }

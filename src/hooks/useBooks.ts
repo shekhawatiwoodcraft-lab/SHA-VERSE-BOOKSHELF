@@ -11,7 +11,7 @@ import { isSchemaMissingError, SCHEMA_SETUP_HINT } from "@/integrations/supabase
 import { useRealtimeScope } from "@/hooks/useRealtimeScope";
 import { realtimeManager } from "@/lib/realtime/realtimeManager";
 import type { BookPatch } from "@/lib/realtime/cachePatchers";
-import { buildAiApiUrl } from "@/lib/ai/apiBase";
+import { resolveClientApiUrl } from "@/lib/ai/apiBase";
 
 export interface Book {
   id: string;
@@ -198,7 +198,7 @@ export const useBooks = (options: {
           publisher: publisher || undefined,
           publication_date: publicationDate || undefined,
           file_hash: fileHash || undefined,
-        } as any)
+        } as never)
         .select(BOOK_PUBLIC_COLUMNS)
         .single();
 
@@ -224,7 +224,7 @@ export const useBooks = (options: {
               const { data: sess } = await supabase.auth.getSession();
               const token = sess.session?.access_token;
               if (!token) return;
-              await fetch(buildAiApiUrl("/api/pdf/process", import.meta.env.VITE_API_BASE_URL), {
+              await fetch(resolveClientApiUrl("/api/pdf/process"), {
                 method: "POST",
                 headers: {
                   "Content-Type": "application/json",

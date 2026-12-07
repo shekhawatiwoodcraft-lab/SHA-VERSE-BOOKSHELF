@@ -22,7 +22,7 @@ export default function AppPromotionViewer({
   initialIndex = 0,
   onAddNew,
 }: AppPromotionViewerProps) {
-  const { promotions, isAppOwner, markViewed, deletePromotion } = useAppPromotions();
+  const { promotions, isAppOwner, markViewed, deletePromotion, refreshOwnerCounts } = useAppPromotions();
   const [currentIndex, setCurrentIndex] = useState(initialIndex);
   const [progress, setProgress] = useState(0);
   const [paused, setPaused] = useState(false);
@@ -70,8 +70,10 @@ export default function AppPromotionViewer({
   useEffect(() => {
     if (!open) {
       viewedInViewerRef.current.clear();
+    } else if (isAppOwner) {
+      refreshOwnerCounts();
     }
-  }, [open]);
+  }, [open, isAppOwner, refreshOwnerCounts]);
 
   // Register a view ONLY when the status actually enters visible display state
   // (never when preloaded, closed, or in a background tab).

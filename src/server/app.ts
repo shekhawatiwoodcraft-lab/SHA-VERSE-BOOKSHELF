@@ -1,6 +1,5 @@
 import express, { type Request, type Response } from "express";
 import path from "path";
-import os from "os";
 import crypto from "crypto";
 import fs from "fs";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
@@ -644,24 +643,7 @@ export async function startServer() {
       process.env.SUPABASE_SECRET_KEY?.trim() ||
       process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
     if (envSecret) return envSecret;
-
-    const keyFile = path.join(os.tmpdir(), "sha-verse-device-signing-secret.key");
-    try {
-      const existing = fs.readFileSync(keyFile, "utf8").trim();
-      if (/^[a-f0-9]{64}$/i.test(existing)) {
-        return existing;
-      }
-    } catch {
-      // Not persisted yet; generate below
-    }
-
-    const generated = crypto.randomBytes(32).toString("hex");
-    try {
-      fs.writeFileSync(keyFile, generated, { encoding: "utf8", mode: 0o600 });
-    } catch {
-      // Ignore ephemeral filesystem errors and keep in-memory CSPRNG secret
-    }
-    return generated;
+    return crypto.randomBytes(32).toString("hex");
   };
 
   const deviceSigningSecret = resolveDeviceSigningSecret();

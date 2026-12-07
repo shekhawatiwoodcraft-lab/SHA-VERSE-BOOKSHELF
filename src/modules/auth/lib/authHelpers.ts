@@ -95,6 +95,22 @@ export function formatAuthErrorMessage(error: unknown): FormattedAuthError {
     };
   }
 
+  if (
+    lower.includes("account reauth failed") ||
+    lower.includes("[16]") ||
+    lower.includes("[10]") ||
+    lower.includes("developer error") ||
+    lower.includes("developer_error")
+  ) {
+    return {
+      message:
+        "Google Sign-In failed ([16] Account reauth failed): Is APK (Debug/Release) ka SHA-1 fingerprint Google Cloud → Credentials → Android OAuth Client (com.shaverse.bookshelf) me registered nahi hai, ya OAuth Audience 'Testing' mode me hai.",
+      isEmailNotConfirmed: false,
+      isInvalidCredentials: false,
+      isRateLimited: false,
+    };
+  }
+
   return {
     message: raw || "Authentication failed",
     isEmailNotConfirmed: false,

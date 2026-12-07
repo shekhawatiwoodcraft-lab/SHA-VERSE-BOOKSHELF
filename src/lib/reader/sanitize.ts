@@ -8,7 +8,26 @@
  *     reader never shows it as readable content.
  */
 
-const CONTROL_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+function stripControlChars(input: string): string {
+  let out = "";
+  let changed = false;
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    if (
+      code <= 0x08 ||
+      code === 0x0b ||
+      code === 0x0c ||
+      (code >= 0x0e && code <= 0x1f) ||
+      code === 0x7f
+    ) {
+      out += " ";
+      changed = true;
+    } else {
+      out += input[i];
+    }
+  }
+  return changed ? out : input;
+}
 /** Zero-width + BOM noise (keep ZWJ/ZWNJ — they are meaningful in Indic/Arabic). */
 const INVISIBLE = /[\uFEFF\u00AD\u2060]/g;
 const PRIVATE_USE = /[\uE000-\uF8FF]/g;
@@ -47,7 +66,7 @@ function repairMojibake(input: string): string {
 export function normalizeReaderText(input: string): string {
   if (!input) return "";
   let text = repairMojibake(input);
-  text = text.replace(CONTROL_CHARS, " ").replace(INVISIBLE, "").replace(PRIVATE_USE, "");
+  text = stripControlChars(text).replace(INVISIBLE, "").replace(PRIVATE_USE, "");
   text = text.replace(/[\uFB00-\uFB06]/g, (m) => LIGATURES[m] ?? m);
   try {
     text = text.normalize("NFC");
@@ -69,15 +88,15 @@ export function hasMathEquationSyntax(rawText: string): boolean {
 
   // Reject OCR glyph soup dense with pipes/backslashes/semicolon noise or mixed non-math Indic/RTL scripts.
   const ocrNoiseCount = text.match(/[|\\;]/g)?.length ?? 0;
-  if (ocrNoiseCount >= 2 || text.length > 160 || /[\u0600-\u06FF\u0900-\u097F]/.test(text)) return false;
+  if (ocrNoiseCount >= 2 || text.length > 160 || /[\u0900-\u097F\u0600-\u06FF]/.test(text)) return false;
 
   const hasMathFunc = /\b(?:sin|cos|tan|cot|sec|csc|log|ln|exp|lim|max|min|sqrt|det)\s*\(/i.test(text);
   if (hasMathFunc) return true;
 
   const hasEqualsWithMath =
-    /(?:^|\s)[A-Za-z0-9()_\^]+\s*=\s*[A-Za-z0-9()+\-*/^_.\s]+$/.test(text) &&
+    /(?:^|\s)[A-Za-z0-9()_^]+\s*=\s*[A-Za-z0-9()+\-*/^_.\s]+$/.test(text) &&
     (/[+\-*/^_\d()]/.test(text) || /^[A-Za-z0-9]+\s*=\s*[A-Za-z0-9]+$/.test(text));
-  const hasAlgebraic = /(?:[A-Za-z0-9)\]}]\s*[+\-*/^]\s*[A-Za-z0-9(\[{])/.test(text) && /[\d^_=]/.test(text);
+  const hasAlgebraic = /(?:[A-Za-z0-9)\]}]\s*[+\-*/^]\s*[A-Za-z0-9([{])/.test(text) && /[\d^_=]/.test(text);
   return hasEqualsWithMath || hasAlgebraic;
 }
 

@@ -64,6 +64,13 @@ BEGIN
         AND contype = 'u'
         AND pg_get_constraintdef(oid) ILIKE '%promotion_id, viewer_id%'
     ) THEN
+      DELETE FROM public.app_promotion_views a
+      USING public.app_promotion_views b
+      WHERE a.id < b.id
+        AND a.promotion_id = b.promotion_id
+        AND a.viewer_id IS NOT NULL
+        AND a.viewer_id = b.viewer_id;
+
       ALTER TABLE public.app_promotion_views
         ADD CONSTRAINT uq_app_promotion_views_promo_viewer
         UNIQUE (promotion_id, viewer_id);
@@ -489,6 +496,12 @@ BEGIN
         USING (
           public.is_admin(auth.uid())
           OR lower(coalesce(auth.jwt() ->> 'email', '')) = 'shashaaiteam@gmail.com'
+          OR EXISTS (
+            SELECT 1
+            FROM public.app_promotions p
+            WHERE p.id = promotion_id
+              AND p.owner_id = auth.uid()
+          )
         );
     EXCEPTION WHEN OTHERS THEN NULL;
     END;

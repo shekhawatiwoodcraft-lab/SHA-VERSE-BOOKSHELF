@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { dynamicFrom } from "@/integrations/supabase/dynamic";
 import { useAuth } from "@/contexts/AuthContext";
 import { Book } from "@/hooks/useBooks";
 import { useEffect, useMemo } from "react";
@@ -34,10 +35,10 @@ export const useSeedAuthorChannelIds = () => {
                 .select("channel_id")
                 .or(`book_url.is.null,book_url.neq.${SEED_BOOK_URL}`);
 
-            const realIds = new Set((realRows || []).map((r: any) => r.channel_id));
+            const realIds = new Set((realRows || []).map((r) => r.channel_id));
             const hidden = new Set<string>();
             for (const r of seedRows || []) {
-                const id = (r as any).channel_id;
+                const id = r.channel_id;
                 if (id && !realIds.has(id)) hidden.add(id);
             }
             return Array.from(hidden);
@@ -171,8 +172,10 @@ export const useTrendingBooks = (category: string = "All") => {
             const weeklyByBook: Record<string, WeeklyEventCounts> = {};
             try {
                 const bookIds = candidateBooks.map((b) => b.id);
-                const { data: evRows, error: evErr } = await (supabase as any)
-                    .from("book_analytics_events")
+                const { data: evRows, error: evErr } = await dynamicFrom<{
+                    book_id: string;
+                    event_type: string;
+                }>("book_analytics_events")
                     .select("book_id, event_type")
                     .in("book_id", bookIds)
                     .gte("created_at", weekWindow.weekStartIso)
@@ -221,18 +224,16 @@ export const useSubscribedBooks = (options: {
         queryFn: async () => {
             if (!user?.id) return [];
 
-            const { data: subs } = await (supabase as any)
-                .from("subscriptions")
+            const { data: subs } = await dynamicFrom<{ channel_id: string }>("subscriptions")
                 .select("channel_id")
                 .eq("user_id", user.id);
 
             if (!subs || subs.length === 0) return [];
 
-            const channelIds = subs.map((s: any) => s.channel_id);
+            const channelIds = subs.map((s) => s.channel_id);
             if (channelId && !channelIds.includes(channelId)) return [];
 
-            let query = (supabase as any)
-                .from("books")
+            let query = dynamicFrom<Book>("books")
                 .select(`${BOOK_PUBLIC_COLUMNS}, channel:channels!books_channel_id_fkey(id, name, avatar_url, user_id)`)
                 .order("created_at", { ascending: false });
 
@@ -278,8 +279,7 @@ export const useSavedBooks = (options: { search?: string; category?: string; pag
         queryFn: async () => {
             if (!user?.id) return [];
 
-            let query = (supabase as any)
-                .from("saved_books")
+            let query = dynamicFrom<{ id: string; book: Book | null }>("saved_books")
                 .select(`
             id,
             book:books!inner(${BOOK_PUBLIC_COLUMNS}, channel:channels!books_channel_id_fkey(id, name, avatar_url, user_id))
@@ -343,7 +343,7 @@ export const useBook = (bookId?: string) => {
         staleTime: 0, // always fresh — realtime handles updates
     });
 
-    const channelId = (query.data as any)?.channel?.id;
+    const channelId = (query.data as { channel?: { id?: string } | null } | null)?.channel?.id;
     useRealtimeScope([
         bookId ? `book:${bookId}` : null,
         channelId ? `channel:${channelId}` : null,
@@ -351,6 +351,16 @@ export const useBook = (bookId?: string) => {
 
     return query;
 };
+
+export interface SubscribedBookChannel {
+    id: string;
+    name: string;
+    avatar_url: string | null;
+    banner_url: string | null;
+    description: string | null;
+    subscribers_count: number | null;
+    channel_type: string | null;
+}
 
 /**
  * Returns the list of book-type channels the current user is subscribed to.
@@ -365,8 +375,10 @@ export const useSubscribedBookChannels = () => {
         queryKey: ["subscribed-book-channels", user?.id],
         queryFn: async () => {
             if (!user?.id) return [];
-            const { data, error } = await (supabase as any)
-                .from("subscriptions")
+            const { data, error } = await dynamicFrom<{
+                channel_id: string;
+                channels: SubscribedBookChannel | null;
+            }>("subscriptions")
                 .select(`
                     channel_id,
                     channels:channel_id!inner (
@@ -386,7 +398,9 @@ export const useSubscribedBookChannels = () => {
                 if (isSchemaMissingError(error)) return [];
                 throw error;
             }
-            return (data || []).map((row: any) => row.channels).filter(Boolean);
+            return (data || [])
+                .map((row) => row.channels)
+                .filter((ch): ch is SubscribedBookChannel => Boolean(ch));
         },
         enabled: !!user?.id,
     });

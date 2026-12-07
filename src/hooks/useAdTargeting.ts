@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { supabase } from "@/integrations/supabase/client";
+import { dynamicFrom } from "@/integrations/supabase/dynamic";
 import type { AdCategory } from "@/lib/ads/adTypes";
 
 /**
@@ -25,8 +26,7 @@ export function useAdTargeting(): { category: AdCategory } {
             .select("id", { count: "exact", head: true })
             .eq("user_id", user.id)
             .gte("last_read_at", sevenDaysAgo),
-          supabase
-            .from("subscriptions" as any)
+          dynamicFrom("subscriptions")
             .select("id", { count: "exact", head: true })
             .eq("user_id", user.id),
         ]);

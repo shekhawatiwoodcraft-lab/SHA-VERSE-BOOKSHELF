@@ -47,7 +47,16 @@ export async function checkBookDuplicate(params: {
     return { isDuplicate: false };
   }
 
-  const { data, error } = await (supabase as any).rpc("check_book_duplicate", {
+  const rpcClient = supabase as unknown as {
+    rpc: (
+      fn: string,
+      params: Record<string, unknown>,
+    ) => Promise<{
+      data: Array<{ id: string; title: string; author: string; match_type: string }> | null;
+      error: unknown;
+    }>;
+  };
+  const { data, error } = await rpcClient.rpc("check_book_duplicate", {
     _file_hash: fileHash ?? null,
     _title: title?.trim() ?? null,
     _author: author?.trim() ?? null,

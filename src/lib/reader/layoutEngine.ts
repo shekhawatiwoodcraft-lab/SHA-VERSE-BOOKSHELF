@@ -4,7 +4,7 @@ import { hasMathEquationSyntax, normalizeReaderText, repairSmallCaps } from "./s
 const RTL_RE = /[\u0590-\u05FF\u0600-\u06FF\u0700-\u074F\u0750-\u077F\u08A0-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/;
 const CJK_RE = /[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uAC00-\uD7AF]/;
 const COMBINING_NO_SPACE_RE = /^[\p{M}\u0900-\u0903\u093A-\u094F\u0951-\u0957\u0962\u0963\u064B-\u065F\u0670]/u;
-const PUNCT_NO_LEAD_SPACE_RE = /^[,.;:!?\)\]\}%'"”’।॥۔؟]/;
+const PUNCT_NO_LEAD_SPACE_RE = /^[,.;:!?)\]}%'"”’।॥۔؟]/;
 const SENTENCE_END_RE = /[.!?"'”’)\]]\s*$|[۔।؟]\s*$/;
 export const BULLET_RE =
   /^\s*([•▪◦●○■□◆◇▸▹‣⁃·–—*]|\(?\d{1,3}[.)]|[a-zA-Z]\)|[ivxlcdm]+\)|[०-९]+[.)]|[٠-٩]+[.)])\s+/u;
@@ -75,7 +75,7 @@ const countMatches = (s: string, re: RegExp) => {
 export const isPredominantlyRtl = (s: string) => {
   const rtlCount = countMatches(s, RTL_RE);
   if (rtlCount === 0) return false;
-  const ltrCount = countMatches(s, /[A-Za-zÀ-ÿ\u0900-\u097F]/);
+  const ltrCount = countMatches(s, /[\u0900-\u097FA-Za-zÀ-ÿ]/);
   return rtlCount >= ltrCount;
 };
 
@@ -90,8 +90,8 @@ const median = (values: number[]) => {
  * (`com-` + `puter` -> join without hyphen) vs a true compound hyphen (`well-` + `known` -> keep `-`).
  */
 export function shouldKeepHyphenOnJoin(prevText: string, nextChunk: string): boolean {
-  const leftMatch = /([A-Za-zÀ-ÿ\u0900-\u097F-]+)[-\u2010\u00AD]$/.exec(prevText.trim());
-  const rightMatch = /^([A-Za-zÀ-ÿ\u0900-\u097F]+)/.exec(nextChunk.trim());
+  const leftMatch = /([\u0900-\u097FA-Za-zÀ-ÿ-]+)[-\u2010\u00AD]$/.exec(prevText.trim());
+  const rightMatch = /^([\u0900-\u097FA-Za-zÀ-ÿ]+)/.exec(nextChunk.trim());
   if (!leftMatch || !rightMatch) return false;
 
   const leftWord = leftMatch[1];
@@ -660,7 +660,7 @@ export function collectEdgePatternCounts(
       const isLargeHeading = bodySize > 0 && line.size >= bodySize * 1.28;
       const matchesOutline = normOutline.length > 2 && trimmed.toLowerCase().includes(normOutline);
       const isGenuineFootnote = isBottomEdge && FOOTNOTE_RE.test(trimmed) && trimmed.length > 16;
-      const isWrappedProse = /[A-Za-z\u0900-\u097F]-$/.test(trimmed);
+      const isWrappedProse = /[\u0900-\u097FA-Za-z]-$/.test(trimmed);
       if (isLargeHeading || matchesOutline || isGenuineFootnote || isWrappedProse) continue;
       if (trimmed.length > 90) continue;
 
@@ -700,11 +700,11 @@ export function filterRunningEdges(
     const matchesOutline = normOutline.length > 2 && trimmed.toLowerCase().includes(normOutline);
     // Keep genuine numbered/bracketed footnotes at bottom
     const isGenuineFootnote = isBottomEdge && FOOTNOTE_RE.test(trimmed) && trimmed.length > 16;
-    const isWrappedProse = /[A-Za-z\u0900-\u097F]-$/.test(trimmed);
+    const isWrappedProse = /[\u0900-\u097FA-Za-z]-$/.test(trimmed);
     if (isLargeHeading || matchesOutline || isGenuineFootnote || isWrappedProse) return true;
 
     const looksLikeFolio =
-      (/^[ivxlcdm\d\s\-—–.()\[\]]+$/i.test(trimmed) && trimmed.length <= 14) ||
+      (/^[ivxlcdm\d\s\-—–.()[\]]+$/i.test(trimmed) && trimmed.length <= 14) ||
       /^page\s+\d+(\s+of\s+\d+)?$/i.test(trimmed) ||
       /^पृष्ठ\s*\d+$/i.test(trimmed);
 
@@ -835,7 +835,7 @@ function joinLines(parts: Line[], ctx?: GroupContext): { text: string; runs?: In
       continue;
     }
 
-    if (/[-\u2010\u00AD]$/.test(text) && /^[a-zà-öø-ÿ\u0900-\u097F]/i.test(chunk)) {
+    if (/[-\u2010\u00AD]$/.test(text) && /^[\u0900-\u097Fa-zà-öø-ÿ]/i.test(chunk)) {
       if (shouldKeepHyphenOnJoin(text, chunk)) {
         // Real hyphenated compound word split across line break: keep "-" cleanly
         text = text.replace(/[\u2010\u00AD]$/, "-") + chunk;

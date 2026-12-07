@@ -6,6 +6,8 @@
  * Hindi (Devanagari), and mixed Hindi+English documents.
  */
 
+import type { Worker as TesseractWorker } from "tesseract.js";
+
 export interface OcrParagraphResult {
   text: string;
   /** Normalized confidence in [0, 1]. */
@@ -513,7 +515,21 @@ export async function createOcrWorker(language = "eng"): Promise<OcrWorker> {
   const { createWorker } = await import("tesseract.js");
   const resolvedLang = resolveOcrLanguage(language);
   let activeLang = resolvedLang;
-  let worker: any;
+  interface TesseractParagraphShape {
+    text?: string;
+    confidence?: number;
+    bbox?: { x0?: number; y0?: number; x1?: number; y1?: number };
+  }
+  interface TesseractBlockShape {
+    paragraphs?: TesseractParagraphShape[];
+  }
+  interface TesseractRecognizeData {
+    text?: string;
+    confidence?: number;
+    blocks?: TesseractBlockShape[] | null;
+  }
+
+  let worker: TesseractWorker;
   try {
     worker = await createWorker(resolvedLang, 1, {
       errorHandler: () => {
@@ -535,20 +551,24 @@ export async function createOcrWorker(language = "eng"): Promise<OcrWorker> {
         ? await preprocessBlobInBrowser(image)
         : image;
 
-    const result: any = await worker.recognize(preparedInput, {}, { blocks: true, text: true });
-    const data = result?.data ?? {};
+    const result = await worker.recognize(preparedInput, {}, { blocks: true, text: true });
+    const data = (result?.data ?? {}) as TesseractRecognizeData;
     const docConf = typeof data.confidence === "number" ? Math.max(0, Math.min(1, data.confidence / 100)) : 0.78;
 
     const fromBlocks: OcrParagraphResult[] = (data.blocks ?? [])
-      .flatMap((block: any) => block?.paragraphs ?? [])
-      .map((paragraph: any) => {
+      .flatMap((block) => block?.paragraphs ?? [])
+      .map((paragraph) => {
         const text = String(paragraph?.text ?? "")
           .replace(/\s+/g, " ")
           .trim();
         const confRaw = typeof paragraph?.confidence === "number" ? paragraph.confidence / 100 : docConf;
         const b = paragraph?.bbox;
         const bbox: [number, number, number, number] | undefined =
-          b && typeof b.x0 === "number"
+          b &&
+          typeof b.x0 === "number" &&
+          typeof b.y0 === "number" &&
+          typeof b.x1 === "number" &&
+          typeof b.y1 === "number"
             ? [
                 b.x0,
                 b.y0,
@@ -562,7 +582,7 @@ export async function createOcrWorker(language = "eng"): Promise<OcrWorker> {
           bbox,
         };
       })
-      .filter((p: OcrParagraphResult) => p.text.length > 0);
+      .filter((p) => p.text.length > 0);
 
     if (fromBlocks.length) {
       const avg =
