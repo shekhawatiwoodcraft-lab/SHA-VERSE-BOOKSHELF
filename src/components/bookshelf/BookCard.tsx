@@ -55,11 +55,12 @@ const BookCardComponent = ({ book, rankBadge }: BookCardProps) => {
             #{rankBadge}
           </span>
         )}
-        {book.cover_url ? (
+        {book.cover_thumbnail_url || book.cover_url ? (
           <img
-            key={book.cover_url}
-            src={book.cover_url}
+            key={book.cover_thumbnail_url || book.cover_url || ""}
+            src={book.cover_thumbnail_url || book.cover_url || ""}
             alt={book.title}
+            loading="lazy"
             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
           />
         ) : (
@@ -148,6 +149,7 @@ export default memo(BookCardComponent, (prevProps, nextProps) => {
     prevProps.book.rating_avg === nextProps.book.rating_avg &&
     prevProps.book.rating_count === nextProps.book.rating_count &&
     prevProps.book.cover_url === nextProps.book.cover_url &&
+    prevProps.book.cover_thumbnail_url === nextProps.book.cover_thumbnail_url &&
     prevProps.book.channel?.id === nextProps.book.channel?.id &&
     prevProps.book.channel?.name === nextProps.book.channel?.name &&
     prevProps.book.channel?.avatar_url === nextProps.book.channel?.avatar_url

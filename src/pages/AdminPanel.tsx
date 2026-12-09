@@ -19,6 +19,8 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { useAdminPanel } from "@/hooks/useAdminPanel";
+import BookshelfHeaderAdsPanel from "@/components/admin/BookshelfHeaderAdsPanel";
+import StorageOptimizationPanel from "@/components/admin/StorageOptimizationPanel";
 
 export default function AdminPanel() {
   const navigate = useNavigate();
@@ -137,8 +139,10 @@ export default function AdminPanel() {
         </section>
 
         <Tabs defaultValue="users" className="space-y-4">
-          <TabsList>
+          <TabsList className="flex-wrap h-auto justify-start">
             <TabsTrigger value="users">Users &amp; Roles ({admin.users.length})</TabsTrigger>
+            <TabsTrigger value="header-ads">Header Name Ads</TabsTrigger>
+            <TabsTrigger value="compression">Storage Optimizer</TabsTrigger>
             <TabsTrigger value="reports">Moderation Reports ({admin.reports.length})</TabsTrigger>
             <TabsTrigger value="audit">Audit Logs ({admin.auditLogs.length})</TabsTrigger>
           </TabsList>
@@ -183,6 +187,14 @@ export default function AdminPanel() {
                 <Card className="p-6 text-center text-sm text-muted-foreground">No matching users loaded.</Card>
               )}
             </div>
+          </TabsContent>
+
+          <TabsContent value="header-ads">
+            <BookshelfHeaderAdsPanel />
+          </TabsContent>
+
+          <TabsContent value="compression">
+            <StorageOptimizationPanel />
           </TabsContent>
 
           <TabsContent value="reports" className="space-y-3">

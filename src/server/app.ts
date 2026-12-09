@@ -32,6 +32,8 @@ import {
 import { createSupabaseBookAuthorizer } from "../lib/pdf-engine/authService";
 import { PdfEngineManager } from "../lib/pdf-engine/jobManager";
 import { registerPdfEngineRoutes } from "../lib/pdf-engine/pdfRoutes";
+import { BookOptimizationManager } from "../lib/compression/optimizationManager";
+import { registerCompressionRoutes } from "../lib/compression/optimizationRoutes";
 
 const PORT = Number(process.env.PORT || 3000);
 const SUPABASE_ENABLED = true;
@@ -662,6 +664,12 @@ export async function startServer() {
     process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
     "";
 
+  const bookAuthorizer = createSupabaseBookAuthorizer({
+    supabaseUrl: SUPABASE_URL,
+    supabaseAnonKey: SUPABASE_ANON_KEY,
+    supabaseSecretKey,
+  });
+
   const pdfEngineManager = new PdfEngineManager({
     supabaseUrl: SUPABASE_URL,
     supabaseAnonKey: SUPABASE_ANON_KEY,
@@ -674,11 +682,22 @@ export async function startServer() {
     checkRateLimit,
     getAllowedOrigins: () =>
       getAllowedCorsOrigins(process.env.APP_URL, process.env.CORS_ALLOWED_ORIGINS),
-    authorizer: createSupabaseBookAuthorizer({
-      supabaseUrl: SUPABASE_URL,
-      supabaseAnonKey: SUPABASE_ANON_KEY,
-      supabaseSecretKey,
-    }),
+    authorizer: bookAuthorizer,
+  });
+
+  const bookOptimizationManager = new BookOptimizationManager({
+    supabaseUrl: SUPABASE_URL,
+    supabaseAnonKey: SUPABASE_ANON_KEY,
+    supabaseSecretKey,
+  });
+
+  registerCompressionRoutes(app, {
+    manager: bookOptimizationManager,
+    verifyStrictAuth,
+    checkRateLimit,
+    getAllowedOrigins: () =>
+      getAllowedCorsOrigins(process.env.APP_URL, process.env.CORS_ALLOWED_ORIGINS),
+    authorizer: bookAuthorizer,
   });
 
   // AI service health & capability advertisement (no secrets exposed)

@@ -12,7 +12,8 @@
     "test": "vitest run",
     "test:node": "tsx --test \"src/**/*.node.test.ts\" \"src/integrations/supabase/*.test.ts\" \"src/lib/ai/jwtVerify.test.ts\" \"src/lib/promotions/viewedStorage.test.ts\" \"src/lib/reader/auditFixes.test.ts\" \"src/modules/auth/lib/authHelpers.test.ts\" \"src/modules/bookshelf/lib/bookDeletion.test.ts\" \"src/modules/bookshelf/lib/bookMetadataHeuristics.test.ts\" \"src/modules/bookshelf/lib/libraryWorkspace.test.ts\" \"src/modules/bookshelf/lib/uploadAccess.test.ts\"",
     "lint": "eslint .",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "optimize:books": "tsx scripts/batch-compress-books.ts"
   },
   "dependencies": {
     "@capacitor-community/admob": "^7.2.0",

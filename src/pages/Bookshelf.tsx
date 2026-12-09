@@ -66,6 +66,7 @@ import { BOOK_CATEGORIES } from "@/lib/constants/bookshelf";
 
 import { NativeAdSlot, SponsoredBookCard } from "@/components/ads";
 import AppLogoStatusRing from "@/components/promotions/AppLogoStatusRing";
+import BookshelfHeaderBrand from "@/components/bookshelf/BookshelfHeaderBrand";
 import { BOOK_PUBLIC_COLUMNS } from "@/lib/constants/bookshelf";
 import { useRealtimeScope } from "@/hooks/useRealtimeScope";
 import { isSchemaMissingError } from "@/integrations/supabase/config";
@@ -355,7 +356,7 @@ const Bookshelf = () => {
 
           <div className="flex items-center justify-between gap-2 sm:gap-4">
 
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center gap-2 min-w-0 flex-1 sm:flex-initial">
 
               <AppLogoStatusRing
                 src="/sha-verse-logo.jpeg"
@@ -364,12 +365,7 @@ const Bookshelf = () => {
                 showPlus
               />
 
-
-              <h1 className="text-xl sm:text-2xl font-bold bg-gradient-primary bg-clip-text text-transparent">
-
-                Bookshelf
-
-              </h1>
+              <BookshelfHeaderBrand />
 
             </div>
 

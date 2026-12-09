@@ -23,6 +23,8 @@ export interface Book {
   author: string;
   description: string | null;
   cover_url: string | null;
+  cover_thumbnail_url?: string | null;
+  optimization_status?: string | null;
   book_url: string | null;
   pages: number | null;
   channel_id: string;
@@ -164,21 +166,22 @@ export const useBooks = (options: {
         triggerImageCompression("books", coverName);
       }
 
-      // Upload book file to books bucket
+      // Stage raw book file in temp_uploads/ so reader stays live immediately while background worker optimizes atomically
+      let stagedBookPath: string | null = null;
       if (bookFile) {
-        const bookExt = bookFile.name.split(".").pop() || "pdf";
+        const bookExt = (bookFile.name.split(".").pop() || "pdf").replace(/[^a-z0-9]/gi, "").toLowerCase() || "pdf";
         const uniqueSuffix = Math.random().toString(36).slice(2, 8);
-        const bookName = `${user.id}/files/${Date.now()}_${uniqueSuffix}.${bookExt}`;
+        stagedBookPath = `${user.id}/temp_uploads/${Date.now()}_${uniqueSuffix}.${bookExt}`;
 
         const { error: bookError } = await supabase.storage
           .from("books")
-          .upload(bookName, bookFile);
+          .upload(stagedBookPath, bookFile);
 
         if (bookError) throw bookError;
 
         const { data: bookData } = supabase.storage
           .from("books")
-          .getPublicUrl(bookName);
+          .getPublicUrl(stagedBookPath);
 
         bookUrl = bookData.publicUrl;
       }
@@ -219,6 +222,7 @@ export const useBooks = (options: {
         const uploadedBook = data as unknown as {
           id?: string;
           book_url?: string | null;
+          cover_url?: string | null;
           title?: string;
           author?: string;
           language?: string | null;
@@ -226,27 +230,48 @@ export const useBooks = (options: {
         const isPdf =
           variables?.bookFile?.type === "application/pdf" ||
           /\.pdf(?:\?|$)/i.test(uploadedBook.book_url || "");
-        if (isPdf && uploadedBook.id && uploadedBook.book_url) {
+        if (uploadedBook.id && (uploadedBook.book_url || uploadedBook.cover_url)) {
           void (async () => {
             try {
               const { data: sess } = await supabase.auth.getSession();
               const token = sess.session?.access_token;
               if (!token) return;
-              await fetch(resolveClientApiUrl("/api/pdf/process"), {
+
+              const headers = {
+                "Content-Type": "application/json",
+                "X-Requested-With": "XMLHttpRequest",
+                Authorization: `Bearer ${token}`,
+              };
+
+              // 1. Trigger asynchronous zero-data-loss storage optimization & 300px WebP thumbnailing
+              const tempMatch = /\/storage\/v1\/object\/public\/books\/(.+)$/.exec(uploadedBook.book_url || "");
+              const tempObjectPath = tempMatch?.[1] ? decodeURIComponent(tempMatch[1]) : undefined;
+              void fetch(resolveClientApiUrl(`/api/compression/books/${uploadedBook.id}/optimize`), {
                 method: "POST",
-                headers: {
-                  "Content-Type": "application/json",
-                  "X-Requested-With": "XMLHttpRequest",
-                  Authorization: `Bearer ${token}`,
-                },
+                headers,
                 body: JSON.stringify({
-                  bookId: uploadedBook.id,
-                  sourceUrl: uploadedBook.book_url,
-                  title: uploadedBook.title,
-                  author: uploadedBook.author,
-                  ocrLanguage: uploadedBook.language || undefined,
+                  tempObjectPath,
+                  sourceUrl: uploadedBook.book_url || undefined,
+                  coverUrl: uploadedBook.cover_url || undefined,
+                  fileName: variables?.bookFile?.name,
+                  format: isPdf ? "pdf" : undefined,
                 }),
-              });
+              }).catch(() => undefined);
+
+              // 2. Trigger asynchronous PDF text-extraction / flowing mode pipeline for PDFs
+              if (isPdf && uploadedBook.book_url) {
+                await fetch(resolveClientApiUrl("/api/pdf/process"), {
+                  method: "POST",
+                  headers,
+                  body: JSON.stringify({
+                    bookId: uploadedBook.id,
+                    sourceUrl: uploadedBook.book_url,
+                    title: uploadedBook.title,
+                    author: uploadedBook.author,
+                    ocrLanguage: uploadedBook.language || undefined,
+                  }),
+                });
+              }
             } catch {
               /* non-blocking background conversion; book upload still succeeded */
             }

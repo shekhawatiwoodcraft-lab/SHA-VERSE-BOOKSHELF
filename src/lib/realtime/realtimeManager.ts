@@ -322,6 +322,8 @@ class RealtimeSyncManager {
           "app-promotions",
           "app-promotion-views",
           "app-promotion-owner-counts",
+          "bookshelf-header-ads",
+          "admin-bookshelf-header-ads",
           "settings-profile",
           "settings-sessions",
           "admin-book-reports",
@@ -417,6 +419,14 @@ class RealtimeSyncManager {
           "postgres_changes",
           { event: "*", schema: "public", table: "app_promotions" },
           (payload) => this.handlePromotionsRealtime(payload as RealtimePostgresChangesPayload<Record<string, unknown>>),
+        )
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "bookshelf_header_ads" },
+          () => {
+            void this.queryClient?.invalidateQueries({ queryKey: ["bookshelf-header-ads"] });
+            void this.queryClient?.invalidateQueries({ queryKey: ["admin-bookshelf-header-ads"] });
+          },
         );
       return;
     }
