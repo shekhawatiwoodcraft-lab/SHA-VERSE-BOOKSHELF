@@ -45,8 +45,10 @@ import { toast } from "sonner";
 import { useRegisterBackOverlay } from "@/lib/navigation";
 import { analyzeBookFile } from "@/modules/bookshelf/lib/bookAutoDetector";
 import {
+  isSupportedBookUploadFile,
   MAX_BULK_BOOKS,
   parseTitleAndAuthorFromFilename,
+  PDF_ONLY_UPLOAD_MESSAGE,
   validateBulkFileSelection,
 } from "@/modules/bookshelf/lib/bookMetadataHeuristics";
 import {
@@ -177,6 +179,10 @@ const UploadBookDialog = ({
 
   // ----------------------------- Single Handlers -----------------------------
   const runSingleAutoDetect = useCallback(async (file: File) => {
+    if (!isSupportedBookUploadFile(file)) {
+      toast.error(PDF_ONLY_UPLOAD_MESSAGE);
+      return;
+    }
     const reqId = ++singleRequestSeqRef.current;
     singleTouchedRef.current = {};
     setBookFile(file);
@@ -271,6 +277,10 @@ const UploadBookDialog = ({
 
   const handleSingleSubmit = async () => {
     if (!title.trim() || !author.trim() || !channelId) return;
+    if (bookFile && !isSupportedBookUploadFile(bookFile)) {
+      toast.error(PDF_ONLY_UPLOAD_MESSAGE);
+      return;
+    }
     if (singleDuplicateWarning) {
       toast.error(singleDuplicateWarning);
       return;
@@ -764,7 +774,7 @@ const UploadBookDialog = ({
                 {/* Left Column: Book File (primary trigger for auto-detection) + Cover Image */}
                 <div className="space-y-5">
                   <div>
-                    <Label>Book File (PDF, EPUB, MOBI, TXT) *</Label>
+                    <Label>Book File (PDF Only) *</Label>
                     <div
                       onClick={() => !isBusy && bookInputRef.current?.click()}
                       onDragOver={(e) => {
@@ -811,10 +821,10 @@ const UploadBookDialog = ({
                         <div className="text-center py-2">
                           <Upload className="w-8 h-8 mx-auto mb-2 text-muted-foreground" />
                           <p className="text-sm font-medium text-muted-foreground">
-                            Click or drop 1 book file
+                            Click or drop 1 PDF book file
                           </p>
                           <p className="text-xs text-muted-foreground/75 mt-1">
-                            Auto-fills cover & all details
+                            PDF only (other formats on hold) • Auto-fills details
                           </p>
                         </div>
                       )}
@@ -822,7 +832,7 @@ const UploadBookDialog = ({
                     <input
                       ref={bookInputRef}
                       type="file"
-                      accept=".pdf,.epub,.mobi,.txt"
+                      accept=".pdf,application/pdf"
                       className="hidden"
                       onChange={(e) => {
                         handleSingleBookFiles(e.target.files);
@@ -869,7 +879,7 @@ const UploadBookDialog = ({
                             Click to upload cover
                           </p>
                           <p className="text-xs text-muted-foreground/75 mt-1">
-                            Auto-extracted from PDF/EPUB
+                            Auto-extracted from PDF
                           </p>
                         </div>
                       )}
@@ -1094,17 +1104,17 @@ const UploadBookDialog = ({
                 <p className="text-sm sm:text-base font-semibold">
                   {bulkQueue.length >= MAX_BULK_BOOKS
                     ? `Queue full (${MAX_BULK_BOOKS}/${MAX_BULK_BOOKS} books)`
-                    : "Drop up to 20 books here or click to select files"}
+                    : "Drop up to 20 PDF books here or click to select files"}
                 </p>
                 <p className="text-xs text-muted-foreground mt-1">
-                  Supports PDF, EPUB, MOBI, TXT (max 100 MB each) • Cover, Title, Author, Category,
-                  Language, Pages & Description auto-detected for every book
+                  Supports PDF only (max 100 MB each; EPUB, HTML &amp; other formats on hold) • Cover,
+                  Title, Author, Category, Language, Pages &amp; Description auto-detected
                 </p>
                 <input
                   ref={bulkInputRef}
                   type="file"
                   multiple
-                  accept=".pdf,.epub,.mobi,.txt"
+                  accept=".pdf,application/pdf"
                   className="hidden"
                   onChange={(e) => {
                     handleAddBulkFiles(e.target.files);
@@ -1187,7 +1197,7 @@ const UploadBookDialog = ({
                 </div>
               ) : (
                 <div className="rounded-xl border bg-muted/10 p-8 text-center text-sm text-muted-foreground">
-                  Select multiple book files (1 to {MAX_BULK_BOOKS}) above to inspect and upload
+                  Select multiple PDF book files (1 to {MAX_BULK_BOOKS}) above to inspect and upload
                   them together in one batch.
                 </div>
               )}

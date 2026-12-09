@@ -27,7 +27,7 @@ import { hasPaginationChanged } from "@/lib/reader/scrollPerf";
 import {
   ArrowLeft, ChevronLeft, ChevronRight, Bookmark, BookmarkCheck, Settings,
   ZoomIn, ZoomOut, Book, List, X, FileText,
-  Search, Loader2, MoreVertical, Maximize2, MoveHorizontal
+  Search, Loader2, MoreVertical, Maximize2, MoveHorizontal, Check
 } from "lucide-react";
 import { useAudiobook } from "@/contexts/AudiobookContext";
 import AudiobookPlayer from "@/components/bookshelf/reader/AudiobookPlayer";
@@ -138,7 +138,7 @@ const BookReader = () => {
   // Zoom factor where 1.0 = fit page/width; up to 3.0 = 300%.
   const [scale, setScale] = useState(1);
   const [pdfFitMode, setPdfFitMode] = useState<"page" | "width">(() =>
-    typeof window !== "undefined" ? getDefaultPdfFitMode(window.innerWidth) : "page"
+    typeof window !== "undefined" ? getDefaultPdfFitMode(window.innerWidth) : "width"
   );
   const [epubCfi, setEpubCfi] = useState<string | undefined>();
   const [reflowNoticeDismissed, setReflowNoticeDismissed] = useState(false);
@@ -2523,7 +2523,7 @@ const BookReader = () => {
               <div
                 role="group"
                 aria-label="Reading mode"
-                className="mr-0.5 sm:mr-1 inline-flex items-center rounded-lg border p-0.5 text-[11px]"
+                className="mr-0.5 sm:mr-1 hidden sm:inline-flex items-center rounded-lg border p-0.5 text-[11px]"
                 style={{ borderColor: activeThemePalette.border }}
               >
                 <button
@@ -2669,14 +2669,29 @@ const BookReader = () => {
               <Bookmark className="w-5 h-5" />
             </Button>
 
-            {/* Mobile overflow menu: TOC + Bookmarks + Original PDF fit/zoom controls */}
+            {/* Mobile overflow menu: Reading Mode + TOC + Bookmarks + Original PDF fit/zoom controls */}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button variant="ghost" size="icon" className="sm:hidden h-8 w-8" aria-label="More options">
                   <MoreVertical className="w-5 h-5" />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="z-[60]">
+              <DropdownMenuContent align="end" className="z-[60] w-52">
+                {fileType === "pdf" && (
+                  <>
+                    <DropdownMenuItem onClick={() => switchReadingViewMode("original")}>
+                      <FileText className="w-4 h-4 mr-2" />
+                      <span className="flex-1">Original PDF</span>
+                      {!isReaderMode && <Check className="w-4 h-4 ml-2 text-primary" />}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => switchReadingViewMode("reader")}>
+                      <Book className="w-4 h-4 mr-2" />
+                      <span className="flex-1">Flowing Text</span>
+                      {isReaderMode && <Check className="w-4 h-4 ml-2 text-primary" />}
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                  </>
+                )}
                 {fileType === "pdf" && !isReaderMode && (
                   <>
                     <DropdownMenuItem
@@ -3177,48 +3192,59 @@ const BookReader = () => {
         <>
           {isMobile && (
             <div
-              className="fixed inset-0 z-40 bg-black/40 animate-in fade-in-0"
+              className="fixed inset-0 z-[55] bg-black/40 animate-in fade-in-0"
               onClick={() => setShowBookmarks(false)}
             />
           )}
-        <div
-          className={cn(
-            "fixed z-50 shadow-lg flex flex-col",
-            isMobile
-              ? "left-2 right-2 rounded-2xl border animate-in slide-in-from-bottom-4"
-              : "top-0 right-0 bottom-0 w-72 border-l"
-          )}
-          style={{
-            backgroundColor: activeThemePalette.chromeBg,
-            color: activeThemePalette.text,
-            borderColor: activeThemePalette.border,
-            ...(isMobile
-              ? {
-                  bottom: MOBILE_PANEL_BOTTOM_OFFSET,
-                  maxHeight: MOBILE_PANEL_MAX_HEIGHT,
-                }
-              : {}),
-          }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div className="flex items-center justify-between p-4 border-b" style={{ borderColor: activeThemePalette.border }}>
-            <h2 className="font-semibold">Bookmarks ({bookmarks.length})</h2>
-            <Button variant="ghost" size="icon" aria-label="Close Bookmarks" onClick={() => setShowBookmarks(false)}>
-              <X className="w-4 h-4" />
-            </Button>
-          </div>
-          <ScrollArea className={isMobile ? "flex-1 min-h-0" : "h-[calc(100%-60px)]"}>
-            <div className="p-2 space-y-1">
+          <div
+            className={cn(
+              "fixed z-[60] shadow-lg flex flex-col overflow-hidden",
+              isMobile
+                ? "left-2 right-2 rounded-2xl border animate-in slide-in-from-bottom-4"
+                : "right-0 w-72 lg:w-80 border-l"
+            )}
+            style={{
+              backgroundColor: activeThemePalette.chromeBg,
+              color: activeThemePalette.text,
+              borderColor: activeThemePalette.border,
+              ...(isMobile
+                ? {
+                    bottom: `calc(${readerViewportInsets.bottom} + 8px)`,
+                    maxHeight: `calc(100dvh - ${readerViewportInsets.top} - ${readerViewportInsets.bottom} - 16px)`,
+                  }
+                : {
+                    top: readerViewportInsets.top,
+                    bottom: readerViewportInsets.bottom,
+                  }),
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div
+              className="flex items-center justify-between p-4 border-b shrink-0"
+              style={{ borderColor: activeThemePalette.border }}
+            >
+              <h2 className="font-semibold">Bookmarks ({bookmarks.length})</h2>
+              <Button variant="ghost" size="icon" aria-label="Close Bookmarks" onClick={() => setShowBookmarks(false)}>
+                <X className="w-4 h-4" />
+              </Button>
+            </div>
+            <div
+              className={cn(
+                "min-h-0 overflow-y-auto overscroll-contain p-2 space-y-1",
+                !isMobile && "flex-1"
+              )}
+              style={{ WebkitOverflowScrolling: "touch" }}
+            >
               {bookmarks.length === 0 ? (
                 <p className="text-center opacity-70 text-sm py-8">
                   No bookmarks yet. Tap the bookmark icon to add one.
                 </p>
               ) : (
                 bookmarks.map((bm) => (
-                  <div key={bm.id} className="flex items-center gap-2">
+                  <div key={bm.id} className="flex items-center gap-2 min-w-0">
                     <Button
                       variant="ghost"
-                      className="flex-1 justify-start text-left"
+                      className="flex-1 min-w-0 justify-start text-left"
                       onClick={() => {
                         if (bm.location?.page) {
                           goToPage(bm.location.page);
@@ -3228,7 +3254,7 @@ const BookReader = () => {
                         setShowBookmarks(false);
                       }}
                     >
-                      <BookmarkCheck className="w-4 h-4 mr-2 text-yellow-500" />
+                      <BookmarkCheck className="w-4 h-4 mr-2 shrink-0 text-yellow-500" />
                       <span className="truncate">{bm.label || `Page ${bm.location?.page || '?'}`}</span>
                     </Button>
                     <Button
@@ -3254,10 +3280,10 @@ const BookReader = () => {
                   {highlights.map((highlight) => {
                     const index = reflow.book?.blocks.findIndex((b) => b.id === highlight.blockId) ?? -1;
                     return (
-                      <div key={highlight.id} className="flex items-start gap-2">
+                      <div key={highlight.id} className="flex items-start gap-2 min-w-0">
                         <button
                           type="button"
-                          className="flex-1 rounded-md px-2 py-2 text-left hover:bg-muted/50"
+                          className="flex-1 min-w-0 rounded-md px-2 py-2 text-left hover:bg-muted/50"
                           onClick={() => {
                             if (index >= 0) jumpToBlock(index);
                             setShowBookmarks(false);
@@ -3290,8 +3316,7 @@ const BookReader = () => {
                 </div>
               )}
             </div>
-          </ScrollArea>
-        </div>
+          </div>
         </>
       )}
 

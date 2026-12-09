@@ -573,7 +573,7 @@ const BookDetail = () => {
         </div>
 
         {/* Description */}
-        <Card className="p-4 mb-6">
+        <Card className="p-4 mb-6 min-w-0 overflow-hidden">
           <button
             onClick={() => setDescriptionExpanded(!descriptionExpanded)}
             className="w-full flex items-center justify-between mb-2 hover:opacity-70 transition-opacity"
@@ -584,7 +584,7 @@ const BookDetail = () => {
             />
           </button>
           {descriptionExpanded && (
-            <p className="text-muted-foreground whitespace-pre-wrap">
+            <p className="text-muted-foreground whitespace-pre-wrap min-w-0 max-w-full break-words [overflow-wrap:anywhere]">
               {book.description || "No description available."}
             </p>
           )}

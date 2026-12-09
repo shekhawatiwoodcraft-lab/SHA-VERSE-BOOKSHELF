@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react';
 import { useRegisterBackOverlay } from '@/lib/navigation';
 import {
   Sheet,
+  SheetClose,
   SheetContent,
   SheetTitle,
   SheetDescription,
@@ -23,6 +24,7 @@ import {
   Clock,
   Headphones,
   RotateCcw,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
@@ -68,29 +70,54 @@ export default function PromoteWithUsSheet({ open, onOpenChange }: PromoteWithUs
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side="left"
-        className="w-full sm:max-w-[430px] p-0 flex flex-col bg-background border-r overflow-hidden"
+        className="w-full sm:max-w-[430px] p-0 flex flex-col bg-background border-r overflow-hidden [&>button.absolute]:hidden"
       >
-        {/* Top Bar matching Screenshot 19 */}
-        <div className="px-4 py-3.5 pr-12 border-b flex items-center gap-2.5 bg-background shrink-0">
-          <button
-            type="button"
-            onClick={() => onOpenChange(false)}
-            aria-label="Back"
-            className="p-1.5 rounded-lg hover:bg-muted text-foreground transition-colors"
-          >
-            <ArrowLeft className="w-4 h-4" />
-          </button>
-          <Sparkles className="w-4 h-4 text-[#1d63eb] shrink-0" />
-          <SheetTitle className="text-sm font-bold text-foreground truncate">
-            Promote on Sha-Verse
-          </SheetTitle>
-          <SheetDescription className="sr-only">
-            View status promotion details, pricing, and contact the app owner directly via Gmail.
-          </SheetDescription>
+        {/* Top Bar matching Screenshot 19 (clears mobile status bar via safe-area-inset-top) */}
+        <div
+          className="px-4 pb-3.5 border-b flex items-center justify-between gap-2 bg-background shrink-0"
+          style={{
+            paddingTop:
+              'calc(0.875rem + max(env(safe-area-inset-top, 0px), var(--safe-area-top, 0px)))',
+          }}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => onOpenChange(false)}
+              aria-label="Back"
+              className="p-1.5 rounded-lg hover:bg-muted text-foreground transition-colors shrink-0"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </button>
+            <Sparkles className="w-4 h-4 text-[#1d63eb] shrink-0" />
+            <SheetTitle className="text-sm font-bold text-foreground truncate">
+              Promote on Sha-Verse
+            </SheetTitle>
+            <SheetDescription className="sr-only">
+              View status promotion details, pricing, and contact the app owner directly via Gmail.
+            </SheetDescription>
+          </div>
+          <SheetClose asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label="Close"
+              className="h-8 w-8 rounded-full shrink-0 text-muted-foreground hover:text-foreground"
+            >
+              <X className="h-4 w-4" />
+            </Button>
+          </SheetClose>
         </div>
 
         {/* Scrollable Content matching Screenshot 19 & 20 */}
-        <div className="flex-1 overflow-y-auto px-4 py-5 space-y-6">
+        <div
+          className="flex-1 min-h-0 overflow-y-auto px-4 pt-5 space-y-6"
+          style={{
+            paddingBottom:
+              'calc(1.25rem + max(env(safe-area-inset-bottom, 0px), var(--safe-area-bottom, 0px)))',
+          }}
+        >
           {/* Hero */}
           <div className="text-center space-y-3">
             <div className="w-12 h-12 rounded-2xl bg-blue-50 dark:bg-blue-950/50 text-[#1d63eb] mx-auto flex items-center justify-center border border-blue-100 dark:border-blue-900/50">

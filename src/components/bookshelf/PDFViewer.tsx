@@ -39,16 +39,19 @@ const getEffectiveContainerWidth = (
 ) => {
   if (measuredWidth > 0) return measuredWidth;
 
+  const clientWidth = Math.floor(container?.clientWidth ?? 0);
+  if (clientWidth > 0) return clientWidth;
+
   const containerWidth = Math.floor(container?.getBoundingClientRect().width ?? 0);
   if (containerWidth > 0) return containerWidth;
 
   const parentWidth = Math.floor(
-    container?.parentElement?.getBoundingClientRect().width ?? 0
+    container?.parentElement?.clientWidth ?? container?.parentElement?.getBoundingClientRect().width ?? 0
   );
   if (parentWidth > 0) return parentWidth;
 
   if (typeof window !== "undefined" && window.innerWidth > 0) {
-    return Math.max(window.innerWidth - 32, 320);
+    return Math.max(window.innerWidth, 320);
   }
 
   return 800;
@@ -100,13 +103,15 @@ const PDFViewer = ({
 
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
-        const width = Math.floor(entry.contentRect.width);
-        const height = Math.floor(entry.contentRect.height);
+        const width = Math.floor(container.clientWidth || entry.contentRect.width);
+        const height = Math.floor(container.clientHeight || entry.contentRect.height);
         if (width > 0 || height > 0) {
-          setContainerSize((prev) => ({
-            width: width > 0 ? width : getEffectiveContainerWidth(container, prev.width),
-            height: height > 0 ? height : prev.height,
-          }));
+          setContainerSize((prev) => {
+            const nextWidth = width > 0 ? width : getEffectiveContainerWidth(container, prev.width);
+            const nextHeight = height > 0 ? height : prev.height;
+            if (prev.width === nextWidth && prev.height === nextHeight) return prev;
+            return { width: nextWidth, height: nextHeight };
+          });
           return;
         }
       }
@@ -393,12 +398,14 @@ const PDFViewer = ({
   const warmthOverlayOpacity = Math.max(0, Math.min(0.35, warmth));
 
   const isZoomed = scale > 1.02;
+  const isEdgeToEdgeWidth = fitMode === "width" && !isZoomed;
 
   return (
     <div
       ref={containerRef}
       className={cn(
-        "flex w-full h-full overflow-auto overscroll-contain select-none",
+        "flex w-full h-full overscroll-contain select-none",
+        isEdgeToEdgeWidth ? "overflow-y-auto overflow-x-hidden" : "overflow-auto",
         className
       )}
       style={{
@@ -441,7 +448,7 @@ const PDFViewer = ({
         else onTap?.();
       }}
     >
-      <div className="relative m-auto shrink-0 p-0 sm:p-2">
+      <div className={cn("relative m-auto shrink-0", isEdgeToEdgeWidth ? "p-0" : "p-1 sm:p-2")}>
         {isPageLoading && (
           <div className="absolute inset-0 flex items-center justify-center bg-background/50 backdrop-blur-sm z-10">
             <Loader2 className="w-6 h-6 animate-spin text-primary" />
@@ -449,10 +456,15 @@ const PDFViewer = ({
         )}
         <canvas
           ref={canvasRef}
-          className="bg-background rounded-none sm:rounded-md block transition-[filter] duration-200"
+          className={cn(
+            "bg-background block transition-[filter] duration-200",
+            isEdgeToEdgeWidth ? "rounded-none" : "rounded-none sm:rounded-md"
+          )}
           style={{
             filter: paperFilter,
-            boxShadow: "0 8px 24px -4px rgba(0,0,0,0.18), 0 2px 8px -2px rgba(0,0,0,0.10)",
+            boxShadow: isEdgeToEdgeWidth
+              ? "none"
+              : "0 8px 24px -4px rgba(0,0,0,0.18), 0 2px 8px -2px rgba(0,0,0,0.10)",
           }}
         />
       </div>

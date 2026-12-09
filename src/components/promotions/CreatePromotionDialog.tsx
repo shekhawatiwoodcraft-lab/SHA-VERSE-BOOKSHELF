@@ -2,6 +2,7 @@ import { useState, useRef, useCallback } from 'react';
 import { useRegisterBackOverlay } from '@/lib/navigation';
 import {
   Sheet,
+  SheetClose,
   SheetContent,
   SheetTitle,
   SheetDescription,
@@ -170,18 +171,35 @@ export default function CreatePromotionDialog({ open, onOpenChange }: CreateProm
     <Sheet open={open} onOpenChange={(next) => (next ? onOpenChange(true) : resetAndClose())}>
       <SheetContent
         side="left"
-        className="w-full sm:max-w-[440px] p-0 flex flex-col bg-background border-r"
+        className="w-full sm:max-w-[440px] p-0 flex flex-col bg-background border-r overflow-hidden [&>button.absolute]:hidden"
       >
         {step === 'duration' ? (
-          <div className="flex flex-col h-full">
-            {/* Header matching Screenshot 18 */}
-            <div className="px-6 pt-5 pb-4 pr-12">
+          <div className="flex flex-col h-full min-h-0">
+            {/* Header matching Screenshot 18 (clears mobile status bar via safe-area-inset-top) */}
+            <div
+              className="px-6 pb-4 shrink-0 flex items-center justify-between gap-3"
+              style={{
+                paddingTop:
+                  'calc(1.25rem + max(env(safe-area-inset-top, 0px), var(--safe-area-top, 0px)))',
+              }}
+            >
               <SheetTitle className="text-lg font-bold tracking-tight text-foreground">
                 Story Kitni Der Tak Chalegi?
               </SheetTitle>
               <SheetDescription className="sr-only">
                 Select how long the story stays active before auto-deleting.
               </SheetDescription>
+              <SheetClose asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Close"
+                  className="h-9 w-9 rounded-full shrink-0 text-muted-foreground hover:text-foreground"
+                >
+                  <X className="h-4 w-4" />
+                </Button>
+              </SheetClose>
             </div>
 
             <div className="flex-1 overflow-y-auto px-6 pb-6 space-y-5">
@@ -297,7 +315,13 @@ export default function CreatePromotionDialog({ open, onOpenChange }: CreateProm
             </div>
 
             {/* Bottom Footer matching Screenshot 18 */}
-            <div className="px-6 py-4 border-t bg-background flex items-center gap-3">
+            <div
+              className="px-6 pt-4 border-t bg-background flex items-center gap-3 shrink-0"
+              style={{
+                paddingBottom:
+                  'calc(1rem + max(env(safe-area-inset-bottom, 0px), var(--safe-area-bottom, 0px)))',
+              }}
+            >
               <Button
                 type="button"
                 variant="secondary"
@@ -316,9 +340,15 @@ export default function CreatePromotionDialog({ open, onOpenChange }: CreateProm
             </div>
           </div>
         ) : (
-          <form onSubmit={handleSubmit} className="flex flex-col h-full">
-            {/* Step 2 Header */}
-            <div className="px-5 pt-4 pb-3 pr-12 border-b flex items-center justify-between gap-2">
+          <form onSubmit={handleSubmit} className="flex flex-col h-full min-h-0">
+            {/* Step 2 Header (clears mobile status bar via safe-area-inset-top) */}
+            <div
+              className="px-5 pb-3 border-b flex items-center justify-between gap-2 shrink-0"
+              style={{
+                paddingTop:
+                  'calc(1rem + max(env(safe-area-inset-top, 0px), var(--safe-area-top, 0px)))',
+              }}
+            >
               <div className="flex items-center gap-2 min-w-0">
                 <Button
                   type="button"
@@ -340,6 +370,17 @@ export default function CreatePromotionDialog({ open, onOpenChange }: CreateProm
                   </SheetDescription>
                 </div>
               </div>
+              <SheetClose asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Close"
+                  className="h-9 w-9 rounded-full shrink-0 text-muted-foreground hover:text-foreground"
+                >
+                  <X className="h-4 w-4" />
+                </Button>
+              </SheetClose>
             </div>
 
             <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
@@ -487,7 +528,13 @@ export default function CreatePromotionDialog({ open, onOpenChange }: CreateProm
               </div>
             </div>
 
-            <div className="px-5 py-4 border-t bg-background flex items-center gap-3">
+            <div
+              className="px-5 pt-4 border-t bg-background flex items-center gap-3 shrink-0"
+              style={{
+                paddingBottom:
+                  'calc(1rem + max(env(safe-area-inset-bottom, 0px), var(--safe-area-bottom, 0px)))',
+              }}
+            >
               <Button
                 type="button"
                 variant="secondary"

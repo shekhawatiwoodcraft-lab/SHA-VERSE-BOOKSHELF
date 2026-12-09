@@ -6,14 +6,14 @@ import {
   getDefaultPdfFitMode,
 } from "./pdfLayout";
 
-test("getDefaultPdfFitMode picks width on phones and page on tablet/desktop", () => {
+test("getDefaultPdfFitMode picks width across mobile, tablet, and desktop", () => {
   assert.equal(getDefaultPdfFitMode(390), "width");
   assert.equal(getDefaultPdfFitMode(767), "width");
-  assert.equal(getDefaultPdfFitMode(768), "page");
-  assert.equal(getDefaultPdfFitMode(1440), "page");
+  assert.equal(getDefaultPdfFitMode(768), "width");
+  assert.equal(getDefaultPdfFitMode(1440), "width");
 });
 
-test("computePdfCanvasMetrics keeps width fitted inside mobile viewport in width mode at 1x", () => {
+test("computePdfCanvasMetrics fills full container width without side gaps in width mode at 1x", () => {
   const metrics = computePdfCanvasMetrics({
     containerWidth: 390,
     containerHeight: 580,
@@ -23,10 +23,23 @@ test("computePdfCanvasMetrics keeps width fitted inside mobile viewport in width
     scale: 1,
   });
 
-  assert.equal(metrics.availableWidth, 378);
-  assert.equal(metrics.renderedWidth, 378);
+  assert.equal(metrics.availableWidth, 390);
+  assert.equal(metrics.renderedWidth, 390);
   assert.equal(metrics.overflowsHorizontally, false);
-  assert.equal(metrics.renderedHeight, 567);
+  assert.equal(metrics.renderedHeight, 585);
+
+  const desktopMetrics = computePdfCanvasMetrics({
+    containerWidth: 1425,
+    containerHeight: 720,
+    pageWidth: 600,
+    pageHeight: 900,
+    fitMode: "width",
+    scale: 1,
+  });
+  assert.equal(desktopMetrics.availableWidth, 1425);
+  assert.equal(desktopMetrics.renderedWidth, 1425);
+  assert.equal(desktopMetrics.overflowsHorizontally, false);
+  assert.equal(desktopMetrics.overflowsVertically, true);
 
   // Taller page overflows vertically so user can scroll up/down while left/right stays inside screen
   const tallMetrics = computePdfCanvasMetrics({
@@ -51,7 +64,7 @@ test("computePdfCanvasMetrics allows scaled zoom > 1x while reporting both overf
     scale: 1.5,
   });
 
-  assert.equal(zoomed.renderedWidth, 567);
+  assert.equal(zoomed.renderedWidth, 585);
   assert.equal(zoomed.overflowsHorizontally, true);
   assert.equal(zoomed.overflowsVertically, true);
 });

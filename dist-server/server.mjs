@@ -1,7 +1,6 @@
 // src/server/app.ts
 import express from "express";
 import path5 from "path";
-import os3 from "os";
 import crypto8 from "crypto";
 import fs5 from "fs";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
@@ -707,6 +706,7 @@ function verifyJwtWithJwks(token, jwks, nowSeconds = Math.floor(Date.now() / 1e3
 }
 
 // src/lib/ai/apiBase.ts
+import { Capacitor } from "@capacitor/core";
 var DEFAULT_ALLOWED_ORIGINS = /* @__PURE__ */ new Set([
   "https://localhost",
   "http://localhost",
@@ -1947,7 +1947,20 @@ import path4 from "node:path";
 import { pathToFileURL } from "node:url";
 
 // src/lib/reader/sanitize.ts
-var CONTROL_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+function stripControlChars(input) {
+  let out = "";
+  let changed = false;
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    if (code <= 8 || code === 11 || code === 12 || code >= 14 && code <= 31 || code === 127) {
+      out += " ";
+      changed = true;
+    } else {
+      out += input[i];
+    }
+  }
+  return changed ? out : input;
+}
 var INVISIBLE = /[\uFEFF\u00AD\u2060]/g;
 var PRIVATE_USE = /[\uE000-\uF8FF]/g;
 var LIGATURES = {
@@ -1979,7 +1992,7 @@ function repairMojibake(input) {
 function normalizeReaderText(input) {
   if (!input) return "";
   let text = repairMojibake(input);
-  text = text.replace(CONTROL_CHARS, " ").replace(INVISIBLE, "").replace(PRIVATE_USE, "");
+  text = stripControlChars(text).replace(INVISIBLE, "").replace(PRIVATE_USE, "");
   text = text.replace(/[\uFB00-\uFB06]/g, (m) => LIGATURES[m] ?? m);
   try {
     text = text.normalize("NFC");
@@ -1992,11 +2005,11 @@ function hasMathEquationSyntax(rawText) {
   if (!text) return false;
   if (/[≈≠≤≥∑∫∏√±×÷∂∇∞∈∉⊂⊆∪∩∀∃⇒⇔]/.test(text)) return true;
   const ocrNoiseCount = text.match(/[|\\;]/g)?.length ?? 0;
-  if (ocrNoiseCount >= 2 || text.length > 160) return false;
+  if (ocrNoiseCount >= 2 || text.length > 160 || /[\u0900-\u097F\u0600-\u06FF]/.test(text)) return false;
   const hasMathFunc = /\b(?:sin|cos|tan|cot|sec|csc|log|ln|exp|lim|max|min|sqrt|det)\s*\(/i.test(text);
   if (hasMathFunc) return true;
-  const hasEqualsWithMath = /(?:^|\s)[A-Za-z0-9()_\^]+\s*=\s*[A-Za-z0-9()+\-*/^_.\s]+$/.test(text) && (/[+\-*/^_\d()]/.test(text) || /^[A-Za-z0-9]+\s*=\s*[A-Za-z0-9]+$/.test(text));
-  const hasAlgebraic = /(?:[A-Za-z0-9)\]}]\s*[+\-*/^]\s*[A-Za-z0-9(\[{])/.test(text) && /[\d^_=]/.test(text);
+  const hasEqualsWithMath = /(?:^|\s)[A-Za-z0-9()_^]+\s*=\s*[A-Za-z0-9()+\-*/^_.\s]+$/.test(text) && (/[+\-*/^_\d()]/.test(text) || /^[A-Za-z0-9]+\s*=\s*[A-Za-z0-9]+$/.test(text));
+  const hasAlgebraic = /(?:[A-Za-z0-9)\]}]\s*[+\-*/^]\s*[A-Za-z0-9([{])/.test(text) && /[\d^_=]/.test(text);
   return hasEqualsWithMath || hasAlgebraic;
 }
 function repairSmallCaps(line) {
@@ -2011,7 +2024,7 @@ function repairSmallCaps(line) {
 var RTL_RE = /[\u0590-\u05FF\u0600-\u06FF\u0700-\u074F\u0750-\u077F\u08A0-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/;
 var CJK_RE = /[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uAC00-\uD7AF]/;
 var COMBINING_NO_SPACE_RE = /^[\p{M}\u0900-\u0903\u093A-\u094F\u0951-\u0957\u0962\u0963\u064B-\u065F\u0670]/u;
-var PUNCT_NO_LEAD_SPACE_RE = /^[,.;:!?\)\]\}%'"”’।॥۔؟]/;
+var PUNCT_NO_LEAD_SPACE_RE = /^[,.;:!?)\]}%'"”’।॥۔؟]/;
 var SENTENCE_END_RE = /[.!?"'”’)\]]\s*$|[۔।؟]\s*$/;
 var BULLET_RE = /^\s*([•▪◦●○■□◆◇▸▹‣⁃·–—*]|\(?\d{1,3}[.)]|[a-zA-Z]\)|[ivxlcdm]+\)|[०-९]+[.)]|[٠-٩]+[.)])\s+/u;
 var ORDERED_BULLET_RE = /^\s*(\(?\d{1,3}[.)]|[a-zA-Z]\)|[ivxlcdm]+\)|[०-९]+[.)]|[٠-٩]+[.)])\s+/u;
@@ -2030,7 +2043,7 @@ var countMatches = (s, re) => {
 var isPredominantlyRtl = (s) => {
   const rtlCount = countMatches(s, RTL_RE);
   if (rtlCount === 0) return false;
-  const ltrCount = countMatches(s, /[A-Za-zÀ-ÿ\u0900-\u097F]/);
+  const ltrCount = countMatches(s, /[\u0900-\u097FA-Za-zÀ-ÿ]/);
   return rtlCount >= ltrCount;
 };
 var median = (values) => {
@@ -2039,8 +2052,8 @@ var median = (values) => {
   return sorted[Math.floor(sorted.length / 2)];
 };
 function shouldKeepHyphenOnJoin(prevText, nextChunk) {
-  const leftMatch = /([A-Za-zÀ-ÿ\u0900-\u097F-]+)[-\u2010\u00AD]$/.exec(prevText.trim());
-  const rightMatch = /^([A-Za-zÀ-ÿ\u0900-\u097F]+)/.exec(nextChunk.trim());
+  const leftMatch = /([\u0900-\u097FA-Za-zÀ-ÿ-]+)[-\u2010\u00AD]$/.exec(prevText.trim());
+  const rightMatch = /^([\u0900-\u097FA-Za-zÀ-ÿ]+)/.exec(nextChunk.trim());
   if (!leftMatch || !rightMatch) return false;
   const leftWord = leftMatch[1];
   const rightWord = rightMatch[1];
@@ -2196,7 +2209,7 @@ function buildLines(items) {
         if (!noSpaceBefore && horizontalGap > Math.max(refSize * 1.85, 22)) {
           startsNewCell = true;
         }
-        if (!noSpaceBefore && (sawExplicitSpace || horizontalGap > refSize * 0.18) && !/\s$/.test(text) && !/^\s/.test(s)) {
+        if (!noSpaceBefore && (sawExplicitSpace || horizontalGap > refSize * 0.24) && !/\s$/.test(text) && !/^\s/.test(s)) {
           prependSpace = true;
         } else if (isSmallCapGlue && /\s$/.test(text)) {
           text = text.replace(/\s+$/, "");
@@ -2443,7 +2456,7 @@ function collectEdgePatternCounts(pages, bodySize, outlineTitleByPage) {
       const isLargeHeading = bodySize > 0 && line.size >= bodySize * 1.28;
       const matchesOutline = normOutline.length > 2 && trimmed.toLowerCase().includes(normOutline);
       const isGenuineFootnote = isBottomEdge && FOOTNOTE_RE.test(trimmed) && trimmed.length > 16;
-      const isWrappedProse = /[A-Za-z\u0900-\u097F]-$/.test(trimmed);
+      const isWrappedProse = /[\u0900-\u097FA-Za-z]-$/.test(trimmed);
       if (isLargeHeading || matchesOutline || isGenuineFootnote || isWrappedProse) continue;
       if (trimmed.length > 90) continue;
       const key = normalizeEdgePattern(trimmed);
@@ -2466,9 +2479,9 @@ function filterRunningEdges(lines, pageHeight, bodySize, edgeTextCounts, outline
     const isLargeHeading = bodySize > 0 && line.size >= bodySize * 1.28;
     const matchesOutline = normOutline.length > 2 && trimmed.toLowerCase().includes(normOutline);
     const isGenuineFootnote = isBottomEdge && FOOTNOTE_RE.test(trimmed) && trimmed.length > 16;
-    const isWrappedProse = /[A-Za-z\u0900-\u097F]-$/.test(trimmed);
+    const isWrappedProse = /[\u0900-\u097FA-Za-z]-$/.test(trimmed);
     if (isLargeHeading || matchesOutline || isGenuineFootnote || isWrappedProse) return true;
-    const looksLikeFolio = /^[ivxlcdm\d\s\-—–.()\[\]]+$/i.test(trimmed) && trimmed.length <= 14 || /^page\s+\d+(\s+of\s+\d+)?$/i.test(trimmed) || /^पृष्ठ\s*\d+$/i.test(trimmed);
+    const looksLikeFolio = /^[ivxlcdm\d\s\-—–.()[\]]+$/i.test(trimmed) && trimmed.length <= 14 || /^page\s+\d+(\s+of\s+\d+)?$/i.test(trimmed) || /^पृष्ठ\s*\d+$/i.test(trimmed);
     const key = normalizeEdgePattern(trimmed);
     const seen = edgeTextCounts.get(key) ?? 0;
     if (!precounted && trimmed.length <= 90) {
@@ -2567,7 +2580,7 @@ function joinLines(parts, ctx) {
       joinedRuns.push(...partRuns);
       continue;
     }
-    if (/[-\u2010\u00AD]$/.test(text) && /^[a-zà-öø-ÿ\u0900-\u097F]/i.test(chunk)) {
+    if (/[-\u2010\u00AD]$/.test(text) && /^[\u0900-\u097Fa-zà-öø-ÿ]/i.test(chunk)) {
       if (shouldKeepHyphenOnJoin(text, chunk)) {
         text = text.replace(/[\u2010\u00AD]$/, "-") + chunk;
         joinedRuns.push(...partRuns);
@@ -2783,37 +2796,93 @@ function devanagariLooksBroken(text) {
   const marks = text.match(DEVANAGARI_MARK_RE)?.length ?? 0;
   return marks / letters < 0.15;
 }
+var NON_LATIN_PROSE_RE = /[\u0600-\u06FF]|[\u0900-\u097F]|[\u0980-\u09FF]|[\u0A00-\u0A7F]|[\u0A80-\u0AFF]|[\u0B00-\u0B7F]|[\u0B80-\u0BFF]|[\u0C00-\u0C7F]|[\u0C80-\u0CFF]|[\u0D00-\u0D7F]|[\u3040-\u30FF\u4E00-\u9FFF]/g;
+var COMMON_SHORT_LATIN_RE = /^(a|i|an|as|at|be|by|do|go|he|if|in|is|it|me|my|no|of|on|or|so|to|up|us|we|am|hi|ok|mr|ms|dr|st|vs|pm|et|al)$/i;
 function garbageScore(text) {
   const trimmed = text.trim();
-  if (trimmed.length < 8) return 0;
+  if (!trimmed) return 1;
   if (hasMathEquationSyntax(trimmed)) return 0;
-  const latin = trimmed.match(LATIN_WORD_RE)?.join("").length ?? 0;
-  if (latin / trimmed.length < 0.4) return 0;
   const tokens = trimmed.split(/\s+/).filter(Boolean);
-  if (tokens.length < 4) return 0;
+  const latin = trimmed.match(LATIN_WORD_RE)?.join("").length ?? 0;
+  const nonLatin = trimmed.match(NON_LATIN_PROSE_RE)?.length ?? 0;
+  const symbolMatches = trimmed.match(/[=|\\/<>[\]{}~^_`@#$%*+—–\-.;:!?,()'"]/g)?.length ?? 0;
+  const alphaCount = latin + nonLatin;
+  if (trimmed.length < 8) {
+    if (alphaCount === 0) {
+      return /^\d{1,5}[.)]?$/.test(trimmed) ? 0 : 0.95;
+    }
+    if (tokens.length >= 2) {
+      const hasCleanMultiCharWord = tokens.some((tok) => {
+        const lettersOnly = tok.replace(/[^\u0900-\u097FA-Za-zÀ-ÿ\u0600-\u06FF]/g, "");
+        if (lettersOnly.length >= 3) return /^[\u0900-\u097FA-Za-zÀ-ÿ\u0600-\u06FF]+$/.test(tok.replace(/[.,!?:;'"]+$/, ""));
+        return false;
+      });
+      if (!hasCleanMultiCharWord) {
+        const allCleanShort = tokens.every((tok) => {
+          const cleanTok = tok.replace(/[.,!?:;'"]+$/, "");
+          return COMMON_SHORT_LATIN_RE.test(cleanTok) || /^[\u0900-\u097F\u0600-\u06FF]{2,}$/.test(cleanTok) || ROMAN_NUMERAL_RE.test(cleanTok);
+        });
+        if (!allCleanShort || /\d/.test(trimmed) || symbolMatches >= 2) {
+          return 0.85;
+        }
+      }
+    }
+    return 0;
+  }
+  const hardSymbols = trimmed.match(/[=|\\/<>[\]{}~^_`@#$%*+—]/g)?.length ?? 0;
+  if (nonLatin / trimmed.length >= 0.4 && latin / trimmed.length < 0.22 && hardSymbols <= 1) {
+    return 0;
+  }
+  if (latin / trimmed.length < 0.2 && nonLatin === 0) {
+    return hardSymbols / trimmed.length >= 0.15 || symbolMatches / trimmed.length >= 0.4 ? 0.9 : 0;
+  }
+  if (tokens.length < 4) {
+    if (nonLatin > 0 && latin > 0 && hardSymbols >= 1) return 0.85;
+    return 0;
+  }
   const upperCount = trimmed.match(/[A-ZÀ-Ý]/g)?.length ?? 0;
-  const isAllCapsHeadingLine = latin > 0 && upperCount / latin >= 0.72;
+  const isAllCapsHeadingLine = latin > 0 && nonLatin === 0 && upperCount / latin >= 0.72;
   let suspicious = 0;
   for (const token of tokens) {
     const word = token.replace(/[^A-Za-zÀ-ÿ]/g, "");
+    const indicWord = token.replace(/[^\u0900-\u097F\u0600-\u06FF]/g, "");
     const hasDigit = /\d/.test(token);
-    const isSymbolOnly = word.length === 0 && !hasDigit;
-    const isStub = word.length > 0 && word.length <= 2 && !/^(a|i|an|as|at|be|by|do|go|he|if|in|is|it|me|my|no|of|on|or|so|to|up|us|we|am|hi|ok|mr|ms|dr|st|vs|pm|et|al)$/i.test(
-      word
-    ) && !ROMAN_NUMERAL_RE.test(word) && !MATH_VAR_RE.test(word);
+    const isSymbolOnly = word.length === 0 && indicWord.length === 0 && !hasDigit;
+    const isMixedIndicNoise = indicWord.length > 0 && indicWord.length <= 2 && latin > 0 && hardSymbols >= 1;
+    const isStub = word.length > 0 && word.length <= 2 && !COMMON_SHORT_LATIN_RE.test(word) && !ROMAN_NUMERAL_RE.test(word) && !MATH_VAR_RE.test(word);
     const isShout = !isAllCapsHeadingLine && /^[A-Z]{2,4}$/.test(word) && !ROMAN_NUMERAL_RE.test(word);
     const isVowelless = word.length >= 4 && !/[aeiouyAEIOUY]/.test(word) && !ROMAN_NUMERAL_RE.test(word);
     const isOcrMixedCase = !isAllCapsHeadingLine && /^[a-z]{1,3}[A-Z][a-z]{1,5}$/.test(word) && !/^(eBook|iOS|iPad|iPod|iMac|eBay|dBm|kHz|mAh|mEq|pKa|pH)$/i.test(word);
-    if (isSymbolOnly || isStub || isShout || isVowelless || isOcrMixedCase) suspicious++;
+    if (isSymbolOnly || isMixedIndicNoise || isStub || isShout || isVowelless || isOcrMixedCase) {
+      suspicious++;
+    }
   }
-  const symbolDensity = (trimmed.match(/[=|\\/<>\[\]{}~^_`@#$%*+]/g)?.length ?? 0) / trimmed.length;
+  const symbolDensity = (trimmed.match(/[=|\\/<>[\]{}~^_`@#$%*+]/g)?.length ?? 0) / trimmed.length;
   return Math.min(1, suspicious / tokens.length + symbolDensity * 2);
 }
 function isGarbageLine(text) {
   return garbageScore(text) >= 0.55;
 }
+var BOILERPLATE_RE = [
+  /\*{3}\s*(START|END) OF (THE|THIS) PROJECT GUTENBERG/i,
+  /\*{3}\s*(START|END) OF .*GUTENBERG EBOOK/i,
+  /^\s*The Project Gutenberg (EBook|eBook|Etext)/i,
+  /Project Gutenberg(-tm| Literary Archive Foundation)?\s+(License|licence)/i,
+  /www\.gutenberg\.(org|net)/i,
+  /^\s*Produced by .{0,120}(Proofread|Distributed|Online)/i,
+  /^\s*(Release Date|Posting Date|Last Updated|Character set encoding|Language)\s*:/i,
+  /almost no restrictions whatsoever\. ?You may copy it/i,
+  /^\s*(Updated editions will replace|This eBook is for the use of anyone)/i,
+  /^\s*(END OF THE PROJECT GUTENBERG|Section \d+\.\s+Information about)/i
+];
+function isBoilerplate(text) {
+  const t = text.trim();
+  if (!t) return true;
+  return BOILERPLATE_RE.some((re) => re.test(t));
+}
 function assessPageText(rawLines) {
-  const joined = rawLines.join(" ");
+  const nonEmpty = rawLines.map((l) => l.trim()).filter(Boolean);
+  const joined = nonEmpty.join(" ");
   const plain = joined.replace(/\s/g, "");
   if (plain.length < 12) {
     return { unusable: true, glyphDamage: 0, garbageRatio: 0, reason: "empty" };
@@ -2825,13 +2894,63 @@ function assessPageText(rawLines) {
   if (devanagariLooksBroken(joined)) {
     return { unusable: true, glyphDamage, garbageRatio: 0, reason: "broken-script" };
   }
-  const substantial = rawLines.filter((l) => l.trim().length >= 12);
-  const bad = substantial.filter((l) => isGarbageLine(l)).length;
-  const garbageRatio = substantial.length ? bad / substantial.length : 0;
-  if (substantial.length >= 4 && garbageRatio >= 0.5 || substantial.length >= 1 && plain.length < 100 && garbageRatio >= 0.5) {
-    return { unusable: true, glyphDamage, garbageRatio, reason: "ocr-noise" };
+  const substantial = nonEmpty.filter((l) => l.length >= 12);
+  const badSubstantial = substantial.filter((l) => isGarbageLine(l)).length;
+  const garbageRatio = substantial.length ? badSubstantial / substantial.length : 0;
+  const badAll = nonEmpty.filter((l) => isGarbageLine(l)).length;
+  const overallBadRatio = nonEmpty.length ? badAll / nonEmpty.length : 0;
+  if (substantial.length >= 4 && garbageRatio >= 0.5 || substantial.length >= 1 && plain.length < 180 && (garbageRatio >= 0.5 || overallBadRatio >= 0.5) || nonEmpty.length >= 2 && overallBadRatio >= 0.55) {
+    return {
+      unusable: true,
+      glyphDamage,
+      garbageRatio: Math.max(garbageRatio, overallBadRatio),
+      reason: "ocr-noise"
+    };
   }
   return { unusable: false, glyphDamage, garbageRatio, reason: "ok" };
+}
+
+// src/lib/reader/extractHeuristics.ts
+function inferBookOcrLanguage({
+  ocrLanguage,
+  metadataLanguage,
+  title,
+  author,
+  sampleTexts = []
+}) {
+  const explicit = (ocrLanguage || "").trim();
+  if (explicit && !/^(auto|und|unknown|default)$/i.test(explicit)) {
+    return explicit;
+  }
+  const meta = (metadataLanguage || "").trim().toLowerCase();
+  if (meta && !/^(auto|und|unknown|default)$/i.test(meta)) {
+    const base = meta.split(/[-_]/)[0];
+    if (base === "en" || base === "eng" || base === "english") return "eng";
+    if (base === "hi" || base === "hin" || base === "hindi") return "hin+eng";
+    if (base === "ur" || base === "urd" || base === "urdu") return "urd+eng";
+    if (base === "ar" || base === "ara" || base === "arabic") return "ara+eng";
+    return meta;
+  }
+  const joinedSamples = sampleTexts.join(" ");
+  const sampleDevanagari = joinedSamples.match(/[\u0900-\u097F]/g)?.length ?? 0;
+  if (sampleDevanagari >= 6) return "hin+eng";
+  const sampleRtl = joinedSamples.match(/[\u0600-\u06FF]/g)?.length ?? 0;
+  if (sampleRtl >= 6) {
+    return /[ٹڈڑںےہھچپژگ]/.test(joinedSamples) ? "urd+eng" : "ara+eng";
+  }
+  const sampleLatin = joinedSamples.match(/[A-Za-zÀ-ÿ]/g)?.length ?? 0;
+  if (sampleLatin >= 20) return "eng";
+  const metaTitle = `${title || ""} ${author || ""}`.trim();
+  if (/[\u0900-\u097F]/.test(metaTitle) || /\b(?:hindi|devanagari|sanskrit|marathi|nepali)\b/i.test(metaTitle)) {
+    return "hin+eng";
+  }
+  if (/[\u0600-\u06FF]/.test(metaTitle) || /\b(?:urdu)\b/i.test(metaTitle)) {
+    return "urd+eng";
+  }
+  if (/\b(?:arabic)\b/i.test(metaTitle)) {
+    return "ara+eng";
+  }
+  return "eng";
 }
 
 // src/lib/pdf-engine/pdfClassifier.ts
@@ -3280,7 +3399,24 @@ function preprocessRgbaForOcr(rgba, width, height) {
       break;
     }
   }
-  const span = Math.max(16, high - low);
+  const sortedBoundsGap = high - low;
+  if (sortedBoundsGap < 28) {
+    const inkCutoff = Math.max(0, low - 18);
+    let inkOutliers = 0;
+    for (let i = 0; i < totalPixels; i++) {
+      if (gray[i] < inkCutoff) inkOutliers += 1;
+    }
+    if (inkOutliers <= totalPixels * 15e-4) {
+      for (let i = 0, p = 0; i < totalPixels; i++, p += 4) {
+        out[p] = 255;
+        out[p + 1] = 255;
+        out[p + 2] = 255;
+        out[p + 3] = 255;
+      }
+      return out;
+    }
+  }
+  const span = Math.max(28, sortedBoundsGap);
   const stretched = new Uint8Array(totalPixels);
   for (let i = 0; i < totalPixels; i++) {
     const norm = Math.round((gray[i] - low) * 255 / span);
@@ -4638,7 +4774,7 @@ function isContinuationCandidate(prev, next) {
   if (!a || !b) return false;
   if (/[.!?।"”’)\]]$/.test(a)) return false;
   if (a.endsWith("-") && a.length >= 3) return true;
-  return /^[a-z\u0900-\u097F]/.test(b);
+  return /^[\u0900-\u097Fa-z]/.test(b);
 }
 async function runPdfToFlowingTextPipeline(options) {
   const startedAt = Date.now();
@@ -4944,7 +5080,13 @@ async function runPdfToFlowingTextPipeline(options) {
       if (info.images.length > 0) {
         const scriptLang = cls.scriptProfile && cls.scriptProfile !== "und" ? cls.scriptProfile : "";
         const metaLang = docLanguage && docLanguage !== "und" ? docLanguage : "";
-        const effectiveLang = ocrLanguage || scriptLang || metaLang || "auto";
+        const effectiveLang = inferBookOcrLanguage({
+          ocrLanguage,
+          metadataLanguage: scriptLang || metaLang,
+          title: docMetaTitle,
+          author: docMetaAuthor,
+          sampleTexts: rawPageData.slice(0, 10).map((r) => r.lines.map((l) => l.text).join(" ")).filter(Boolean)
+        });
         const ocrRes = await runServerOcrOnImages({
           images: info.images,
           languageHint: effectiveLang,
@@ -4954,11 +5096,10 @@ async function runPdfToFlowingTextPipeline(options) {
         if (ocrRes.warning && !warnings.includes(ocrRes.warning)) {
           warnings.push(ocrRes.warning);
         }
-        if (ocrRes.paragraphs.length > 0) {
+        const usableOcrParagraphs = ocrRes.paragraphs.map((para) => ({ ...para, clean: normalizeReaderText(para.text) })).filter((para) => para.clean && !isGarbageLine(para.clean) && !isBoilerplate(para.clean));
+        if (usableOcrParagraphs.length > 0) {
           ocrPages += 1;
-          for (const para of ocrRes.paragraphs) {
-            const clean = normalizeReaderText(para.text);
-            if (!clean) continue;
+          for (const para of usableOcrParagraphs) {
             const isLow = para.confidence < 0.65;
             if (isLow) lowConfidencePages.add(pageNum);
             ocrConfidenceSum += para.confidence;
@@ -4967,7 +5108,7 @@ async function runPdfToFlowingTextPipeline(options) {
               id: nextId(),
               page: pageNum,
               type: "paragraph",
-              text: clean,
+              text: para.clean,
               dir: cls.dir,
               bbox: para.bbox,
               confidence: Number(para.confidence.toFixed(3)),
@@ -7174,20 +7315,7 @@ async function startServer() {
   const resolveDeviceSigningSecret = () => {
     const envSecret = process.env.DEVICE_ID_SECRET?.trim() || process.env.SUPABASE_SECRET_KEY?.trim() || process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
     if (envSecret) return envSecret;
-    const keyFile = path5.join(os3.tmpdir(), "sha-verse-device-signing-secret.key");
-    try {
-      const existing = fs5.readFileSync(keyFile, "utf8").trim();
-      if (/^[a-f0-9]{64}$/i.test(existing)) {
-        return existing;
-      }
-    } catch {
-    }
-    const generated = crypto8.randomBytes(32).toString("hex");
-    try {
-      fs5.writeFileSync(keyFile, generated, { encoding: "utf8", mode: 384 });
-    } catch {
-    }
-    return generated;
+    return crypto8.randomBytes(32).toString("hex");
   };
   const deviceSigningSecret = resolveDeviceSigningSecret();
   registerStatusViewRoutes(app, {

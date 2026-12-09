@@ -3,7 +3,35 @@ import { WORLD_LANGUAGES } from "@/lib/constants/languages";
 
 export const MAX_BULK_BOOKS = 20;
 export const MAX_BOOK_FILE_SIZE_BYTES = 100 * 1024 * 1024; // 100 MB (matches storage limit)
-export const SUPPORTED_BOOK_EXTENSIONS = ["pdf", "epub", "mobi", "txt"] as const;
+export const SUPPORTED_BOOK_EXTENSIONS = ["pdf"] as const;
+export const PDF_ONLY_UPLOAD_MESSAGE =
+  "Only PDF books can be uploaded right now (EPUB, HTML, and other formats are on hold).";
+
+const ALLOWED_PDF_MIME_TYPES = new Set([
+  "application/pdf",
+  "application/x-pdf",
+  "application/acrobat",
+  "applications/vnd.pdf",
+  "text/pdf",
+  "text/x-pdf",
+  "application/octet-stream",
+]);
+
+export function isSupportedBookUploadFile(file: {
+  name: string;
+  type?: string | null;
+}): boolean {
+  const name = (file.name || "").trim().toLowerCase();
+  const ext = name.includes(".") ? name.split(".").pop() || "" : "";
+  if (!SUPPORTED_BOOK_EXTENSIONS.includes(ext as (typeof SUPPORTED_BOOK_EXTENSIONS)[number])) {
+    return false;
+  }
+  const mime = (file.type || "").trim().toLowerCase();
+  if (mime && !ALLOWED_PDF_MIME_TYPES.has(mime)) {
+    return false;
+  }
+  return true;
+}
 
 export interface PageLineSample {
   text: string;
@@ -744,9 +772,8 @@ export function validateBulkFileSelection(
   const seenKeys = new Set(existingFiles.map((f) => `${f.name.toLowerCase()}::${f.size}`));
 
   for (const file of incomingFiles) {
-    const ext = file.name.split(".").pop()?.toLowerCase() || "";
-    if (!SUPPORTED_BOOK_EXTENSIONS.includes(ext as (typeof SUPPORTED_BOOK_EXTENSIONS)[number])) {
-      rejectedReasons.push(`${file.name}: unsupported format (use PDF, EPUB, MOBI, or TXT)`);
+    if (!isSupportedBookUploadFile(file)) {
+      rejectedReasons.push(`${file.name}: ${PDF_ONLY_UPLOAD_MESSAGE}`);
       continue;
     }
     if (file.size === 0) {

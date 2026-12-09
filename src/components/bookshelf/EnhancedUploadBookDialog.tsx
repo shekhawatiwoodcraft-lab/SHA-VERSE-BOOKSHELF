@@ -31,6 +31,10 @@ import { toast } from "sonner";
 import { useNavigate } from "react-router-dom";
 import CopyrightAgreementDialog from "./CopyrightAgreementDialog";
 import { useRegisterBackOverlay } from "@/lib/navigation";
+import {
+  isSupportedBookUploadFile,
+  PDF_ONLY_UPLOAD_MESSAGE,
+} from "@/modules/bookshelf/lib/bookMetadataHeuristics";
 
 interface EnhancedUploadBookDialogProps {
   open: boolean;
@@ -277,11 +281,8 @@ const EnhancedUploadBookDialog = ({
       newErrors.bookFile = "File size exceeds 200MB limit";
     }
     
-    if (bookFile) {
-      const ext = bookFile.name.split('.').pop()?.toLowerCase();
-      if (!['pdf', 'epub', 'mobi', 'txt', 'docx'].includes(ext || '')) {
-        newErrors.bookFile = "Unsupported file format. Use PDF, EPUB, TXT, or DOCX";
-      }
+    if (bookFile && !isSupportedBookUploadFile(bookFile)) {
+      newErrors.bookFile = PDF_ONLY_UPLOAD_MESSAGE;
     }
     
     if (pricingModel === "paid" && monetizationEnabled) {
@@ -327,10 +328,9 @@ const EnhancedUploadBookDialog = ({
         return;
       }
       
-      // Validate format
-      const ext = file.name.split('.').pop()?.toLowerCase();
-      if (!['pdf', 'epub', 'mobi', 'txt', 'docx'].includes(ext || '')) {
-        setErrors(prev => ({ ...prev, bookFile: "Unsupported format. Use PDF, EPUB, TXT, or DOCX" }));
+      // Validate format (PDF only while other formats are on hold)
+      if (!isSupportedBookUploadFile(file)) {
+        setErrors(prev => ({ ...prev, bookFile: PDF_ONLY_UPLOAD_MESSAGE }));
         return;
       }
       
@@ -604,8 +604,10 @@ const EnhancedUploadBookDialog = ({
                   ) : (
                     <div className="text-center">
                       <Upload className="w-10 h-10 mx-auto mb-3 text-muted-foreground" />
-                      <p className="font-medium">Upload PDF/EPUB/TXT/DOCX</p>
-                      <p className="text-sm text-muted-foreground">Max size: 200MB</p>
+                      <p className="font-medium">Upload PDF Book</p>
+                      <p className="text-sm text-muted-foreground">
+                        PDF only • Max size: 200MB (EPUB, HTML &amp; other formats on hold)
+                      </p>
                     </div>
                   )}
                 </div>
@@ -618,7 +620,7 @@ const EnhancedUploadBookDialog = ({
                 <input
                   ref={bookInputRef}
                   type="file"
-                  accept=".pdf,.epub,.mobi,.txt,.docx"
+                  accept=".pdf,application/pdf"
                   className="hidden"
                   onChange={handleBookSelect}
                 />

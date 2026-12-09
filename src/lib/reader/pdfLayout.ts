@@ -18,8 +18,8 @@ export interface PdfCanvasMetrics {
   overflowsVertically: boolean;
 }
 
-export function getDefaultPdfFitMode(viewportWidth: number): "page" | "width" {
-  return viewportWidth > 0 && viewportWidth < 768 ? "width" : "page";
+export function getDefaultPdfFitMode(_viewportWidth: number): "page" | "width" {
+  return "width";
 }
 
 export function computePdfCanvasMetrics({
@@ -32,10 +32,10 @@ export function computePdfCanvasMetrics({
 }: PdfCanvasMetricsInput): PdfCanvasMetrics {
   const safeContainerWidth = Math.max(containerWidth, 240);
   const safeContainerHeight = Math.max(containerHeight, 240);
-  // Keep compact horizontal padding on phones so PDF pages fill width cleanly
-  // without clipping left/right edges.
-  const horizontalPad = safeContainerWidth < 640 ? 12 : 24;
-  const verticalPad = safeContainerWidth < 640 ? 12 : 24;
+  // Fill full reading width edge-to-edge in "width" mode across mobile, tablet, and desktop
+  // (zero empty left/right gutters); keep compact framing padding only in "page" overview mode.
+  const horizontalPad = fitMode === "width" ? 0 : safeContainerWidth < 640 ? 12 : 24;
+  const verticalPad = fitMode === "width" ? 0 : safeContainerWidth < 640 ? 12 : 24;
 
   const availableWidth = Math.max(safeContainerWidth - horizontalPad, 220);
   const availableHeight = Math.max(safeContainerHeight - verticalPad, 200);

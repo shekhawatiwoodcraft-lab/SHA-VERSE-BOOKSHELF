@@ -12,6 +12,10 @@ import { useRealtimeScope } from "@/hooks/useRealtimeScope";
 import { realtimeManager } from "@/lib/realtime/realtimeManager";
 import type { BookPatch } from "@/lib/realtime/cachePatchers";
 import { resolveClientApiUrl } from "@/lib/ai/apiBase";
+import {
+  isSupportedBookUploadFile,
+  PDF_ONLY_UPLOAD_MESSAGE,
+} from "@/modules/bookshelf/lib/bookMetadataHeuristics";
 
 export interface Book {
   id: string;
@@ -99,6 +103,10 @@ export const useBooks = (options: {
       precomputedFileHash?: string;
     }) => {
       if (!user?.id) throw new Error("Not authenticated");
+
+      if (bookFile && !isSupportedBookUploadFile(bookFile)) {
+        throw new Error(PDF_ONLY_UPLOAD_MESSAGE);
+      }
 
       let coverUrl = null;
       let bookUrl = null;
@@ -271,8 +279,8 @@ export const useBooks = (options: {
         toast.error('Storage limit exceeded. Please upgrade your plan or remove some files.');
       } else if (msg.includes('file_size_limit')) {
         toast.error('File too large. Maximum file size is 100MB.');
-      } else if (msg.includes('invalid_file_format')) {
-        toast.error('Invalid file format. Please upload PDF, EPUB, or MOBI files.');
+      } else if (msg.includes('invalid_file_format') || msg.includes('Only PDF books')) {
+        toast.error(PDF_ONLY_UPLOAD_MESSAGE);
       } else if (msg.includes('not_authenticated')) {
         toast.error('Please sign in to upload books.');
       } else {

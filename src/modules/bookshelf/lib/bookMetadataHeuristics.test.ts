@@ -6,6 +6,7 @@ import {
   detectLanguage,
   extractTitleAuthorFromPageLines,
   isJunkMetadataValue,
+  isSupportedBookUploadFile,
   MAX_BULK_BOOKS,
   parseTitleAndAuthorFromFilename,
   validateBulkFileSelection,
@@ -134,9 +135,15 @@ test("buildAutoDescription skips TOC/copyright boilerplate and extracts clean pa
   assert.ok(!desc.includes("....."));
 });
 
-test("validateBulkFileSelection enforces max 20 books, file size, extension, and dedupe", () => {
-  const mkFile = (name: string, size = 1024) =>
-    ({ name, size } as unknown as File);
+test("validateBulkFileSelection enforces max 20 books, file size, PDF-only format, and dedupe", () => {
+  const mkFile = (name: string, size = 1024, type?: string) =>
+    ({ name, size, type } as unknown as File);
+
+  assert.equal(isSupportedBookUploadFile(mkFile("Book.pdf", 100)), true);
+  assert.equal(isSupportedBookUploadFile(mkFile("Book.PDF", 100, "application/pdf")), true);
+  assert.equal(isSupportedBookUploadFile(mkFile("Book.epub", 100, "application/epub+zip")), false);
+  assert.equal(isSupportedBookUploadFile(mkFile("Book.html", 100, "text/html")), false);
+  assert.equal(isSupportedBookUploadFile(mkFile("disguised.pdf", 100, "text/html")), false);
 
   const files25 = Array.from({ length: 25 }, (_, i) => mkFile(`Book_${i + 1}.pdf`, 2048));
   const res = validateBulkFileSelection([], files25);
@@ -150,9 +157,11 @@ test("validateBulkFileSelection enforces max 20 books, file size, extension, and
       mkFile("virus.exe", 500),
       mkFile("empty.pdf", 0),
       mkFile("Book_2.epub", 4096),
+      mkFile("Book_3.html", 4096),
+      mkFile("Book_4.pdf", 4096),
     ]
   );
   assert.equal(dupAndBad.accepted.length, 1);
-  assert.equal(dupAndBad.accepted[0].name, "Book_2.epub");
-  assert.equal(dupAndBad.rejectedReasons.length, 3);
+  assert.equal(dupAndBad.accepted[0].name, "Book_4.pdf");
+  assert.equal(dupAndBad.rejectedReasons.length, 5);
 });
