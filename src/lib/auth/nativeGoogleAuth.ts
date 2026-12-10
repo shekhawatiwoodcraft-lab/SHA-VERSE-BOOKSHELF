@@ -16,8 +16,8 @@ async function ensureInitialized() {
   if (initialized) return;
   await SocialLogin.initialize({
     google: {
-      // ⚠️ Hamesha WEB client ID. Android client ID yahan NAHI aata —
-      // Google Play Services APK ko SHA-1 + package name se pehchanta hai.
+      // Always pass the Web Client ID here. Google Play Services identifies
+      // the Android APK automatically using SHA-1 + package name.
       webClientId: GOOGLE_WEB_CLIENT_ID,
       // Extra aliases some plugin versions read at runtime; not in the public types.
       clientId: GOOGLE_WEB_CLIENT_ID,
@@ -40,19 +40,13 @@ export function shouldUseNativeGoogle(): boolean {
 }
 
 /**
- * Kya SocialLogin ka NATIVE module is APK me actually compile hua hai?
- *
- * Capacitor har registered plugin ko `capacitor.plugins.json` se load karta
- * hai. Agar `npx cap sync android` nahi chala, ya plugin ka Gradle module
- * build fail ho gaya, to plugin JS me to import ho jata hai lekin native
- * side missing rehta hai → "plugin is not implemented on android".
- * Isse hum PEHLE hi detect kar lete hain, call fail hone ka wait nahi karte.
+ * Returns whether the native SocialLogin plugin is registered in this APK build.
  */
 export function isNativeGooglePluginAvailable(): boolean {
   return Capacitor.isNativePlatform() && Capacitor.isPluginAvailable("SocialLogin");
 }
 
-/** Diagnostic string — toast/console me exact reason dikhane ke liye. */
+/** Diagnostic string surfaced in warnings/logs for native Google Sign-In. */
 export function nativeGoogleDiagnostics(): string {
   return [
     `platform=${Capacitor.getPlatform()}`,
@@ -91,7 +85,7 @@ function isUnimplemented(e: unknown): boolean {
 export async function nativeGoogleSignIn(): Promise<void> {
   if (!GOOGLE_WEB_CLIENT_ID) {
     throw new Error(
-      "Google Web Client ID set nahi hai. src/config/googleAuth.ts me GOOGLE_WEB_CLIENT_ID paste karo."
+      "Google Web Client ID is missing. Configure GOOGLE_WEB_CLIENT_ID in src/config/googleAuth.ts."
     );
   }
 
@@ -106,7 +100,7 @@ export async function nativeGoogleSignIn(): Promise<void> {
   } catch (e) {
     if (isUnimplemented(e)) {
       const err = new Error(
-        `SocialLogin native module APK me registered nahi hai (${nativeGoogleDiagnostics()})`
+        `SocialLogin native module is not registered in this APK (${nativeGoogleDiagnostics()})`
       ) as Error & { code?: string };
       err.code = "UNIMPLEMENTED";
       throw err;
@@ -120,7 +114,7 @@ export async function nativeGoogleSignIn(): Promise<void> {
   } catch (e) {
     if (isUnimplemented(e)) {
       const err = new Error(
-        `SocialLogin native module APK me registered nahi hai (${nativeGoogleDiagnostics()})`
+        `SocialLogin native module is not registered in this APK (${nativeGoogleDiagnostics()})`
       ) as Error & { code?: string };
       err.code = "UNIMPLEMENTED";
       throw err;
@@ -141,7 +135,7 @@ export async function nativeGoogleSignIn(): Promise<void> {
 
   if (!idToken) {
     throw new Error(
-      `Google se idToken nahi mila. Google Cloud me Android client (package ${ANDROID_PACKAGE_NAME} + SHA-1) aur Web client ID check karo.`
+      `No idToken returned from Google. Verify your Android OAuth client (package ${ANDROID_PACKAGE_NAME} + SHA-1) and Web Client ID.`
     );
   }
 

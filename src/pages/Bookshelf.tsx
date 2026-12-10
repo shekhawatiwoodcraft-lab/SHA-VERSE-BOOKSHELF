@@ -482,7 +482,7 @@ const Bookshelf = () => {
                         className="cursor-pointer"
                       >
                         <SettingsIcon className="w-4 h-4 mr-2" />
-                        Account &amp; Settings
+                        Settings &amp; Themes
                       </DropdownMenuItem>
                     )}
                     {profileMenu.showAdminPanel && (

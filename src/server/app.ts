@@ -34,6 +34,7 @@ import { PdfEngineManager } from "../lib/pdf-engine/jobManager";
 import { registerPdfEngineRoutes } from "../lib/pdf-engine/pdfRoutes";
 import { BookOptimizationManager } from "../lib/compression/optimizationManager";
 import { registerCompressionRoutes } from "../lib/compression/optimizationRoutes";
+import { registerAccountDeletionRoutes } from "../lib/account/deleteAccountServer";
 
 const PORT = Number(process.env.PORT || 3000);
 const SUPABASE_ENABLED = true;
@@ -698,6 +699,16 @@ export async function startServer() {
     getAllowedOrigins: () =>
       getAllowedCorsOrigins(process.env.APP_URL, process.env.CORS_ALLOWED_ORIGINS),
     authorizer: bookAuthorizer,
+  });
+
+  registerAccountDeletionRoutes(app, {
+    verifyStrictAuth,
+    checkRateLimit,
+    getAllowedOrigins: () =>
+      getAllowedCorsOrigins(process.env.APP_URL, process.env.CORS_ALLOWED_ORIGINS),
+    supabaseUrl: SUPABASE_URL,
+    supabaseAnonKey: SUPABASE_ANON_KEY,
+    supabaseSecretKey,
   });
 
   // AI service health & capability advertisement (no secrets exposed)

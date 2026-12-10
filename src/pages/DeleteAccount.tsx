@@ -8,8 +8,11 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/contexts/AuthContext";
-import { supabase } from "@/integrations/supabase/client";
 import { APP_OWNER_EMAIL } from "@/modules/bookshelf/lib/uploadAccess";
+import {
+  deleteAuthenticatedUserAccount,
+  isDeleteConfirmationValid,
+} from "@/lib/auth/deleteAccount";
 
 export default function DeleteAccount() {
   const navigate = useNavigate();
@@ -20,17 +23,13 @@ export default function DeleteAccount() {
 
   const handleDeleteNow = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user?.id || confirmText.trim().toUpperCase() !== "DELETE") return;
+    if (!user?.id || !isDeleteConfirmationValid(confirmText) || deleting) return;
     setDeleting(true);
     try {
-      const fn = await supabase.functions.invoke("delete-account");
-      if (fn.error) {
-        const rpc = await supabase.rpc("delete_user_account", { p_user_id: user.id });
-        if (rpc.error) throw rpc.error;
-      }
+      const result = await deleteAuthenticatedUserAccount(user.id, confirmText);
       toast({
-        title: "Account Deleted",
-        description: "Your Sha-Verse: Bookshelf account and personal records have been removed.",
+        title: result.status === "deleted" ? "Account Deleted" : "Account Erased & Closed",
+        description: result.message,
       });
       await signOut();
       navigate("/auth");

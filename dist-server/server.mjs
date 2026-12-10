@@ -1,8 +1,8 @@
 // src/server/app.ts
 import express from "express";
-import path5 from "path";
-import crypto8 from "crypto";
-import fs5 from "fs";
+import path10 from "path";
+import crypto11 from "crypto";
+import fs11 from "fs";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 
 // src/lib/ai/languages.ts
@@ -6802,6 +6802,2542 @@ data: ${JSON.stringify({ job: data })}
   });
 }
 
+// src/lib/compression/optimizationManager.ts
+import crypto10 from "node:crypto";
+import fs10 from "node:fs";
+import os4 from "node:os";
+import path9 from "node:path";
+
+// src/lib/compression/comicOptimizer.ts
+import { execFile as execFile4 } from "node:child_process";
+import fs7 from "node:fs";
+import path7 from "node:path";
+import { promisify as promisify4 } from "node:util";
+import JSZip from "jszip";
+
+// src/lib/compression/imageProcessor.ts
+import { execFile as execFile3 } from "node:child_process";
+import crypto9 from "node:crypto";
+import fs6 from "node:fs";
+import os3 from "node:os";
+import path6 from "node:path";
+import { promisify as promisify3 } from "node:util";
+
+// src/lib/compression/safety.ts
+import crypto8 from "node:crypto";
+import fs5 from "node:fs";
+import path5 from "node:path";
+var DEFAULT_MIN_SAVINGS_RATIO = 0.05;
+var DEFAULT_OPTIMIZATION_TIMEOUT_MS = 18e4;
+var MAX_OPTIMIZABLE_FILE_BYTES = 200 * 1024 * 1024;
+function evaluateAtomicReplacement(params) {
+  const {
+    originalSizeBytes,
+    optimizedSizeBytes,
+    pageOrChapterCount,
+    minSavingsRatio = DEFAULT_MIN_SAVINGS_RATIO
+  } = params;
+  if (!Number.isFinite(optimizedSizeBytes) || optimizedSizeBytes <= 0) {
+    return {
+      shouldReplace: false,
+      reason: "INVALID_OUTPUT_EMPTY",
+      originalSizeBytes,
+      optimizedSizeBytes: Math.max(0, optimizedSizeBytes || 0),
+      savingsBytes: 0,
+      savingsPercent: 0
+    };
+  }
+  if (!Number.isFinite(pageOrChapterCount) || pageOrChapterCount <= 0) {
+    return {
+      shouldReplace: false,
+      reason: "INVALID_OUTPUT_STRUCTURE",
+      originalSizeBytes,
+      optimizedSizeBytes,
+      savingsBytes: 0,
+      savingsPercent: 0
+    };
+  }
+  if (!Number.isFinite(originalSizeBytes) || originalSizeBytes <= 0) {
+    return {
+      shouldReplace: false,
+      reason: "NO_SIZE_REDUCTION",
+      originalSizeBytes: 0,
+      optimizedSizeBytes,
+      savingsBytes: 0,
+      savingsPercent: 0
+    };
+  }
+  const savingsBytes = originalSizeBytes - optimizedSizeBytes;
+  const savingsRatio = savingsBytes / originalSizeBytes;
+  const savingsPercent = Number((savingsRatio * 100).toFixed(2));
+  if (optimizedSizeBytes >= originalSizeBytes) {
+    return {
+      shouldReplace: false,
+      reason: "NO_SIZE_REDUCTION",
+      originalSizeBytes,
+      optimizedSizeBytes,
+      savingsBytes: 0,
+      savingsPercent: 0
+    };
+  }
+  if (savingsRatio <= minSavingsRatio) {
+    return {
+      shouldReplace: false,
+      reason: "BELOW_MIN_SAVINGS_THRESHOLD",
+      originalSizeBytes,
+      optimizedSizeBytes,
+      savingsBytes,
+      savingsPercent
+    };
+  }
+  return {
+    shouldReplace: true,
+    reason: "SAVINGS_THRESHOLD_MET",
+    originalSizeBytes,
+    optimizedSizeBytes,
+    savingsBytes,
+    savingsPercent
+  };
+}
+function sanitizeFileStem(rawName) {
+  const base = path5.basename(rawName || "book").replace(/\.[^.]+$/, "");
+  const clean = base.replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "");
+  return (clean || "book").slice(0, 80);
+}
+function buildOptimizedFilename(originalName, targetExt) {
+  const cleanOriginal = path5.basename(originalName || "book.pdf");
+  const extFromName = path5.extname(cleanOriginal).replace(/^\./, "").toLowerCase();
+  const ext = (targetExt || extFromName || "pdf").replace(/[^a-z0-9]/gi, "").toLowerCase();
+  const stem = sanitizeFileStem(cleanOriginal).replace(/^optimized_+/i, "");
+  return `optimized_${stem}.${ext}`;
+}
+function buildOptimizedStoragePath(userId, originalName, targetExt) {
+  const safeUser = userId.replace(/[^a-zA-Z0-9_-]/g, "");
+  const rand = crypto8.randomBytes(4).toString("hex");
+  const optimizedName = buildOptimizedFilename(originalName, targetExt);
+  return `${safeUser}/files/${Date.now()}_${rand}_${optimizedName}`;
+}
+function buildCoverStoragePaths(userId, uniqueSeed) {
+  const safeUser = userId.replace(/[^a-zA-Z0-9_-]/g, "");
+  const seed = (uniqueSeed || `${Date.now()}_${crypto8.randomBytes(4).toString("hex")}`).replace(
+    /[^a-zA-Z0-9_-]/g,
+    "_"
+  );
+  return {
+    coverObjectPath: `${safeUser}/covers/${seed}.webp`,
+    thumbnailObjectPath: `${safeUser}/covers/${seed}_thumb_300.webp`
+  };
+}
+function assertSafeZipEntryPath(entryName) {
+  if (!entryName || entryName.includes("\0") || entryName.includes("\\") || entryName.startsWith("/")) {
+    throw new Error(`Unsafe archive entry path rejected: "${entryName}"`);
+  }
+  const normalized = path5.posix.normalize(entryName);
+  if (!normalized || normalized === "." || normalized === ".." || normalized.startsWith("../") || normalized.includes("/../") || normalized.startsWith("/")) {
+    throw new Error(`Archive path traversal detected in "${entryName}"`);
+  }
+  return normalized;
+}
+function resolveConstrainedPath(baseDir, fileName) {
+  const resolvedBase = path5.resolve(baseDir);
+  const safeName = path5.basename(fileName).replace(/[^a-zA-Z0-9._-]/g, "_");
+  const fullPath = path5.resolve(resolvedBase, safeName);
+  if (fullPath !== resolvedBase && !fullPath.startsWith(resolvedBase + path5.sep)) {
+    throw new Error(`Path escape rejected for "${fileName}"`);
+  }
+  return fullPath;
+}
+function detectBookFormat(params) {
+  const { fileName, mimeType, magicBytes } = params;
+  if (magicBytes && magicBytes.length >= 4) {
+    const headStr = Buffer.from(magicBytes.subarray(0, Math.min(1024, magicBytes.length))).toString("latin1");
+    if (headStr.includes("%PDF-")) return "pdf";
+    if (magicBytes[0] === 82 && magicBytes[1] === 97 && magicBytes[2] === 114 && magicBytes[3] === 33) {
+      return "cbr";
+    }
+    if (magicBytes[0] === 80 && magicBytes[1] === 75) {
+      const lower = (fileName || "").toLowerCase();
+      if (lower.endsWith(".cbz") || mimeType?.includes("comicbook+zip") || mimeType?.includes("x-cbz")) {
+        return "cbz";
+      }
+      if (headStr.includes("application/epub+zip") || lower.endsWith(".epub") || mimeType?.includes("epub")) {
+        return "epub";
+      }
+    }
+  }
+  const ext = path5.extname((fileName || "").split("?")[0]).toLowerCase();
+  if (ext === ".pdf" || mimeType === "application/pdf") return "pdf";
+  if (ext === ".epub" || mimeType === "application/epub+zip") return "epub";
+  if (ext === ".cbz" || mimeType === "application/vnd.comicbook+zip" || mimeType === "application/x-cbz") {
+    return "cbz";
+  }
+  if (ext === ".cbr" || mimeType === "application/vnd.comicbook-rar" || mimeType === "application/x-cbr") {
+    return "cbr";
+  }
+  return null;
+}
+async function sha256File(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto8.createHash("sha256");
+    const stream = fs5.createReadStream(filePath);
+    stream.on("data", (chunk) => hash.update(chunk));
+    stream.on("end", () => resolve(hash.digest("hex")));
+    stream.on("error", reject);
+  });
+}
+function sha256Buffer(buffer) {
+  return crypto8.createHash("sha256").update(buffer).digest("hex");
+}
+function minifyCssSafe(css) {
+  if (!css || css.length < 32) return css;
+  return css.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, " ").replace(/\s*([{}:;,>~])\s*/g, "$1").replace(/;}/g, "}").trim();
+}
+function minifyHtmlSafe(html) {
+  if (!html || html.length < 48) return html;
+  const preserved = [];
+  const tokenPrefix = "__SV_PRESERVE_BLOCK_";
+  let masked = html.replace(
+    /<(pre|code|textarea|script|style)\b[^>]*>[\s\S]*?<\/\1>/gi,
+    (match) => {
+      const idx = preserved.length;
+      preserved.push(match);
+      return `${tokenPrefix}${idx}__`;
+    }
+  );
+  masked = masked.replace(/<!--(?!\[if)[\s\S]*?-->/g, "");
+  masked = masked.replace(/>\s+</g, "><").replace(/[ \t\r\n]{2,}/g, " ").trim();
+  return masked.replace(/__SV_PRESERVE_BLOCK_(\d+)__/g, (_, i) => preserved[Number(i)] ?? "");
+}
+function minifySvgSafe(svg) {
+  if (!svg || svg.length < 48) return svg;
+  return svg.replace(/<!--[\s\S]*?-->/g, "").replace(/>\s+</g, "><").replace(/[ \t\r\n]{2,}/g, " ").trim();
+}
+
+// src/lib/compression/imageProcessor.ts
+var execFileAsync3 = promisify3(execFile3);
+var cachedSharp;
+var cachedPillow;
+async function getSharpFactory() {
+  if (cachedSharp !== void 0) return cachedSharp;
+  try {
+    const modName = "sharp";
+    const mod = await import(
+      /* @vite-ignore */
+      modName
+    );
+    cachedSharp = typeof mod.default === "function" ? mod.default : null;
+  } catch {
+    cachedSharp = null;
+  }
+  return cachedSharp;
+}
+async function hasPythonPillow() {
+  if (cachedPillow !== void 0) return cachedPillow;
+  try {
+    await execFileAsync3(
+      process.env.PDF_PYTHON_BIN || "python3",
+      ["-c", "from PIL import Image; print('ok')"],
+      { timeout: 3e3 }
+    );
+    cachedPillow = true;
+  } catch {
+    cachedPillow = false;
+  }
+  return cachedPillow;
+}
+async function detectImageCapabilities() {
+  const [sharpFn, pillowOk] = await Promise.all([getSharpFactory(), hasPythonPillow()]);
+  return { sharp: Boolean(sharpFn), pillow: pillowOk };
+}
+async function optimizeImageBuffer(inputBuffer, options = {}) {
+  const {
+    sourceExtension = "jpg",
+    targetFormat = "auto",
+    maxWidth = 1600,
+    quality = 80,
+    convertOpaquePngTo = "webp"
+  } = options;
+  const normalizedExt = sourceExtension.toLowerCase().replace(/^\./, "");
+  const fallbackExt = normalizedExt === "png" ? "png" : normalizedExt === "webp" ? "webp" : "jpeg";
+  const sharpFactory = await getSharpFactory();
+  if (sharpFactory) {
+    try {
+      const base = sharpFactory(inputBuffer).rotate();
+      const meta = await base.metadata();
+      let isTransparent = Boolean(meta.hasAlpha);
+      if (isTransparent && normalizedExt === "png") {
+        try {
+          const stats = await sharpFactory(inputBuffer).stats();
+          if (stats.isOpaque) isTransparent = false;
+        } catch {
+        }
+      }
+      let chosenFormat;
+      if (targetFormat !== "auto") {
+        chosenFormat = targetFormat;
+      } else if (normalizedExt === "png") {
+        chosenFormat = !isTransparent && convertOpaquePngTo ? convertOpaquePngTo : "png";
+      } else if (normalizedExt === "webp") {
+        chosenFormat = "webp";
+      } else {
+        chosenFormat = "jpeg";
+      }
+      let pipeline = sharpFactory(inputBuffer).rotate();
+      if (maxWidth > 0 && meta.width && meta.width > maxWidth) {
+        pipeline = pipeline.resize({ width: maxWidth, withoutEnlargement: true });
+      }
+      if (chosenFormat === "webp") {
+        pipeline = pipeline.webp({ quality, effort: 4 });
+      } else if (chosenFormat === "jpeg") {
+        pipeline = pipeline.jpeg({ quality, progressive: true, mozjpeg: true });
+      } else {
+        pipeline = pipeline.png({ compressionLevel: 9, palette: true, quality });
+      }
+      const outBuf = await pipeline.toBuffer();
+      return {
+        buffer: outBuf,
+        mimeType: `image/${chosenFormat}`,
+        extension: chosenFormat,
+        width: meta.width,
+        height: meta.height,
+        hasAlpha: isTransparent,
+        reencoded: true,
+        processor: "sharp"
+      };
+    } catch {
+    }
+  }
+  if (await hasPythonPillow()) {
+    const tmpDir = fs6.mkdtempSync(path6.join(os3.tmpdir(), "sv-img-"));
+    const id = crypto9.randomUUID();
+    const inPath = resolveConstrainedPath(tmpDir, `${id}_in.${normalizedExt || "bin"}`);
+    const outPath = resolveConstrainedPath(tmpDir, `${id}_out.bin`);
+    try {
+      fs6.writeFileSync(inPath, inputBuffer, { mode: 384 });
+      const pyScript = `
+import json, sys
+from PIL import Image, ImageOps
+in_p, out_p, target_fmt, max_w, qual, conv_png = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5]), sys.argv[6]
+im = Image.open(in_p)
+im = ImageOps.exif_transpose(im)
+has_alpha = im.mode in ("RGBA", "LA") or ("transparency" in im.info)
+if has_alpha and im.mode in ("RGBA", "LA"):
+    alpha_band = im.getchannel("A")
+    lo, hi = alpha_band.getextrema()
+    if lo == 255:
+        has_alpha = False
+if max_w > 0 and im.width > max_w:
+    ratio = max_w / float(im.width)
+    im = im.resize((max_w, max(1, int(round(im.height * ratio)))), Image.Resampling.LANCZOS)
+if target_fmt == "auto":
+    if in_p.lower().endswith(".png"):
+        chosen = conv_png if (not has_alpha and conv_png in ("webp", "jpeg")) else "png"
+    elif in_p.lower().endswith(".webp"):
+        chosen = "webp"
+    else:
+        chosen = "jpeg"
+else:
+    chosen = target_fmt
+if chosen in ("jpeg",) and im.mode not in ("RGB", "L"):
+    im = im.convert("RGB")
+elif chosen == "webp" and im.mode not in ("RGB", "RGBA"):
+    im = im.convert("RGBA" if has_alpha else "RGB")
+save_kwargs = {"quality": qual}
+if chosen == "jpeg":
+    save_kwargs["optimize"] = True
+    save_kwargs["progressive"] = True
+elif chosen == "webp":
+    save_kwargs["method"] = 4
+elif chosen == "png":
+    save_kwargs = {"optimize": True}
+im.save(out_p, format=chosen.upper(), **save_kwargs)
+print(json.dumps({"ext": chosen, "hasAlpha": has_alpha, "width": im.width, "height": im.height}))
+`;
+      const { stdout } = await execFileAsync3(
+        process.env.PDF_PYTHON_BIN || "python3",
+        ["-c", pyScript, inPath, outPath, targetFormat, String(maxWidth), String(quality), convertOpaquePngTo || "none"],
+        { timeout: 3e4 }
+      );
+      if (fs6.existsSync(outPath)) {
+        const meta = JSON.parse(stdout.trim());
+        const outBuf = fs6.readFileSync(outPath);
+        return {
+          buffer: outBuf,
+          mimeType: `image/${meta.ext}`,
+          extension: meta.ext,
+          width: meta.width,
+          height: meta.height,
+          hasAlpha: Boolean(meta.hasAlpha),
+          reencoded: true,
+          processor: "pillow"
+        };
+      }
+    } catch {
+    } finally {
+      try {
+        fs6.rmSync(tmpDir, { recursive: true, force: true });
+      } catch {
+      }
+    }
+  }
+  return {
+    buffer: inputBuffer,
+    mimeType: `image/${fallbackExt}`,
+    extension: fallbackExt,
+    hasAlpha: fallbackExt === "png",
+    reencoded: false,
+    processor: "none"
+  };
+}
+
+// src/lib/compression/comicOptimizer.ts
+var execFileAsync4 = promisify4(execFile4);
+var COMIC_IMAGE_EXTS = /* @__PURE__ */ new Set([".jpg", ".jpeg", ".png", ".webp"]);
+async function probeSevenZip() {
+  for (const bin of ["7z", "7za", "unrar"]) {
+    try {
+      await execFileAsync4(bin, [bin === "unrar" ? "-v" : "--help"], { timeout: 2500 });
+      return bin;
+    } catch {
+    }
+  }
+  return null;
+}
+async function optimizeComicArchiveFile(params) {
+  const { inputPath, workDir, originalFileName, format, options = {} } = params;
+  const {
+    maxImageWidth = 1600,
+    imageQuality = 80,
+    minSavingsRatio = DEFAULT_MIN_SAVINGS_RATIO
+  } = options;
+  const notes = [];
+  if (!fs7.existsSync(inputPath)) {
+    return {
+      format,
+      success: false,
+      outputPath: null,
+      originalSizeBytes: 0,
+      optimizedSizeBytes: 0,
+      savingsBytes: 0,
+      savingsPercent: 0,
+      pageOrChapterCount: 0,
+      keptOriginal: true,
+      linearized: false,
+      mimeType: format === "cbz" ? "application/vnd.comicbook+zip" : "application/vnd.comicbook-rar",
+      targetExtension: format,
+      notes: ["Input comic archive missing."],
+      errorCode: "INPUT_MISSING",
+      errorMessage: "Input comic archive missing."
+    };
+  }
+  const originalBuffer = fs7.readFileSync(inputPath);
+  const originalSizeBytes = originalBuffer.byteLength;
+  if (format === "cbr") {
+    const extractor = await probeSevenZip();
+    if (!extractor) {
+      notes.push("CBR extraction binary (7z/unrar) unavailable; preserved original CBR cleanly.");
+      return {
+        format: "cbr",
+        success: true,
+        outputPath: null,
+        originalSizeBytes,
+        optimizedSizeBytes: originalSizeBytes,
+        savingsBytes: 0,
+        savingsPercent: 0,
+        pageOrChapterCount: 1,
+        keptOriginal: true,
+        linearized: false,
+        mimeType: "application/vnd.comicbook-rar",
+        targetExtension: "cbr",
+        notes
+      };
+    }
+    const extractDir = resolveConstrainedPath(workDir, `cbr_extract_${Date.now()}`);
+    fs7.mkdirSync(extractDir, { recursive: true });
+    try {
+      const args = extractor === "unrar" ? ["x", "-y", inputPath, extractDir] : ["x", "-y", `-o${extractDir}`, inputPath];
+      await execFileAsync4(extractor, args, { timeout: 6e4 });
+      const tempZip = new JSZip();
+      let imageCount = 0;
+      const walk = (dir, relBase = "") => {
+        for (const item of fs7.readdirSync(dir)) {
+          const full = path7.join(dir, item);
+          const rel = relBase ? `${relBase}/${item}` : item;
+          const st = fs7.statSync(full);
+          if (st.isDirectory()) {
+            walk(full, rel);
+          } else {
+            const safeRel = assertSafeZipEntryPath(rel);
+            if (COMIC_IMAGE_EXTS.has(path7.posix.extname(safeRel).toLowerCase())) {
+              imageCount += 1;
+            }
+            tempZip.file(safeRel, fs7.readFileSync(full));
+          }
+        }
+      };
+      walk(extractDir);
+      if (imageCount === 0) throw new Error("No comic image pages extracted from CBR.");
+      const tmpCbzPath = resolveConstrainedPath(workDir, `converted_${Date.now()}.cbz`);
+      fs7.writeFileSync(tmpCbzPath, await tempZip.generateAsync({ type: "nodebuffer" }));
+      const cbzResult = await optimizeComicArchiveFile({
+        inputPath: tmpCbzPath,
+        workDir,
+        originalFileName: originalFileName.replace(/\.cbr$/i, ".cbz"),
+        format: "cbz",
+        options
+      });
+      try {
+        if (fs7.existsSync(tmpCbzPath)) fs7.unlinkSync(tmpCbzPath);
+      } catch {
+      }
+      if (!cbzResult.keptOriginal && cbzResult.outputPath && cbzResult.optimizedSizeBytes < originalSizeBytes * (1 - minSavingsRatio)) {
+        return cbzResult;
+      }
+      return {
+        format: "cbr",
+        success: true,
+        outputPath: null,
+        originalSizeBytes,
+        optimizedSizeBytes: originalSizeBytes,
+        savingsBytes: 0,
+        savingsPercent: 0,
+        pageOrChapterCount: imageCount,
+        keptOriginal: true,
+        linearized: false,
+        mimeType: "application/vnd.comicbook-rar",
+        targetExtension: "cbr",
+        notes: ["Kept original CBR because savings threshold was not exceeded."]
+      };
+    } catch (err) {
+      notes.push(`CBR optimization skipped safely: ${err instanceof Error ? err.message : String(err)}`);
+      return {
+        format: "cbr",
+        success: true,
+        outputPath: null,
+        originalSizeBytes,
+        optimizedSizeBytes: originalSizeBytes,
+        savingsBytes: 0,
+        savingsPercent: 0,
+        pageOrChapterCount: 1,
+        keptOriginal: true,
+        linearized: false,
+        mimeType: "application/vnd.comicbook-rar",
+        targetExtension: "cbr",
+        notes
+      };
+    } finally {
+      try {
+        fs7.rmSync(extractDir, { recursive: true, force: true });
+      } catch {
+      }
+    }
+  }
+  try {
+    const srcZip = await JSZip.loadAsync(originalBuffer);
+    const outZip = new JSZip();
+    let pageCount = 0;
+    let reencodedCount = 0;
+    for (const rawName of Object.keys(srcZip.files)) {
+      const entry = srcZip.files[rawName];
+      if (!entry || entry.dir) continue;
+      const safePath = assertSafeZipEntryPath(rawName);
+      const rawBuf = await entry.async("nodebuffer");
+      const ext = path7.posix.extname(safePath).toLowerCase();
+      if (COMIC_IMAGE_EXTS.has(ext)) {
+        pageCount += 1;
+        const processed = await optimizeImageBuffer(rawBuf, {
+          sourceExtension: ext.slice(1),
+          targetFormat: "webp",
+          maxWidth: maxImageWidth,
+          quality: imageQuality
+        });
+        if (processed.reencoded && processed.buffer.byteLength < rawBuf.byteLength) {
+          reencodedCount += 1;
+          const nextPath = safePath.slice(0, -ext.length) + `.${processed.extension}`;
+          outZip.file(nextPath, processed.buffer, { compression: "DEFLATE", compressionOptions: { level: 6 } });
+          continue;
+        }
+      }
+      outZip.file(safePath, rawBuf, { compression: "DEFLATE", compressionOptions: { level: 6 } });
+    }
+    if (pageCount <= 0) {
+      throw new Error("CBZ contains 0 readable comic image pages.");
+    }
+    const outBuffer = await outZip.generateAsync({ type: "nodebuffer" });
+    const decision = evaluateAtomicReplacement({
+      originalSizeBytes,
+      optimizedSizeBytes: outBuffer.byteLength,
+      pageOrChapterCount: pageCount,
+      minSavingsRatio
+    });
+    if (!decision.shouldReplace) {
+      notes.push(`Kept original CBZ (${decision.reason}: ${decision.savingsPercent}% change).`);
+      return {
+        format: "cbz",
+        success: true,
+        outputPath: null,
+        originalSizeBytes,
+        optimizedSizeBytes: originalSizeBytes,
+        savingsBytes: 0,
+        savingsPercent: 0,
+        pageOrChapterCount: pageCount,
+        keptOriginal: true,
+        linearized: false,
+        mimeType: "application/vnd.comicbook+zip",
+        targetExtension: "cbz",
+        notes
+      };
+    }
+    const outputPath = resolveConstrainedPath(workDir, buildOptimizedFilename(originalFileName, "cbz"));
+    fs7.writeFileSync(outputPath, outBuffer, { mode: 384 });
+    notes.push(`CBZ optimized (${reencodedCount}/${pageCount} pages re-encoded, -${decision.savingsPercent}%).`);
+    return {
+      format: "cbz",
+      success: true,
+      outputPath,
+      originalSizeBytes,
+      optimizedSizeBytes: outBuffer.byteLength,
+      savingsBytes: decision.savingsBytes,
+      savingsPercent: decision.savingsPercent,
+      pageOrChapterCount: pageCount,
+      keptOriginal: false,
+      linearized: false,
+      mimeType: "application/vnd.comicbook+zip",
+      targetExtension: "cbz",
+      notes
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    notes.push(`CBZ optimization failed safely; preserving original (${msg}).`);
+    return {
+      format: "cbz",
+      success: false,
+      outputPath: null,
+      originalSizeBytes,
+      optimizedSizeBytes: originalSizeBytes,
+      savingsBytes: 0,
+      savingsPercent: 0,
+      pageOrChapterCount: 0,
+      keptOriginal: true,
+      linearized: false,
+      mimeType: "application/vnd.comicbook+zip",
+      targetExtension: "cbz",
+      notes,
+      errorCode: "CBZ_OPTIMIZATION_FAILED",
+      errorMessage: msg
+    };
+  }
+}
+
+// src/lib/compression/coverOptimizer.ts
+async function optimizeBookCover(inputBuffer, sourceExtension = "jpg", options = {}) {
+  const { maxWidth = 1200, thumbnailWidth = 300, quality = 80 } = options;
+  const originalSizeBytes = inputBuffer.byteLength;
+  const notes = [];
+  if (!inputBuffer || originalSizeBytes === 0) {
+    return {
+      success: false,
+      coverBuffer: inputBuffer,
+      coverMimeType: "image/jpeg",
+      coverExtension: "jpeg",
+      thumbnailBuffer: null,
+      thumbnailMimeType: "image/webp",
+      originalSizeBytes: 0,
+      optimizedSizeBytes: 0,
+      thumbnailSizeBytes: 0,
+      keptOriginal: true,
+      notes: ["Empty cover buffer."]
+    };
+  }
+  const webpResult = await optimizeImageBuffer(inputBuffer, {
+    sourceExtension,
+    targetFormat: "webp",
+    maxWidth,
+    quality
+  });
+  const thumbResult = await optimizeImageBuffer(inputBuffer, {
+    sourceExtension,
+    targetFormat: "webp",
+    maxWidth: thumbnailWidth,
+    quality: Math.max(70, quality - 4)
+  });
+  const useOptimizedCover = webpResult.reencoded && webpResult.buffer.byteLength > 0 && webpResult.buffer.byteLength < originalSizeBytes;
+  const finalCoverBuffer = useOptimizedCover ? webpResult.buffer : inputBuffer;
+  const finalCoverMime = useOptimizedCover ? webpResult.mimeType : `image/${sourceExtension.replace(/^\./, "") || "jpeg"}`;
+  const finalCoverExt = useOptimizedCover ? "webp" : sourceExtension.replace(/^\./, "") || "jpg";
+  if (!webpResult.reencoded) {
+    notes.push("Sharp/Pillow unavailable; kept original cover without loss.");
+  } else if (!useOptimizedCover) {
+    notes.push("Original cover was already smaller than WebP output; kept original cover.");
+  } else {
+    notes.push(`Converted cover to WebP (${originalSizeBytes} -> ${webpResult.buffer.byteLength} bytes).`);
+  }
+  const finalThumbBuffer = thumbResult.reencoded && thumbResult.buffer.byteLength > 0 ? thumbResult.buffer : null;
+  if (finalThumbBuffer) {
+    notes.push(`Generated ${thumbnailWidth}px WebP dashboard thumbnail (${finalThumbBuffer.byteLength} bytes).`);
+  }
+  return {
+    success: true,
+    coverBuffer: finalCoverBuffer,
+    coverMimeType: finalCoverMime,
+    coverExtension: finalCoverExt,
+    thumbnailBuffer: finalThumbBuffer,
+    thumbnailMimeType: "image/webp",
+    originalSizeBytes,
+    optimizedSizeBytes: finalCoverBuffer.byteLength,
+    thumbnailSizeBytes: finalThumbBuffer?.byteLength ?? 0,
+    keptOriginal: !useOptimizedCover,
+    notes
+  };
+}
+
+// src/lib/compression/epubOptimizer.ts
+import fs8 from "node:fs";
+import path8 from "node:path";
+import JSZip2 from "jszip";
+var MAX_EPUB_ENTRIES = 5e3;
+var MAX_EPUB_UNCOMPRESSED_BYTES = 512 * 1024 * 1024;
+var IMAGE_EXTENSIONS = /* @__PURE__ */ new Set([".jpg", ".jpeg", ".png", ".webp"]);
+var MARKUP_HTML_EXTENSIONS = /* @__PURE__ */ new Set([".html", ".xhtml", ".htm"]);
+function inspectEpubZipMimetypeHeader(zipBuffer) {
+  if (!zipBuffer || zipBuffer.length < 38) {
+    return { valid: false, firstEntryName: null, compressionMethod: null, mimetypeText: null };
+  }
+  if (zipBuffer.readUInt32LE(0) !== 67324752) {
+    return { valid: false, firstEntryName: null, compressionMethod: null, mimetypeText: null };
+  }
+  const compressionMethod = zipBuffer.readUInt16LE(8);
+  const compressedSize = zipBuffer.readUInt32LE(18);
+  const fileNameLength = zipBuffer.readUInt16LE(26);
+  const extraFieldLength = zipBuffer.readUInt16LE(28);
+  const nameStart = 30;
+  const nameEnd = nameStart + fileNameLength;
+  if (nameEnd > zipBuffer.length) {
+    return { valid: false, firstEntryName: null, compressionMethod, mimetypeText: null };
+  }
+  const firstEntryName = zipBuffer.subarray(nameStart, nameEnd).toString("utf8");
+  const dataStart = nameEnd + extraFieldLength;
+  const dataEnd = dataStart + compressedSize;
+  const mimetypeText = compressionMethod === 0 && dataEnd <= zipBuffer.length ? zipBuffer.subarray(dataStart, dataEnd).toString("utf8") : null;
+  return {
+    valid: firstEntryName === "mimetype" && compressionMethod === 0 && mimetypeText === "application/epub+zip",
+    firstEntryName,
+    compressionMethod,
+    mimetypeText
+  };
+}
+async function countEpubChapters(zip) {
+  const containerEntry = zip.file("META-INF/container.xml");
+  let opfPath = null;
+  if (containerEntry) {
+    const xml = await containerEntry.async("string");
+    const match = /full-path\s*=\s*["']([^"']+)["']/i.exec(xml);
+    if (match?.[1]) {
+      opfPath = assertSafeZipEntryPath(match[1]);
+    }
+  }
+  let chapterCount = 0;
+  if (opfPath) {
+    const opfEntry = zip.file(opfPath);
+    if (opfEntry) {
+      const opfXml = await opfEntry.async("string");
+      const spineMatches = opfXml.match(/<(?:\w+:)?itemref\b/gi);
+      if (spineMatches) chapterCount = spineMatches.length;
+    }
+  }
+  if (chapterCount === 0) {
+    zip.forEach((relativePath, file) => {
+      if (file.dir) return;
+      const ext = path8.posix.extname(relativePath).toLowerCase();
+      if (MARKUP_HTML_EXTENSIONS.has(ext)) {
+        chapterCount += 1;
+      }
+    });
+  }
+  return { chapterCount, opfPath };
+}
+async function optimizeEpubFile(params) {
+  const { inputPath, workDir, originalFileName, options = {} } = params;
+  const {
+    maxImageWidth = 1600,
+    imageQuality = 80,
+    convertOpaquePng = true,
+    minifyMarkup = true,
+    minSavingsRatio = DEFAULT_MIN_SAVINGS_RATIO
+  } = options;
+  const notes = [];
+  if (!fs8.existsSync(inputPath)) {
+    return {
+      format: "epub",
+      success: false,
+      outputPath: null,
+      originalSizeBytes: 0,
+      optimizedSizeBytes: 0,
+      savingsBytes: 0,
+      savingsPercent: 0,
+      pageOrChapterCount: 0,
+      keptOriginal: true,
+      linearized: false,
+      mimeType: "application/epub+zip",
+      targetExtension: "epub",
+      notes: ["Input EPUB file not found."],
+      errorCode: "INPUT_MISSING",
+      errorMessage: "Input EPUB file not found."
+    };
+  }
+  const originalBuffer = fs8.readFileSync(inputPath);
+  const originalSizeBytes = originalBuffer.byteLength;
+  try {
+    const sourceZip = await JSZip2.loadAsync(originalBuffer);
+    const entryNames = Object.keys(sourceZip.files);
+    if (entryNames.length > MAX_EPUB_ENTRIES) {
+      throw new Error(`EPUB entry count (${entryNames.length}) exceeds limit (${MAX_EPUB_ENTRIES}).`);
+    }
+    const { chapterCount: originalChapters } = await countEpubChapters(sourceZip);
+    if (originalChapters <= 0) {
+      throw new Error("EPUB has 0 spine chapters or readable XHTML documents.");
+    }
+    const outZip = new JSZip2();
+    outZip.file("mimetype", "application/epub+zip", { compression: "STORE" });
+    let totalUncompressedBytes = 0;
+    let imagesOptimized = 0;
+    let markupMinified = 0;
+    const pathReplacements = /* @__PURE__ */ new Map();
+    const textEntries = [];
+    const binaryEntries = [];
+    for (const rawName of entryNames) {
+      const entry = sourceZip.files[rawName];
+      if (!entry || entry.dir) continue;
+      const safePath = assertSafeZipEntryPath(rawName);
+      if (safePath === "mimetype") continue;
+      const rawBuf = await entry.async("nodebuffer");
+      totalUncompressedBytes += rawBuf.byteLength;
+      if (totalUncompressedBytes > MAX_EPUB_UNCOMPRESSED_BYTES) {
+        throw new Error("EPUB uncompressed payload exceeds 512MB safety ceiling.");
+      }
+      const ext = path8.posix.extname(safePath).toLowerCase();
+      if (IMAGE_EXTENSIONS.has(ext) && rawBuf.byteLength > 2048) {
+        const processed = await optimizeImageBuffer(rawBuf, {
+          sourceExtension: ext.slice(1),
+          targetFormat: "auto",
+          maxWidth: maxImageWidth,
+          quality: imageQuality,
+          convertOpaquePngTo: convertOpaquePng ? "jpeg" : null
+        });
+        if (processed.reencoded && processed.buffer.byteLength < rawBuf.byteLength) {
+          imagesOptimized += 1;
+          const nextExt = `.${processed.extension === "jpeg" ? "jpg" : processed.extension}`;
+          if (nextExt !== ext && !safePath.endsWith(nextExt)) {
+            const newPath = safePath.slice(0, -ext.length) + nextExt;
+            pathReplacements.set(safePath, {
+              newRelPath: newPath,
+              newMime: processed.mimeType
+            });
+            binaryEntries.push({ safePath: newPath, content: processed.buffer });
+          } else {
+            binaryEntries.push({ safePath, content: processed.buffer });
+          }
+          continue;
+        }
+      }
+      if (minifyMarkup && (MARKUP_HTML_EXTENSIONS.has(ext) || ext === ".css" || ext === ".svg")) {
+        const rawText = rawBuf.toString("utf8");
+        textEntries.push({ safePath, content: rawText });
+        continue;
+      }
+      if (ext === ".opf") {
+        textEntries.push({ safePath, content: rawBuf.toString("utf8") });
+        continue;
+      }
+      binaryEntries.push({ safePath, content: rawBuf });
+    }
+    for (const item of textEntries) {
+      let text = item.content;
+      const ext = path8.posix.extname(item.safePath).toLowerCase();
+      if (pathReplacements.size > 0) {
+        for (const [oldFullPath, repl] of pathReplacements.entries()) {
+          const oldBase = path8.posix.basename(oldFullPath);
+          const newBase = path8.posix.basename(repl.newRelPath);
+          if (oldBase !== newBase && text.includes(oldBase)) {
+            text = text.split(oldBase).join(newBase);
+            if (ext === ".opf") {
+              text = text.replace(
+                new RegExp(
+                  `(<(?:\\w+:)?item\\b[^>]*href=["'][^"']*${newBase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}["'][^>]*media-type=["'])image\\/png(["'])`,
+                  "gi"
+                ),
+                `$1${repl.newMime}$2`
+              );
+            }
+          }
+        }
+      }
+      let finalText = text;
+      if (minifyMarkup) {
+        if (MARKUP_HTML_EXTENSIONS.has(ext)) {
+          finalText = minifyHtmlSafe(text);
+        } else if (ext === ".css") {
+          finalText = minifyCssSafe(text);
+        } else if (ext === ".svg") {
+          finalText = minifySvgSafe(text);
+        }
+        if (finalText.length < text.length) {
+          markupMinified += 1;
+        } else {
+          finalText = text;
+        }
+      }
+      outZip.file(item.safePath, finalText, {
+        compression: "DEFLATE",
+        compressionOptions: { level: 9 }
+      });
+    }
+    for (const bin of binaryEntries) {
+      outZip.file(bin.safePath, bin.content, {
+        compression: "DEFLATE",
+        compressionOptions: { level: 9 }
+      });
+    }
+    const optimizedBuffer = await outZip.generateAsync({
+      type: "nodebuffer",
+      compression: "DEFLATE",
+      compressionOptions: { level: 9 }
+    });
+    const headerCheck = inspectEpubZipMimetypeHeader(optimizedBuffer);
+    if (!headerCheck.valid) {
+      throw new Error(
+        `Repackaged EPUB failed OCF mimetype header check (first=${headerCheck.firstEntryName}, method=${headerCheck.compressionMethod}).`
+      );
+    }
+    const verifyZip = await JSZip2.loadAsync(optimizedBuffer);
+    const { chapterCount: outChapters } = await countEpubChapters(verifyZip);
+    if (outChapters < originalChapters) {
+      throw new Error(`EPUB chapter count mismatch (${outChapters} vs original ${originalChapters}).`);
+    }
+    const optimizedSizeBytes = optimizedBuffer.byteLength;
+    const decision = evaluateAtomicReplacement({
+      originalSizeBytes,
+      optimizedSizeBytes,
+      pageOrChapterCount: outChapters,
+      minSavingsRatio
+    });
+    if (!decision.shouldReplace) {
+      notes.push(`Kept original EPUB (${decision.reason}: ${decision.savingsPercent}% change).`);
+      return {
+        format: "epub",
+        success: true,
+        outputPath: null,
+        originalSizeBytes,
+        optimizedSizeBytes: originalSizeBytes,
+        savingsBytes: 0,
+        savingsPercent: 0,
+        pageOrChapterCount: originalChapters,
+        keptOriginal: true,
+        linearized: false,
+        mimeType: "application/epub+zip",
+        targetExtension: "epub",
+        notes
+      };
+    }
+    const outputPath = resolveConstrainedPath(
+      workDir,
+      buildOptimizedFilename(originalFileName, "epub")
+    );
+    fs8.writeFileSync(outputPath, optimizedBuffer, { mode: 384 });
+    notes.push(
+      `EPUB optimized (${imagesOptimized} images compressed, ${markupMinified} HTML/CSS/SVG files minified, mimetype stored uncompressed as entry #0, -${decision.savingsPercent}%).`
+    );
+    return {
+      format: "epub",
+      success: true,
+      outputPath,
+      originalSizeBytes,
+      optimizedSizeBytes,
+      savingsBytes: decision.savingsBytes,
+      savingsPercent: decision.savingsPercent,
+      pageOrChapterCount: outChapters,
+      keptOriginal: false,
+      linearized: false,
+      mimeType: "application/epub+zip",
+      targetExtension: "epub",
+      notes
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    notes.push(`EPUB optimization failed safely; preserving original (${msg}).`);
+    return {
+      format: "epub",
+      success: false,
+      outputPath: null,
+      originalSizeBytes,
+      optimizedSizeBytes: originalSizeBytes,
+      savingsBytes: 0,
+      savingsPercent: 0,
+      pageOrChapterCount: 0,
+      keptOriginal: true,
+      linearized: false,
+      mimeType: "application/epub+zip",
+      targetExtension: "epub",
+      notes,
+      errorCode: "EPUB_OPTIMIZATION_FAILED",
+      errorMessage: msg
+    };
+  }
+}
+
+// src/lib/compression/pdfOptimizer.ts
+import { execFile as execFile5 } from "node:child_process";
+import fs9 from "node:fs";
+import { promisify as promisify5 } from "node:util";
+var execFileAsync5 = promisify5(execFile5);
+var cachedGsBin;
+var cachedGsVersion = null;
+var cachedQpdfBin;
+async function probeGhostscript() {
+  if (cachedGsBin !== void 0) {
+    return { available: Boolean(cachedGsBin), bin: cachedGsBin, version: cachedGsVersion };
+  }
+  const candidate = process.env.GS_BIN?.trim() || "gs";
+  try {
+    const { stdout } = await execFileAsync5(candidate, ["--version"], { timeout: 3e3 });
+    cachedGsBin = candidate;
+    cachedGsVersion = stdout.trim() || "installed";
+  } catch {
+    cachedGsBin = null;
+    cachedGsVersion = null;
+  }
+  return { available: Boolean(cachedGsBin), bin: cachedGsBin, version: cachedGsVersion };
+}
+async function probeQpdf() {
+  if (cachedQpdfBin !== void 0) {
+    return { available: Boolean(cachedQpdfBin), bin: cachedQpdfBin };
+  }
+  const candidate = process.env.QPDF_BIN?.trim() || "qpdf";
+  try {
+    await execFileAsync5(candidate, ["--version"], { timeout: 3e3 });
+    cachedQpdfBin = candidate;
+  } catch {
+    cachedQpdfBin = null;
+  }
+  return { available: Boolean(cachedQpdfBin), bin: cachedQpdfBin };
+}
+async function countPdfPagesVerified(filePath) {
+  if (!fs9.existsSync(filePath)) return 0;
+  const bytes = new Uint8Array(fs9.readFileSync(filePath));
+  if (!hasPdfMagicSignature(bytes)) return 0;
+  const qpdf = await probeQpdf();
+  if (qpdf.available && qpdf.bin) {
+    try {
+      const { stdout } = await execFileAsync5(qpdf.bin, ["--show-npages", filePath], { timeout: 15e3 });
+      const n = Number.parseInt(stdout.trim(), 10);
+      if (Number.isFinite(n) && n > 0) return n;
+    } catch {
+    }
+  }
+  try {
+    const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    const task = pdfjs.getDocument({
+      data: bytes,
+      disableFontFace: true,
+      useSystemFonts: true,
+      verbosity: 0
+    });
+    const doc = await task.promise;
+    const count = doc.numPages;
+    await doc.destroy();
+    return Number.isFinite(count) ? count : 0;
+  } catch {
+    return 0;
+  }
+}
+async function optimizePdfFile(params) {
+  const { inputPath, workDir, originalFileName, options = {} } = params;
+  const {
+    colorDpi = 150,
+    grayDpi = 150,
+    monoDpi = 300,
+    jpegQuality = 78,
+    linearize = true,
+    timeoutMs = DEFAULT_OPTIMIZATION_TIMEOUT_MS,
+    minSavingsRatio = DEFAULT_MIN_SAVINGS_RATIO
+  } = options;
+  const notes = [];
+  if (!fs9.existsSync(inputPath)) {
+    return {
+      format: "pdf",
+      success: false,
+      outputPath: null,
+      originalSizeBytes: 0,
+      optimizedSizeBytes: 0,
+      savingsBytes: 0,
+      savingsPercent: 0,
+      pageOrChapterCount: 0,
+      keptOriginal: true,
+      linearized: false,
+      mimeType: "application/pdf",
+      targetExtension: "pdf",
+      notes: ["Input PDF file not found."],
+      errorCode: "INPUT_MISSING",
+      errorMessage: "Input PDF file not found."
+    };
+  }
+  const originalSizeBytes = fs9.statSync(inputPath).size;
+  const originalPages = await countPdfPagesVerified(inputPath);
+  if (originalPages <= 0) {
+    return {
+      format: "pdf",
+      success: false,
+      outputPath: null,
+      originalSizeBytes,
+      optimizedSizeBytes: originalSizeBytes,
+      savingsBytes: 0,
+      savingsPercent: 0,
+      pageOrChapterCount: 0,
+      keptOriginal: true,
+      linearized: false,
+      mimeType: "application/pdf",
+      targetExtension: "pdf",
+      notes: ["Original PDF has invalid header or 0 readable pages; kept original untouched."],
+      errorCode: "PDF_INVALID_INPUT",
+      errorMessage: "Original PDF failed integrity pre-check."
+    };
+  }
+  const gs = await probeGhostscript();
+  const qpdf = await probeQpdf();
+  if (!gs.available || !gs.bin) {
+    notes.push("Ghostscript binary not available; preserved original PDF.");
+    return {
+      format: "pdf",
+      success: true,
+      outputPath: null,
+      originalSizeBytes,
+      optimizedSizeBytes: originalSizeBytes,
+      savingsBytes: 0,
+      savingsPercent: 0,
+      pageOrChapterCount: originalPages,
+      keptOriginal: true,
+      linearized: false,
+      mimeType: "application/pdf",
+      targetExtension: "pdf",
+      notes
+    };
+  }
+  const targetName = buildOptimizedFilename(originalFileName, "pdf");
+  const gsOutputPath = resolveConstrainedPath(workDir, `gs_${targetName}`);
+  const finalOutputPath = resolveConstrainedPath(workDir, targetName);
+  let linearized = false;
+  try {
+    const pdfMarkPostScript = [
+      "[ /PageMode /UseOutlines /DOCINFO pdfmark"
+    ].join("\n");
+    const pdfMarkPath = resolveConstrainedPath(workDir, `strip_${Date.now()}.ps`);
+    fs9.writeFileSync(pdfMarkPath, pdfMarkPostScript, "utf8");
+    const gsArgs = [
+      "-sDEVICE=pdfwrite",
+      "-dCompatibilityLevel=1.5",
+      "-dPDFSETTINGS=/ebook",
+      "-dNOPAUSE",
+      "-dQUIET",
+      "-dBATCH",
+      "-dSAFER",
+      "-dDetectDuplicateImages=true",
+      "-dCompressFonts=true",
+      "-dSubsetFonts=true",
+      "-dDownsampleColorImages=true",
+      "-dColorImageDownsampleType=/Bicubic",
+      `-dColorImageResolution=${Math.max(72, Math.min(300, colorDpi))}`,
+      "-dDownsampleGrayImages=true",
+      "-dGrayImageDownsampleType=/Bicubic",
+      `-dGrayImageResolution=${Math.max(72, Math.min(300, grayDpi))}`,
+      "-dDownsampleMonoImages=true",
+      "-dMonoImageDownsampleType=/Bicubic",
+      `-dMonoImageResolution=${Math.max(150, Math.min(600, monoDpi))}`,
+      "-dAutoFilterColorImages=false",
+      "-dColorImageFilter=/DCTEncode",
+      `-dJPEGQ=${Math.max(50, Math.min(92, jpegQuality))}`,
+      "-dAutoFilterGrayImages=false",
+      "-dGrayImageFilter=/DCTEncode",
+      "-dPassThroughJPEGImages=false",
+      "-dCannotEmbedFontPolicy=/Warning",
+      "-dUseCropBox",
+      `-sOutputFile=${gsOutputPath}`,
+      inputPath,
+      pdfMarkPath
+    ];
+    await execFileAsync5(gs.bin, gsArgs, {
+      timeout: timeoutMs,
+      maxBuffer: 8 * 1024 * 1024
+    });
+    try {
+      if (fs9.existsSync(pdfMarkPath)) fs9.unlinkSync(pdfMarkPath);
+    } catch {
+    }
+    if (!fs9.existsSync(gsOutputPath) || fs9.statSync(gsOutputPath).size <= 0) {
+      throw new Error("Ghostscript produced an empty output file.");
+    }
+    if (linearize && qpdf.available && qpdf.bin) {
+      try {
+        await execFileAsync5(
+          qpdf.bin,
+          ["--linearize", "--object-streams=generate", "--recompress-flate", gsOutputPath, finalOutputPath],
+          { timeout: Math.min(6e4, timeoutMs) }
+        );
+        await execFileAsync5(qpdf.bin, ["--check", finalOutputPath], { timeout: 2e4 });
+        linearized = true;
+        notes.push("Applied qpdf Fast Web View linearization and stream recompression.");
+      } catch (qpdfErr) {
+        notes.push(`qpdf linearization skipped: ${qpdfErr instanceof Error ? qpdfErr.message : String(qpdfErr)}`);
+        fs9.copyFileSync(gsOutputPath, finalOutputPath);
+      }
+    } else {
+      fs9.copyFileSync(gsOutputPath, finalOutputPath);
+      notes.push("qpdf not installed; Ghostscript compressed PDF without linearization.");
+    }
+    const optimizedSizeBytes = fs9.statSync(finalOutputPath).size;
+    const outputPages = await countPdfPagesVerified(finalOutputPath);
+    if (outputPages < originalPages) {
+      throw new Error(`Page count mismatch after optimization (${outputPages} vs original ${originalPages}).`);
+    }
+    const decision = evaluateAtomicReplacement({
+      originalSizeBytes,
+      optimizedSizeBytes,
+      pageOrChapterCount: outputPages,
+      minSavingsRatio
+    });
+    if (!decision.shouldReplace) {
+      notes.push(`Kept original PDF (${decision.reason}: ${decision.savingsPercent}% change).`);
+      try {
+        if (fs9.existsSync(finalOutputPath)) fs9.unlinkSync(finalOutputPath);
+      } catch {
+      }
+      return {
+        format: "pdf",
+        success: true,
+        outputPath: null,
+        originalSizeBytes,
+        optimizedSizeBytes: originalSizeBytes,
+        savingsBytes: 0,
+        savingsPercent: 0,
+        pageOrChapterCount: originalPages,
+        keptOriginal: true,
+        linearized: false,
+        mimeType: "application/pdf",
+        targetExtension: "pdf",
+        notes
+      };
+    }
+    notes.push(
+      `PDF optimized: ${originalSizeBytes} -> ${optimizedSizeBytes} bytes (-${decision.savingsPercent}%, ${outputPages} pages verified).`
+    );
+    return {
+      format: "pdf",
+      success: true,
+      outputPath: finalOutputPath,
+      originalSizeBytes,
+      optimizedSizeBytes,
+      savingsBytes: decision.savingsBytes,
+      savingsPercent: decision.savingsPercent,
+      pageOrChapterCount: outputPages,
+      keptOriginal: false,
+      linearized,
+      mimeType: "application/pdf",
+      targetExtension: "pdf",
+      notes
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    notes.push(`PDF optimization failed safely; preserving original (${msg}).`);
+    try {
+      if (fs9.existsSync(finalOutputPath)) fs9.unlinkSync(finalOutputPath);
+    } catch {
+    }
+    return {
+      format: "pdf",
+      success: false,
+      outputPath: null,
+      originalSizeBytes,
+      optimizedSizeBytes: originalSizeBytes,
+      savingsBytes: 0,
+      savingsPercent: 0,
+      pageOrChapterCount: originalPages,
+      keptOriginal: true,
+      linearized: false,
+      mimeType: "application/pdf",
+      targetExtension: "pdf",
+      notes,
+      errorCode: "PDF_OPTIMIZATION_FAILED",
+      errorMessage: msg
+    };
+  } finally {
+    try {
+      if (fs9.existsSync(gsOutputPath)) fs9.unlinkSync(gsOutputPath);
+    } catch {
+    }
+  }
+}
+
+// src/lib/compression/queueAdapter.ts
+var DEFAULT_QUEUE_NAME = "shaverse-book-compression";
+async function createCompressionQueueAdapter(params) {
+  const concurrency = Math.max(1, Math.min(8, params.concurrency ?? 2));
+  const redisUrl = process.env.REDIS_URL?.trim();
+  if (redisUrl) {
+    try {
+      const bullName = "bullmq";
+      const ioredisName = "ioredis";
+      const [{ Queue, Worker }, { default: Redis }] = await Promise.all([
+        import(
+          /* @vite-ignore */
+          bullName
+        ),
+        import(
+          /* @vite-ignore */
+          ioredisName
+        )
+      ]);
+      const connection = new Redis(redisUrl, {
+        maxRetriesPerRequest: null,
+        enableReadyCheck: false
+      });
+      const queue = new Queue(DEFAULT_QUEUE_NAME, { connection });
+      const worker = new Worker(
+        DEFAULT_QUEUE_NAME,
+        async (job) => {
+          await params.processor(job.data, {
+            jobId: String(job.id || ""),
+            timeoutMs: 18e4,
+            maxRetries: 2
+          });
+        },
+        {
+          connection,
+          concurrency
+        }
+      );
+      return {
+        backend: "bullmq-redis",
+        isRedisBacked: () => true,
+        async enqueue(payload, opts) {
+          await queue.add("optimize-book", payload, {
+            jobId: opts.jobId,
+            attempts: opts.maxRetries + 1,
+            backoff: { type: "exponential", delay: 2e3 },
+            removeOnComplete: 200,
+            removeOnFail: 200
+          });
+        },
+        async close() {
+          await worker.close();
+          await queue.close();
+          await connection.quit();
+        }
+      };
+    } catch {
+    }
+  }
+  let active = 0;
+  const pending = [];
+  const acquire = () => new Promise((resolve) => {
+    if (active < concurrency) {
+      active += 1;
+      resolve();
+      return;
+    }
+    pending.push(() => {
+      active += 1;
+      resolve();
+    });
+  });
+  const release = () => {
+    active = Math.max(0, active - 1);
+    const next = pending.shift();
+    if (next) next();
+  };
+  return {
+    backend: "memory-pool",
+    isRedisBacked: () => false,
+    async enqueue(payload, opts) {
+      queueMicrotask(() => {
+        void (async () => {
+          await acquire();
+          try {
+            let attempt = 0;
+            while (attempt <= opts.maxRetries) {
+              try {
+                await Promise.race([
+                  params.processor(payload, opts),
+                  new Promise(
+                    (_, reject) => setTimeout(() => reject(new Error(`Optimization timed out after ${opts.timeoutMs}ms`)), opts.timeoutMs)
+                  )
+                ]);
+                return;
+              } catch (err) {
+                attempt += 1;
+                if (attempt > opts.maxRetries) {
+                  throw err;
+                }
+                await new Promise((r) => setTimeout(r, 750 * attempt));
+              }
+            }
+          } catch {
+          } finally {
+            release();
+          }
+        })();
+      });
+    },
+    async close() {
+      pending.length = 0;
+    }
+  };
+}
+
+// src/lib/compression/optimizationManager.ts
+var BookOptimizationManager = class {
+  supabaseUrl;
+  supabaseAnonKey;
+  supabaseSecretKey;
+  allowLoopbackOrigins;
+  storage;
+  jobs = /* @__PURE__ */ new Map();
+  jobsByBook = /* @__PURE__ */ new Map();
+  queuePromise = null;
+  concurrency;
+  constructor(config) {
+    this.supabaseUrl = (config?.supabaseUrl || "").replace(/\/+$/, "");
+    this.supabaseAnonKey = config?.supabaseAnonKey || "";
+    this.supabaseSecretKey = config?.supabaseSecretKey || "";
+    this.allowLoopbackOrigins = config?.allowLoopbackOrigins;
+    const envConcurrency = Number(process.env.BOOK_OPT_CONCURRENCY || 2);
+    this.concurrency = Number.isFinite(envConcurrency) ? Math.max(1, Math.min(8, config?.concurrency ?? envConcurrency)) : 2;
+    this.storage = config?.storageService || new PdfStorageService({
+      supabaseUrl: this.supabaseUrl,
+      supabaseAnonKey: this.supabaseAnonKey,
+      supabaseSecretKey: this.supabaseSecretKey
+    });
+  }
+  get hasSupabase() {
+    return Boolean(this.supabaseUrl && (this.supabaseSecretKey || this.supabaseAnonKey));
+  }
+  headers(userToken, contentType = "application/json") {
+    const apiKey = this.supabaseSecretKey || this.supabaseAnonKey;
+    const bearer = this.supabaseSecretKey || userToken || this.supabaseAnonKey;
+    return {
+      "Content-Type": contentType,
+      apikey: apiKey,
+      Authorization: `Bearer ${bearer}`
+    };
+  }
+  async getQueue() {
+    if (!this.queuePromise) {
+      this.queuePromise = createCompressionQueueAdapter({
+        concurrency: this.concurrency,
+        processor: async (payload) => {
+          await this.executeJob(payload.jobId, payload.input);
+        }
+      });
+    }
+    return this.queuePromise;
+  }
+  async getCapabilities() {
+    const [gs, qpdf, imgs, sevenZip, queue] = await Promise.all([
+      probeGhostscript(),
+      probeQpdf(),
+      detectImageCapabilities(),
+      probeSevenZip(),
+      this.getQueue()
+    ]);
+    return {
+      ghostscript: gs.available,
+      ghostscriptVersion: gs.version,
+      qpdf: qpdf.available,
+      sharp: imgs.sharp,
+      pillow: imgs.pillow,
+      jszip: true,
+      redisBullMq: queue.isRedisBacked(),
+      sevenZipOrUnrar: Boolean(sevenZip)
+    };
+  }
+  getJob(jobId) {
+    return this.jobs.get(jobId) ?? null;
+  }
+  getLatestJobForBook(bookId) {
+    const id = this.jobsByBook.get(bookId);
+    return id ? this.jobs.get(id) ?? null : null;
+  }
+  async persistJob(job, userToken) {
+    if (!this.hasSupabase) return;
+    try {
+      await fetch(`${this.supabaseUrl}/rest/v1/book_optimization_jobs`, {
+        method: "POST",
+        headers: {
+          ...this.headers(userToken),
+          Prefer: "resolution=merge-duplicates"
+        },
+        body: JSON.stringify({
+          id: job.jobId,
+          book_id: job.bookId,
+          requested_by: job.requestedBy,
+          format: job.format,
+          status: job.status,
+          stage: job.stage,
+          source_sha256: job.sourceSha256,
+          optimized_sha256: job.optimizedSha256,
+          temp_object_path: job.tempObjectPath,
+          target_object_path: job.targetObjectPath,
+          cover_object_path: job.coverObjectPath,
+          thumbnail_object_path: job.thumbnailObjectPath,
+          thumbnail_url: job.thumbnailUrl,
+          original_size_bytes: job.originalSizeBytes || null,
+          optimized_size_bytes: job.optimizedSizeBytes || null,
+          savings_bytes: job.savingsBytes,
+          savings_percent: job.savingsPercent,
+          kept_original: job.keptOriginal,
+          deduplicated: job.deduplicated,
+          page_or_chapter_count: job.pageOrChapterCount || null,
+          linearized: job.linearized,
+          duration_ms: job.durationMs || null,
+          error_code: job.errorCode ?? null,
+          error_message: job.errorMessage ?? null,
+          completed_at: job.completedAt ?? null
+        })
+      });
+    } catch {
+    }
+  }
+  async updateBookOptimizationColumns(bookId, patch, userToken) {
+    if (!this.hasSupabase) return false;
+    try {
+      const resp = await fetch(
+        `${this.supabaseUrl}/rest/v1/books?id=eq.${encodeURIComponent(bookId)}`,
+        {
+          method: "PATCH",
+          headers: this.headers(userToken),
+          body: JSON.stringify(patch)
+        }
+      );
+      if (resp.ok) return true;
+      const safeFallback = {};
+      if (typeof patch.book_url === "string") safeFallback.book_url = patch.book_url;
+      if (typeof patch.cover_url === "string") safeFallback.cover_url = patch.cover_url;
+      if (typeof patch.pages === "number" && patch.pages > 0) safeFallback.pages = patch.pages;
+      if (Object.keys(safeFallback).length > 0) {
+        const fbResp = await fetch(
+          `${this.supabaseUrl}/rest/v1/books?id=eq.${encodeURIComponent(bookId)}`,
+          {
+            method: "PATCH",
+            headers: this.headers(userToken),
+            body: JSON.stringify(safeFallback)
+          }
+        );
+        return fbResp.ok;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+  async uploadObjectToBooksBucket(params) {
+    const cleanPath = sanitizeStorageObjectPath(params.objectPath);
+    const encoded = cleanPath.split("/").map((s) => encodeURIComponent(s)).join("/");
+    const apiKey = this.supabaseSecretKey || this.supabaseAnonKey;
+    const bearer = this.supabaseSecretKey || params.userToken || this.supabaseAnonKey;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 9e4);
+    try {
+      const resp = await fetch(
+        `${this.supabaseUrl}/storage/v1/object/${ORIGINAL_BOOKS_BUCKET}/${encoded}`,
+        {
+          method: "POST",
+          headers: {
+            apikey: apiKey,
+            Authorization: `Bearer ${bearer}`,
+            "Content-Type": params.contentType,
+            "x-upsert": "true"
+          },
+          body: Buffer.from(params.bytes),
+          signal: controller.signal
+        }
+      );
+      if (!resp.ok) {
+        const errBody = await resp.text().catch(() => "");
+        throw new Error(`Storage upload failed (${resp.status}): ${errBody.slice(0, 160)}`);
+      }
+      return `${this.supabaseUrl}/storage/v1/object/public/${ORIGINAL_BOOKS_BUCKET}/${encoded}`;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  async downloadStorageOrSourceBytes(params) {
+    const { objectPath, sourceUrl, userToken } = params;
+    let targetUrl = null;
+    let resolvedObjectPath = objectPath ? sanitizeStorageObjectPath(objectPath) : null;
+    if (!resolvedObjectPath && sourceUrl) {
+      const parsed = this.storage.parseStorageObjectRef(sourceUrl);
+      if (parsed && parsed.bucket === ORIGINAL_BOOKS_BUCKET) {
+        resolvedObjectPath = parsed.objectPath;
+      }
+    }
+    if (resolvedObjectPath && this.hasSupabase) {
+      const signed = await this.storage.createSignedUrl({
+        bucket: ORIGINAL_BOOKS_BUCKET,
+        objectPath: resolvedObjectPath,
+        expiresInSeconds: 600,
+        userToken
+      });
+      if (signed) {
+        targetUrl = signed;
+      } else {
+        const encoded = resolvedObjectPath.split("/").map((s) => encodeURIComponent(s)).join("/");
+        targetUrl = `${this.supabaseUrl}/storage/v1/object/public/${ORIGINAL_BOOKS_BUCKET}/${encoded}`;
+      }
+    } else if (sourceUrl) {
+      assertSafePdfSourceUrl(sourceUrl, { allowLoopbackOrigins: this.allowLoopbackOrigins });
+      targetUrl = sourceUrl;
+    }
+    if (!targetUrl) {
+      throw new Error("Missing source file reference for optimization.");
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 9e4);
+    try {
+      const resp = await fetch(targetUrl, { signal: controller.signal });
+      if (!resp.ok) {
+        throw new Error(`Failed to fetch source asset (${resp.status}).`);
+      }
+      const arrBuf = await resp.arrayBuffer();
+      if (arrBuf.byteLength > MAX_OPTIMIZABLE_FILE_BYTES) {
+        throw new Error("Source file exceeds 200MB optimization ceiling.");
+      }
+      return { buffer: Buffer.from(arrBuf), resolvedObjectPath };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  async lookupExistingBlobBySha256(sha2562, userToken) {
+    if (!this.hasSupabase || !sha2562) return null;
+    try {
+      const resp = await fetch(
+        `${this.supabaseUrl}/rest/v1/book_storage_blobs?sha256=eq.${encodeURIComponent(sha2562)}&limit=1`,
+        { headers: this.headers(userToken) }
+      );
+      if (!resp.ok) return null;
+      const rows = await resp.json();
+      return rows[0] ?? null;
+    } catch {
+      return null;
+    }
+  }
+  async registerOrClaimBlob(params) {
+    if (!this.hasSupabase) {
+      return { publicUrl: params.publicUrl, objectPath: params.objectPath, reused: false };
+    }
+    try {
+      const resp = await fetch(`${this.supabaseUrl}/rest/v1/rpc/claim_or_register_book_blob`, {
+        method: "POST",
+        headers: this.headers(params.userToken),
+        body: JSON.stringify({
+          p_sha256: params.sha256,
+          p_bucket: ORIGINAL_BOOKS_BUCKET,
+          p_object_path: params.objectPath,
+          p_public_url: params.publicUrl,
+          p_mime_type: params.mimeType,
+          p_format: params.format,
+          p_size_bytes: params.sizeBytes
+        })
+      });
+      if (resp.ok) {
+        const rows = await resp.json();
+        if (rows[0]) {
+          return {
+            publicUrl: rows[0].public_url,
+            objectPath: rows[0].object_path,
+            reused: Boolean(rows[0].reused)
+          };
+        }
+      }
+    } catch {
+    }
+    return { publicUrl: params.publicUrl, objectPath: params.objectPath, reused: false };
+  }
+  async countBlobReferencesOnBooks(objectPath, excludeBookId, userToken) {
+    if (!this.hasSupabase || !objectPath) return 0;
+    try {
+      const resp = await fetch(
+        `${this.supabaseUrl}/rest/v1/books?id=neq.${encodeURIComponent(excludeBookId)}&book_url=ilike.*${encodeURIComponent(objectPath)}*&select=id`,
+        { headers: this.headers(userToken) }
+      );
+      if (!resp.ok) return 0;
+      const rows = await resp.json();
+      return Array.isArray(rows) ? rows.length : 0;
+    } catch {
+      return 1;
+    }
+  }
+  async enqueueOptimization(input) {
+    const jobId = crypto10.randomUUID();
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const guessedFormat = input.formatHint || detectBookFormat({ fileName: input.fileName || input.tempObjectPath || input.sourceUrl }) || "pdf";
+    const job = {
+      jobId,
+      bookId: input.bookId,
+      requestedBy: input.userId,
+      format: guessedFormat,
+      status: "PENDING",
+      stage: "queued",
+      sourceSha256: null,
+      optimizedSha256: null,
+      tempObjectPath: input.tempObjectPath ?? null,
+      targetObjectPath: null,
+      coverObjectPath: null,
+      thumbnailObjectPath: null,
+      thumbnailUrl: null,
+      originalSizeBytes: 0,
+      optimizedSizeBytes: 0,
+      savingsBytes: 0,
+      savingsPercent: 0,
+      keptOriginal: false,
+      deduplicated: false,
+      pageOrChapterCount: 0,
+      linearized: false,
+      durationMs: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+    this.jobs.set(jobId, job);
+    this.jobsByBook.set(input.bookId, jobId);
+    void this.persistJob(job, input.userToken);
+    void this.updateBookOptimizationColumns(
+      input.bookId,
+      { optimization_status: "PENDING", optimization_error: null },
+      input.userToken
+    );
+    if (input.waitForCompletion) {
+      await this.executeJob(jobId, input);
+      return this.jobs.get(jobId) || job;
+    }
+    const queue = await this.getQueue();
+    await queue.enqueue(
+      { jobId, input },
+      {
+        jobId,
+        timeoutMs: input.timeoutMs ?? DEFAULT_OPTIMIZATION_TIMEOUT_MS,
+        maxRetries: 2
+      }
+    );
+    return job;
+  }
+  async executeJob(jobId, input) {
+    const startedAt = Date.now();
+    const job = this.jobs.get(jobId);
+    if (!job) return;
+    const workDir = fs10.mkdtempSync(path9.join(os4.tmpdir(), `sv-opt-${jobId.slice(0, 8)}-`));
+    const saveProgress = async () => {
+      job.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+      job.durationMs = Date.now() - startedAt;
+      await this.persistJob(job, input.userToken);
+    };
+    try {
+      job.status = "OPTIMIZING";
+      job.stage = "downloading";
+      await saveProgress();
+      await this.updateBookOptimizationColumns(
+        input.bookId,
+        { optimization_status: "OPTIMIZING" },
+        input.userToken
+      );
+      const coverUpdatePatch = {};
+      if (input.coverUrl) {
+        try {
+          const coverFetched = await this.downloadStorageOrSourceBytes({
+            sourceUrl: input.coverUrl,
+            userToken: input.userToken
+          });
+          const coverExt = path9.extname(input.coverUrl.split("?")[0]).replace(/^\./, "") || "jpg";
+          const coverResult = await optimizeBookCover(coverFetched.buffer, coverExt);
+          if (coverResult.success) {
+            const paths = buildCoverStoragePaths(input.userId, `${input.bookId.slice(0, 8)}_${Date.now()}`);
+            if (!coverResult.keptOriginal) {
+              const newCoverUrl = await this.uploadObjectToBooksBucket({
+                objectPath: paths.coverObjectPath,
+                bytes: coverResult.coverBuffer,
+                contentType: coverResult.coverMimeType,
+                userToken: input.userToken
+              });
+              coverUpdatePatch.cover_url = newCoverUrl;
+              job.coverObjectPath = paths.coverObjectPath;
+            }
+            if (coverResult.thumbnailBuffer) {
+              const thumbUrl = await this.uploadObjectToBooksBucket({
+                objectPath: paths.thumbnailObjectPath,
+                bytes: coverResult.thumbnailBuffer,
+                contentType: coverResult.thumbnailMimeType,
+                userToken: input.userToken
+              });
+              coverUpdatePatch.cover_thumbnail_url = thumbUrl;
+              job.thumbnailObjectPath = paths.thumbnailObjectPath;
+              job.thumbnailUrl = thumbUrl;
+            }
+          }
+        } catch {
+        }
+      }
+      if (input.formatHint === "cover" && !input.tempObjectPath && !input.sourceUrl) {
+        if (Object.keys(coverUpdatePatch).length > 0) {
+          await this.updateBookOptimizationColumns(
+            input.bookId,
+            { ...coverUpdatePatch, optimization_status: "COMPLETED", optimized_at: (/* @__PURE__ */ new Date()).toISOString() },
+            input.userToken
+          );
+        }
+        job.status = "COMPLETED";
+        job.stage = "completed";
+        job.completedAt = (/* @__PURE__ */ new Date()).toISOString();
+        await saveProgress();
+        return;
+      }
+      const downloaded = await this.downloadStorageOrSourceBytes({
+        objectPath: input.tempObjectPath,
+        sourceUrl: input.sourceUrl,
+        userToken: input.userToken
+      });
+      const originalName = input.fileName || path9.basename((downloaded.resolvedObjectPath || input.sourceUrl || "book.pdf").split("?")[0]);
+      const format = input.formatHint || detectBookFormat({
+        fileName: originalName,
+        magicBytes: downloaded.buffer.subarray(0, 1024)
+      });
+      if (!format || format === "cover") {
+        throw new Error(`Unsupported book file format for "${originalName}".`);
+      }
+      job.format = format;
+      job.originalSizeBytes = downloaded.buffer.byteLength;
+      const rawInputPath = resolveConstrainedPath(workDir, originalName);
+      fs10.writeFileSync(rawInputPath, downloaded.buffer, { mode: 384 });
+      job.stage = "hashing";
+      await saveProgress();
+      const sourceSha = await sha256File(rawInputPath);
+      job.sourceSha256 = sourceSha;
+      job.stage = "deduplicating";
+      await saveProgress();
+      const existingRawBlob = await this.lookupExistingBlobBySha256(sourceSha, input.userToken);
+      if (existingRawBlob) {
+        await this.registerOrClaimBlob({
+          sha256: sourceSha,
+          objectPath: existingRawBlob.object_path,
+          publicUrl: existingRawBlob.public_url,
+          mimeType: "application/octet-stream",
+          format,
+          sizeBytes: existingRawBlob.size_bytes,
+          userToken: input.userToken
+        });
+        const committed2 = await this.updateBookOptimizationColumns(
+          input.bookId,
+          {
+            ...coverUpdatePatch,
+            book_url: existingRawBlob.public_url,
+            storage_blob_sha256: sourceSha,
+            original_size_bytes: job.originalSizeBytes,
+            optimized_size_bytes: existingRawBlob.size_bytes,
+            storage_saved_bytes: job.originalSizeBytes,
+            optimization_status: "COMPLETED",
+            optimized_at: (/* @__PURE__ */ new Date()).toISOString(),
+            optimization_error: null
+          },
+          input.userToken
+        );
+        if (committed2 && downloaded.resolvedObjectPath && downloaded.resolvedObjectPath.includes("temp_uploads/")) {
+          await this.storage.deleteArtifacts([downloaded.resolvedObjectPath], input.userToken, ORIGINAL_BOOKS_BUCKET);
+        }
+        job.deduplicated = true;
+        job.targetObjectPath = existingRawBlob.object_path;
+        job.optimizedSha256 = sourceSha;
+        job.optimizedSizeBytes = existingRawBlob.size_bytes;
+        job.savingsBytes = job.originalSizeBytes;
+        job.savingsPercent = 100;
+        job.status = "COMPLETED";
+        job.stage = "completed";
+        job.completedAt = (/* @__PURE__ */ new Date()).toISOString();
+        await saveProgress();
+        return;
+      }
+      job.stage = "optimizing";
+      await saveProgress();
+      let optResult;
+      const optOpts = {
+        minSavingsRatio: input.minSavingsRatio ?? DEFAULT_MIN_SAVINGS_RATIO,
+        timeoutMs: input.timeoutMs ?? DEFAULT_OPTIMIZATION_TIMEOUT_MS
+      };
+      if (format === "pdf") {
+        optResult = await optimizePdfFile({
+          inputPath: rawInputPath,
+          workDir,
+          originalFileName: originalName,
+          options: optOpts
+        });
+      } else if (format === "epub") {
+        optResult = await optimizeEpubFile({
+          inputPath: rawInputPath,
+          workDir,
+          originalFileName: originalName,
+          options: optOpts
+        });
+      } else {
+        optResult = await optimizeComicArchiveFile({
+          inputPath: rawInputPath,
+          workDir,
+          originalFileName: originalName,
+          format,
+          options: optOpts
+        });
+      }
+      job.stage = "verifying";
+      job.pageOrChapterCount = optResult.pageOrChapterCount;
+      job.linearized = optResult.linearized;
+      job.keptOriginal = optResult.keptOriginal;
+      await saveProgress();
+      if (!optResult.success) {
+        const failure = new Error(optResult.errorMessage || "Format optimization verification failed.");
+        failure.code = optResult.errorCode || "OPTIMIZATION_FAILED";
+        throw failure;
+      }
+      job.stage = "committing";
+      await saveProgress();
+      let finalBytes;
+      let finalTargetPath;
+      let finalSha;
+      const finalMime = optResult.mimeType;
+      if (!optResult.keptOriginal && optResult.outputPath && fs10.existsSync(optResult.outputPath)) {
+        finalBytes = fs10.readFileSync(optResult.outputPath);
+        finalSha = sha256Buffer(finalBytes);
+        finalTargetPath = buildOptimizedStoragePath(
+          input.userId,
+          originalName,
+          optResult.targetExtension
+        );
+      } else {
+        finalBytes = downloaded.buffer;
+        finalSha = sourceSha;
+        if (downloaded.resolvedObjectPath && !downloaded.resolvedObjectPath.includes("temp_uploads/")) {
+          finalTargetPath = downloaded.resolvedObjectPath;
+        } else {
+          finalTargetPath = `${input.userId}/files/${Date.now()}_${path9.basename(rawInputPath).replace(/[^a-zA-Z0-9._-]/g, "_")}`;
+        }
+      }
+      const existingOptimizedBlob = await this.lookupExistingBlobBySha256(finalSha, input.userToken);
+      let finalPublicUrl;
+      if (existingOptimizedBlob) {
+        finalPublicUrl = existingOptimizedBlob.public_url;
+        finalTargetPath = existingOptimizedBlob.object_path;
+        job.deduplicated = true;
+      } else {
+        const shouldUploadNewObject = !downloaded.resolvedObjectPath || finalTargetPath !== downloaded.resolvedObjectPath;
+        if (shouldUploadNewObject) {
+          finalPublicUrl = await this.uploadObjectToBooksBucket({
+            objectPath: finalTargetPath,
+            bytes: finalBytes,
+            contentType: finalMime,
+            userToken: input.userToken
+          });
+        } else {
+          const encoded = finalTargetPath.split("/").map((s) => encodeURIComponent(s)).join("/");
+          finalPublicUrl = `${this.supabaseUrl}/storage/v1/object/public/${ORIGINAL_BOOKS_BUCKET}/${encoded}`;
+        }
+      }
+      await this.registerOrClaimBlob({
+        sha256: finalSha,
+        objectPath: finalTargetPath,
+        publicUrl: finalPublicUrl,
+        mimeType: finalMime,
+        format,
+        sizeBytes: finalBytes.byteLength,
+        userToken: input.userToken
+      });
+      const savedBytes = Math.max(0, job.originalSizeBytes - finalBytes.byteLength);
+      const savedPct = job.originalSizeBytes > 0 ? Number((savedBytes / job.originalSizeBytes * 100).toFixed(2)) : 0;
+      const committed = await this.updateBookOptimizationColumns(
+        input.bookId,
+        {
+          ...coverUpdatePatch,
+          book_url: finalPublicUrl,
+          pages: optResult.pageOrChapterCount > 0 ? optResult.pageOrChapterCount : void 0,
+          storage_blob_sha256: finalSha,
+          original_size_bytes: job.originalSizeBytes,
+          optimized_size_bytes: finalBytes.byteLength,
+          storage_saved_bytes: savedBytes,
+          optimization_status: "COMPLETED",
+          optimized_at: (/* @__PURE__ */ new Date()).toISOString(),
+          optimization_error: null
+        },
+        input.userToken
+      );
+      job.stage = "cleaning_temp";
+      await saveProgress();
+      if (committed && downloaded.resolvedObjectPath && downloaded.resolvedObjectPath !== finalTargetPath) {
+        const externalRefs = await this.countBlobReferencesOnBooks(
+          downloaded.resolvedObjectPath,
+          input.bookId,
+          input.userToken
+        );
+        if (externalRefs === 0) {
+          await this.storage.deleteArtifacts(
+            [downloaded.resolvedObjectPath],
+            input.userToken,
+            ORIGINAL_BOOKS_BUCKET
+          );
+        }
+      }
+      job.targetObjectPath = finalTargetPath;
+      job.optimizedSha256 = finalSha;
+      job.optimizedSizeBytes = finalBytes.byteLength;
+      job.savingsBytes = savedBytes;
+      job.savingsPercent = savedPct;
+      job.status = "COMPLETED";
+      job.stage = "completed";
+      job.completedAt = (/* @__PURE__ */ new Date()).toISOString();
+      await saveProgress();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      job.status = "FAILED";
+      job.stage = "failed";
+      job.keptOriginal = true;
+      job.errorCode = "OPTIMIZATION_FAILED";
+      job.errorMessage = msg;
+      await saveProgress();
+      await this.updateBookOptimizationColumns(
+        input.bookId,
+        {
+          optimization_status: "FAILED",
+          optimization_error: msg.slice(0, 400)
+        },
+        input.userToken
+      );
+    } finally {
+      try {
+        fs10.rmSync(workDir, { recursive: true, force: true });
+      } catch {
+      }
+    }
+  }
+  async triggerBatchOptimization(options = {}, callerUserId, userToken) {
+    if (!this.hasSupabase) {
+      throw new Error("Supabase configuration required for batch storage optimization.");
+    }
+    const limit = Math.max(1, Math.min(200, options.limit ?? 25));
+    const dryRun = Boolean(options.dryRun);
+    let url = `${this.supabaseUrl}/rest/v1/books?select=id,title,book_url,cover_url,optimization_status,channels!books_channel_id_fkey(user_id)&order=created_at.desc&limit=${limit}`;
+    if (!options.coversOnly) {
+      url += `&book_url=not.is.null`;
+    }
+    const resp = await fetch(url, { headers: this.headers(userToken) });
+    if (!resp.ok) {
+      throw new Error(`Failed to list existing books (${resp.status}).`);
+    }
+    const rows = await resp.json();
+    const report = {
+      dryRun,
+      scanned: rows.length,
+      queued: 0,
+      skipped: 0,
+      estimatedOrSavedBytes: 0,
+      items: []
+    };
+    for (const row of rows) {
+      const ch = Array.isArray(row.channels) ? row.channels[0] : row.channels;
+      const ownerId = ch?.user_id || callerUserId || "";
+      if (options.userIdFilter && ownerId !== options.userIdFilter) {
+        report.skipped += 1;
+        report.items.push({ bookId: row.id, title: row.title, action: "skipped", reason: "user_filter" });
+        continue;
+      }
+      if (row.optimization_status === "COMPLETED" && row.book_url?.includes("/optimized_")) {
+        report.skipped += 1;
+        report.items.push({ bookId: row.id, title: row.title, action: "skipped", reason: "already_optimized" });
+        continue;
+      }
+      if (row.book_url?.includes("gutenberg.org")) {
+        report.skipped += 1;
+        report.items.push({ bookId: row.id, title: row.title, action: "skipped", reason: "seed_placeholder" });
+        continue;
+      }
+      if (dryRun) {
+        report.items.push({ bookId: row.id, title: row.title, action: "dry_run_candidate" });
+        continue;
+      }
+      const job = await this.enqueueOptimization({
+        bookId: row.id,
+        userId: ownerId,
+        userToken,
+        sourceUrl: options.coversOnly ? null : row.book_url,
+        coverUrl: options.booksOnly ? null : row.cover_url,
+        formatHint: options.coversOnly ? "cover" : void 0
+      });
+      report.queued += 1;
+      report.items.push({
+        bookId: row.id,
+        title: row.title,
+        action: "queued",
+        jobId: job.jobId
+      });
+    }
+    return report;
+  }
+  async fetchSummaryStats(userToken) {
+    const empty = {
+      totalJobs: 0,
+      completedJobs: 0,
+      pendingOrOptimizing: 0,
+      failedJobs: 0,
+      deduplicatedCount: 0,
+      totalOriginalBytes: 0,
+      totalOptimizedBytes: 0,
+      totalSavedBytes: 0,
+      recentJobs: Array.from(this.jobs.values()).slice(0, 20)
+    };
+    if (!this.hasSupabase) return empty;
+    try {
+      const resp = await fetch(
+        `${this.supabaseUrl}/rest/v1/book_optimization_jobs?order=updated_at.desc&limit=100`,
+        { headers: this.headers(userToken) }
+      );
+      if (!resp.ok) return empty;
+      const rows = await resp.json();
+      let totalOriginalBytes = 0;
+      let totalOptimizedBytes = 0;
+      let totalSavedBytes = 0;
+      let completedJobs = 0;
+      let pendingOrOptimizing = 0;
+      let failedJobs = 0;
+      let deduplicatedCount = 0;
+      for (const r of rows) {
+        if (r.status === "COMPLETED") completedJobs += 1;
+        else if (r.status === "FAILED") failedJobs += 1;
+        else pendingOrOptimizing += 1;
+        if (r.deduplicated) deduplicatedCount += 1;
+        totalOriginalBytes += Number(r.original_size_bytes || 0);
+        totalOptimizedBytes += Number(r.optimized_size_bytes || 0);
+        totalSavedBytes += Number(r.savings_bytes || 0);
+      }
+      return {
+        totalJobs: rows.length,
+        completedJobs,
+        pendingOrOptimizing,
+        failedJobs,
+        deduplicatedCount,
+        totalOriginalBytes,
+        totalOptimizedBytes,
+        totalSavedBytes,
+        recentJobs: rows.slice(0, 20)
+      };
+    } catch {
+      return empty;
+    }
+  }
+  async close() {
+    if (this.queuePromise) {
+      const q = await this.queuePromise;
+      await q.close();
+      this.queuePromise = null;
+    }
+  }
+};
+
+// src/lib/compression/optimizationRoutes.ts
+var ADMIN_OWNER_EMAIL = "shashaaiteam@gmail.com";
+function isSameOriginMutationAllowed2(req, allowedOrigins) {
+  const origin = req.headers.origin;
+  if (typeof origin === "string" && origin.trim()) {
+    return allowedOrigins.has(origin.trim());
+  }
+  const hasCustomHeader = req.headers["x-requested-with"] === "XMLHttpRequest";
+  const hasBearer = typeof req.headers.authorization === "string" && req.headers.authorization.startsWith("Bearer ");
+  return hasCustomHeader || hasBearer || req.headers.origin === void 0;
+}
+function sanitizeBookId(raw) {
+  const val = Array.isArray(raw) ? raw[0] : raw;
+  const clean = String(val || "").trim();
+  if (!clean || clean.length > 140 || /[/\\]/.test(clean) || clean.includes("..") || /\0/.test(clean)) {
+    throw new PdfValidationError("Invalid bookId format.", 400, "INVALID_ID");
+  }
+  return clean;
+}
+async function isCallerAdmin(userToken) {
+  const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "").replace(/\/+$/, "");
+  const anonKey = process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_PUBLISHABLE_KEY || "";
+  if (!supabaseUrl || !anonKey || !userToken) return false;
+  try {
+    const userResp = await fetch(`${supabaseUrl}/auth/v1/user`, {
+      headers: { apikey: anonKey, Authorization: `Bearer ${userToken}` }
+    });
+    if (userResp.ok) {
+      const userJson = await userResp.json();
+      if ((userJson.email || "").trim().toLowerCase() === ADMIN_OWNER_EMAIL) {
+        return true;
+      }
+      if (userJson.id) {
+        const rpcResp = await fetch(`${supabaseUrl}/rest/v1/rpc/is_admin`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            apikey: anonKey,
+            Authorization: `Bearer ${userToken}`
+          },
+          body: JSON.stringify({ _user_id: userJson.id })
+        });
+        if (rpcResp.ok) {
+          const isAdm = await rpcResp.json();
+          if (isAdm) return true;
+        }
+      }
+    }
+  } catch {
+  }
+  return false;
+}
+function registerCompressionRoutes(app, deps) {
+  const { manager, verifyStrictAuth: verifyStrictAuth2, checkRateLimit: checkRateLimit2, getAllowedOrigins } = deps;
+  const authorizer = deps.authorizer || createSupabaseBookAuthorizer({
+    supabaseUrl: process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL,
+    supabaseAnonKey: process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+    supabaseSecretKey: process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY
+  });
+  app.get("/api/compression/health", async (_req, res) => {
+    const capabilities = await manager.getCapabilities();
+    res.json({
+      ok: true,
+      service: "book-compression-pipeline",
+      capabilities
+    });
+  });
+  app.post("/api/compression/books/:bookId/optimize", async (req, res) => {
+    if (!isSameOriginMutationAllowed2(req, getAllowedOrigins())) {
+      return res.status(403).json({ error: "Untrusted request origin.", code: "CSRF_REJECTED" });
+    }
+    const auth = await verifyStrictAuth2(req);
+    if (!auth.authenticated || !auth.userId) {
+      return res.status(401).json({ error: auth.error || "Authentication required.", code: "UNAUTHORIZED" });
+    }
+    if (!checkRateLimit2(`book_opt:${auth.userId}`, 60)) {
+      return res.status(429).json({ error: "Too many optimization requests.", code: "RATE_LIMITED" });
+    }
+    try {
+      const bookId = sanitizeBookId(req.params.bookId);
+      const access = await authorizer.getBookAccess(bookId, auth.token);
+      assertBookMutationAuthorized({ access, callerUserId: auth.userId });
+      const body = req.body || {};
+      const sourceUrl = typeof body.sourceUrl === "string" && body.sourceUrl.trim() || access.bookUrl || void 0;
+      const tempObjectPath = typeof body.tempObjectPath === "string" && body.tempObjectPath.trim() ? body.tempObjectPath.trim() : void 0;
+      if (!tempObjectPath && !sourceUrl && !body.coverUrl) {
+        return res.status(400).json({
+          error: "tempObjectPath, sourceUrl, or coverUrl is required.",
+          code: "MISSING_SOURCE"
+        });
+      }
+      const job = await manager.enqueueOptimization({
+        bookId,
+        userId: auth.userId,
+        userToken: auth.token,
+        tempObjectPath,
+        sourceUrl,
+        coverUrl: typeof body.coverUrl === "string" ? body.coverUrl.trim() : void 0,
+        fileName: typeof body.fileName === "string" ? body.fileName.trim() : void 0,
+        formatHint: body.format,
+        waitForCompletion: Boolean(body.wait)
+      });
+      const status = job.status === "COMPLETED" ? 200 : 202;
+      return res.status(status).json({ job });
+    } catch (err) {
+      if (err instanceof PdfValidationError) {
+        return res.status(err.status).json({ error: err.message, code: err.code });
+      }
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : "Failed to queue book optimization.",
+        code: "COMPRESSION_ENQUEUE_FAILED"
+      });
+    }
+  });
+  app.get("/api/compression/books/:bookId/status", async (req, res) => {
+    const auth = req.headers.authorization?.trim() ? await verifyStrictAuth2(req) : { authenticated: false };
+    if (req.headers.authorization?.trim() && !auth.authenticated) {
+      return res.status(401).json({ error: "Unauthorized", code: "UNAUTHORIZED" });
+    }
+    try {
+      const bookId = sanitizeBookId(req.params.bookId);
+      const access = await authorizer.getBookAccess(bookId, auth.token);
+      assertBookReadAuthorized({ access, callerUserId: auth.userId });
+      const job = manager.getLatestJobForBook(bookId);
+      return res.json({ bookId, job });
+    } catch (err) {
+      if (err instanceof PdfValidationError) {
+        return res.status(err.status).json({ error: err.message, code: err.code });
+      }
+      return res.status(500).json({ error: "Failed to check optimization status." });
+    }
+  });
+  app.get("/api/compression/admin/summary", async (req, res) => {
+    const auth = await verifyStrictAuth2(req);
+    if (!auth.authenticated || !auth.userId) {
+      return res.status(401).json({ error: "Authentication required.", code: "UNAUTHORIZED" });
+    }
+    if (!await isCallerAdmin(auth.token)) {
+      return res.status(403).json({ error: "Admin authorization required.", code: "FORBIDDEN" });
+    }
+    const [capabilities, stats] = await Promise.all([
+      manager.getCapabilities(),
+      manager.fetchSummaryStats(auth.token)
+    ]);
+    return res.json({ capabilities, stats });
+  });
+  app.post("/api/compression/admin/batch", async (req, res) => {
+    if (!isSameOriginMutationAllowed2(req, getAllowedOrigins())) {
+      return res.status(403).json({ error: "Untrusted request origin.", code: "CSRF_REJECTED" });
+    }
+    const auth = await verifyStrictAuth2(req);
+    if (!auth.authenticated || !auth.userId) {
+      return res.status(401).json({ error: "Authentication required.", code: "UNAUTHORIZED" });
+    }
+    if (!await isCallerAdmin(auth.token)) {
+      return res.status(403).json({ error: "Admin authorization required.", code: "FORBIDDEN" });
+    }
+    try {
+      const body = req.body || {};
+      const report = await manager.triggerBatchOptimization(
+        {
+          limit: typeof body.limit === "number" ? body.limit : 25,
+          dryRun: Boolean(body.dryRun),
+          booksOnly: Boolean(body.booksOnly),
+          coversOnly: Boolean(body.coversOnly)
+        },
+        auth.userId,
+        auth.token
+      );
+      return res.status(body.dryRun ? 200 : 202).json({ report });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : "Batch compression failed.",
+        code: "BATCH_FAILED"
+      });
+    }
+  });
+}
+
+// src/lib/account/deleteAccountServer.ts
+var STORAGE_BUCKETS = ["avatars", "books"];
+async function cleanupUserStorageWithAdminKey(params) {
+  const { supabaseUrl, serviceKey, userId, fetchImpl } = params;
+  const headers = {
+    apikey: serviceKey,
+    Authorization: `Bearer ${serviceKey}`,
+    "Content-Type": "application/json"
+  };
+  for (const bucket of STORAGE_BUCKETS) {
+    try {
+      const listRes = await fetchImpl(`${supabaseUrl}/storage/v1/object/list/${bucket}`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ prefix: userId, limit: 1e3 })
+      });
+      if (!listRes.ok) continue;
+      const top = await listRes.json();
+      const paths = [];
+      for (const entry of top || []) {
+        if (!entry?.name) continue;
+        if (entry.id === null) {
+          const nestedRes = await fetchImpl(`${supabaseUrl}/storage/v1/object/list/${bucket}`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ prefix: `${userId}/${entry.name}`, limit: 1e3 })
+          });
+          if (nestedRes.ok) {
+            const nested = await nestedRes.json();
+            for (const f of nested || []) {
+              if (f?.name && f.id !== null) {
+                paths.push(`${userId}/${entry.name}/${f.name}`);
+              }
+            }
+          }
+        } else {
+          paths.push(`${userId}/${entry.name}`);
+        }
+      }
+      if (paths.length > 0) {
+        await fetchImpl(`${supabaseUrl}/storage/v1/object/${bucket}`, {
+          method: "DELETE",
+          headers,
+          body: JSON.stringify({ prefixes: paths })
+        });
+      }
+    } catch {
+    }
+  }
+}
+async function cleanupUserTablesWithAdminKey(params) {
+  const { supabaseUrl, serviceKey, userId, fetchImpl } = params;
+  const headers = {
+    apikey: serviceKey,
+    Authorization: `Bearer ${serviceKey}`,
+    "Content-Type": "application/json"
+  };
+  const rpcRes = await fetchImpl(`${supabaseUrl}/rest/v1/rpc/delete_user_account`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ p_user_id: userId })
+  });
+  if (rpcRes.ok) {
+    return;
+  }
+  const safeDelete = async (pathAndQuery) => {
+    try {
+      await fetchImpl(`${supabaseUrl}/rest/v1/${pathAndQuery}`, {
+        method: "DELETE",
+        headers
+      });
+    } catch {
+    }
+  };
+  const safeNullify = async (pathAndQuery, patch) => {
+    try {
+      await fetchImpl(`${supabaseUrl}/rest/v1/${pathAndQuery}`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify(patch)
+      });
+    } catch {
+    }
+  };
+  const eqUid = encodeURIComponent(userId);
+  await Promise.all([
+    safeNullify(`book_deletion_requests?reviewed_by=eq.${eqUid}`, { reviewed_by: null }),
+    safeNullify(`book_reports?reviewed_by=eq.${eqUid}`, { reviewed_by: null }),
+    safeNullify(`channels?approved_by=eq.${eqUid}`, { approved_by: null })
+  ]);
+  try {
+    const chRes = await fetchImpl(
+      `${supabaseUrl}/rest/v1/channels?user_id=eq.${eqUid}&select=id`,
+      { headers }
+    );
+    if (chRes.ok) {
+      const channels = await chRes.json();
+      for (const ch of channels || []) {
+        if (!ch?.id) continue;
+        const eqCh = encodeURIComponent(ch.id);
+        await safeDelete(`book_analytics_events?channel_id=eq.${eqCh}`);
+        await safeDelete(`book_reading_sessions?channel_id=eq.${eqCh}`);
+        await safeDelete(`channel_subscription_events?channel_id=eq.${eqCh}`);
+        await safeDelete(`channel_analytics?channel_id=eq.${eqCh}`);
+        await safeDelete(`books?channel_id=eq.${eqCh}`);
+      }
+    }
+  } catch {
+  }
+  await Promise.all([
+    safeDelete(`user_sessions?user_id=eq.${eqUid}`),
+    safeDelete(`saved_books?user_id=eq.${eqUid}`),
+    safeDelete(`likes?user_id=eq.${eqUid}`),
+    safeDelete(`comment_likes?user_id=eq.${eqUid}`),
+    safeDelete(`book_comments?user_id=eq.${eqUid}`),
+    safeDelete(`subscriptions?user_id=eq.${eqUid}`),
+    safeDelete(`book_reading_progress?user_id=eq.${eqUid}`),
+    safeDelete(`reader_bookmarks?user_id=eq.${eqUid}`),
+    safeDelete(`book_notes?user_id=eq.${eqUid}`),
+    safeDelete(`book_loans?user_id=eq.${eqUid}`),
+    safeDelete(`reading_goals?user_id=eq.${eqUid}`),
+    safeDelete(`shelves?user_id=eq.${eqUid}`),
+    safeDelete(`notifications?user_id=eq.${eqUid}`),
+    safeDelete(`bookshelf_header_ads?owner_id=eq.${eqUid}`),
+    safeDelete(`book_translations?user_id=eq.${eqUid}`),
+    safeDelete(`audiobook_jobs?user_id=eq.${eqUid}`),
+    safeDelete(`audiobook_segments?user_id=eq.${eqUid}`),
+    safeDelete(`listening_progress?user_id=eq.${eqUid}`),
+    safeDelete(`user_voice_preferences?user_id=eq.${eqUid}`),
+    safeDelete(`user_ad_preferences?user_id=eq.${eqUid}`),
+    safeDelete(`app_promotion_views?viewer_id=eq.${eqUid}`),
+    safeDelete(`user_roles?user_id=eq.${eqUid}`)
+  ]);
+  await safeDelete(`channels?user_id=eq.${eqUid}`);
+  await safeDelete(`profiles?id=eq.${eqUid}`);
+}
+function registerAccountDeletionRoutes(app, deps) {
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  app.post("/api/account/delete", async (req, res) => {
+    const requestOrigin = req.headers.origin;
+    if (requestOrigin) {
+      const allowedSet = deps.getAllowedOrigins();
+      const allowed = resolveCorsOrigin(
+        requestOrigin,
+        process.env.APP_URL,
+        Array.from(allowedSet).join(",")
+      );
+      if (!allowed) {
+        return res.status(403).json({ ok: false, error: "Forbidden origin" });
+      }
+    }
+    const auth = await deps.verifyStrictAuth(req);
+    if (!auth.authenticated || !auth.userId) {
+      return res.status(401).json({
+        ok: false,
+        error: auth.error || "Authentication is required to delete your account."
+      });
+    }
+    if (!deps.checkRateLimit(`account-delete:${auth.userId}`, 10)) {
+      return res.status(429).json({
+        ok: false,
+        error: "Too many account deletion attempts. Please wait a moment."
+      });
+    }
+    const confirmation = String(req.body?.confirmation || "").trim().toUpperCase();
+    if (confirmation !== "DELETE") {
+      return res.status(400).json({
+        ok: false,
+        error: "Confirmation text 'DELETE' is required."
+      });
+    }
+    if (!deps.supabaseUrl || !deps.supabaseSecretKey) {
+      return res.status(501).json({
+        ok: false,
+        code: "ADMIN_KEY_NOT_CONFIGURED",
+        error: "Server-side admin deletion is not configured on this instance."
+      });
+    }
+    try {
+      await cleanupUserStorageWithAdminKey({
+        supabaseUrl: deps.supabaseUrl,
+        serviceKey: deps.supabaseSecretKey,
+        userId: auth.userId,
+        fetchImpl
+      });
+      await cleanupUserTablesWithAdminKey({
+        supabaseUrl: deps.supabaseUrl,
+        serviceKey: deps.supabaseSecretKey,
+        userId: auth.userId,
+        fetchImpl
+      });
+      const authDeleteRes = await fetchImpl(
+        `${deps.supabaseUrl}/auth/v1/admin/users/${encodeURIComponent(auth.userId)}`,
+        {
+          method: "DELETE",
+          headers: {
+            apikey: deps.supabaseSecretKey,
+            Authorization: `Bearer ${deps.supabaseSecretKey}`
+          }
+        }
+      );
+      if (!authDeleteRes.ok && authDeleteRes.status !== 404) {
+        const bodyText = await authDeleteRes.text();
+        return res.status(500).json({
+          ok: false,
+          error: `Unable to delete auth user (${authDeleteRes.status}): ${bodyText.slice(0, 180)}`
+        });
+      }
+      return res.json({ ok: true, method: "server_admin" });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Failed to delete account."
+      });
+    }
+  });
+}
+
 // src/server/app.ts
 var PORT = Number(process.env.PORT || 3e3);
 var SUPABASE_ENABLED = true;
@@ -6881,7 +9417,7 @@ function getGenAiClient() {
   });
 }
 function sha256(input) {
-  return crypto8.createHash("sha256").update(input, "utf8").digest("hex");
+  return crypto11.createHash("sha256").update(input, "utf8").digest("hex");
 }
 function setBoundedCache(map, key, value, limit) {
   if (map.has(key)) map.delete(key);
@@ -7315,7 +9851,7 @@ async function startServer() {
   const resolveDeviceSigningSecret = () => {
     const envSecret = process.env.DEVICE_ID_SECRET?.trim() || process.env.SUPABASE_SECRET_KEY?.trim() || process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
     if (envSecret) return envSecret;
-    return crypto8.randomBytes(32).toString("hex");
+    return crypto11.randomBytes(32).toString("hex");
   };
   const deviceSigningSecret = resolveDeviceSigningSecret();
   registerStatusViewRoutes(app, {
@@ -7326,6 +9862,11 @@ async function startServer() {
     executor: createSupabaseStatusExecutor()
   });
   const supabaseSecretKey = process.env.SUPABASE_SECRET_KEY?.trim() || process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || "";
+  const bookAuthorizer = createSupabaseBookAuthorizer({
+    supabaseUrl: SUPABASE_URL,
+    supabaseAnonKey: SUPABASE_ANON_KEY,
+    supabaseSecretKey
+  });
   const pdfEngineManager = new PdfEngineManager({
     supabaseUrl: SUPABASE_URL,
     supabaseAnonKey: SUPABASE_ANON_KEY,
@@ -7336,11 +9877,27 @@ async function startServer() {
     verifyStrictAuth,
     checkRateLimit,
     getAllowedOrigins: () => getAllowedCorsOrigins(process.env.APP_URL, process.env.CORS_ALLOWED_ORIGINS),
-    authorizer: createSupabaseBookAuthorizer({
-      supabaseUrl: SUPABASE_URL,
-      supabaseAnonKey: SUPABASE_ANON_KEY,
-      supabaseSecretKey
-    })
+    authorizer: bookAuthorizer
+  });
+  const bookOptimizationManager = new BookOptimizationManager({
+    supabaseUrl: SUPABASE_URL,
+    supabaseAnonKey: SUPABASE_ANON_KEY,
+    supabaseSecretKey
+  });
+  registerCompressionRoutes(app, {
+    manager: bookOptimizationManager,
+    verifyStrictAuth,
+    checkRateLimit,
+    getAllowedOrigins: () => getAllowedCorsOrigins(process.env.APP_URL, process.env.CORS_ALLOWED_ORIGINS),
+    authorizer: bookAuthorizer
+  });
+  registerAccountDeletionRoutes(app, {
+    verifyStrictAuth,
+    checkRateLimit,
+    getAllowedOrigins: () => getAllowedCorsOrigins(process.env.APP_URL, process.env.CORS_ALLOWED_ORIGINS),
+    supabaseUrl: SUPABASE_URL,
+    supabaseAnonKey: SUPABASE_ANON_KEY,
+    supabaseSecretKey
   });
   app.get("/api/ai/health", (_req, res) => {
     const configured = Boolean(getGenAiClient());
@@ -7901,8 +10458,8 @@ ${JSON.stringify(sanitizedBlocks)}`
       inflightTts.delete(cacheKey);
     }
   });
-  const distDir = path5.resolve(process.cwd(), "dist");
-  const hasBuiltClient = fs5.existsSync(path5.join(distDir, "index.html"));
+  const distDir = path10.resolve(process.cwd(), "dist");
+  const hasBuiltClient = fs11.existsSync(path10.join(distDir, "index.html"));
   const isTsxProcess = process.execArgv.some((arg) => arg.includes("tsx"));
   const isAiStudioDevPreview = Boolean(process.env.K_SERVICE?.startsWith("ais-dev-"));
   const isDevViteMode = process.env.NODE_ENV !== "production" && (process.env.NODE_ENV === "development" || isTsxProcess || isAiStudioDevPreview || !hasBuiltClient);
@@ -7930,8 +10487,8 @@ ${JSON.stringify(sanitizedBlocks)}`
     app.use(express.static(distDir));
     app.use((req, res, next) => {
       if (req.method !== "GET" || req.path.startsWith("/api/")) return next();
-      const indexHtml = path5.join(distDir, "index.html");
-      if (fs5.existsSync(indexHtml)) {
+      const indexHtml = path10.join(distDir, "index.html");
+      if (fs11.existsSync(indexHtml)) {
         res.sendFile(indexHtml);
       } else {
         res.status(404).send("Build not found");

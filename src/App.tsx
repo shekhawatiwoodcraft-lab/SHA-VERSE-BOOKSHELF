@@ -4,6 +4,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { AuthProvider } from "./contexts/AuthContext";
+import { AppThemeProvider } from "./contexts/AppThemeContext";
 import { ProtectedRoute } from "./components/ProtectedRoute";
 import { MobileProvider } from "./contexts/MobileContext";
 import { Suspense, lazy as reactLazy, useEffect, ComponentType } from "react";
@@ -121,13 +122,14 @@ const ResponsiveSonner = () => {
 };
 
 const App = () => (
-  <ThemeProvider attribute="class" defaultTheme="light" enableSystem={true} disableTransitionOnChange>
+  <ThemeProvider attribute="class" defaultTheme="light" enableSystem={false} disableTransitionOnChange>
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <Toaster />
         <ResponsiveSonner />
         <BrowserRouter>
           <AuthProvider>
+            <AppThemeProvider>
             <MobileProvider>
               <RealtimeSyncProvider>
                 <AdProvider>
@@ -197,6 +199,7 @@ const App = () => (
                 </AdProvider>
               </RealtimeSyncProvider>
             </MobileProvider>
+            </AppThemeProvider>
           </AuthProvider>
         </BrowserRouter>
       </TooltipProvider>

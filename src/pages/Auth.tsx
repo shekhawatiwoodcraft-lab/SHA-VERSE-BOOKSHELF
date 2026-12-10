@@ -171,21 +171,24 @@ const Auth = () => {
 
         if (outcome === "signed_in") {
           setPendingVerificationEmail(null);
+          setAuthSuccessBanner(null);
           toast({ title: "Account created!", description: "Welcome to Sha-Verse!" });
           navigate("/");
         } else if (outcome === "already_registered_unconfirmed") {
           setPendingVerificationEmail(trimmedEmail);
           setIsLogin(true);
           const msg =
-            "Yeh email pehle se registered hai. Agar verify nahi hui to neeche 'Resend Verification Email' dabayein, ya Sign In karein.";
+            "An account with this email already exists. Please sign in below, or click 'Resend Verification Email' if you haven't verified your email yet.";
           setAuthErrorBanner(msg);
           toast({ title: "Account Already Exists", description: msg });
         } else {
           setPendingVerificationEmail(trimmedEmail);
           setIsLogin(true);
+          const verifyMsg = `Welcome! A verification link has been sent to ${trimmedEmail}. Please check your inbox or spam folder to verify your email, then sign in.`;
+          setAuthSuccessBanner(verifyMsg);
           toast({
-            title: "Account created! Verify email",
-            description: `${trimmedEmail} par verification link bheja gaya hai. Verify karke Sign In karein.`,
+            title: "Verify Your Email",
+            description: verifyMsg,
           });
         }
       }
@@ -196,12 +199,26 @@ const Auth = () => {
         setAuthErrorBanner(msg);
         toast({ title: "Validation Error", description: msg, variant: "destructive" });
       } else {
-        const formatted = formatAuthErrorMessage(error);
+        const formatted = formatAuthErrorMessage(error, {
+          mode: isLogin ? "signin" : "signup",
+        });
         setAuthErrorBanner(formatted.message);
         if (formatted.isEmailNotConfirmed && trimmedEmail) {
           setPendingVerificationEmail(trimmedEmail);
         }
-        toast({ title: "Login Error", description: formatted.message, variant: "destructive" });
+        toast({
+          title: formatted.isInvalidCredentials
+            ? "Invalid Email or Password"
+            : formatted.isAlreadyRegistered
+              ? "Account Already Exists"
+              : formatted.isEmailNotConfirmed
+                ? "Email Verification Required"
+                : isLogin
+                  ? "Sign-In Failed"
+                  : "Sign-Up Failed",
+          description: formatted.message,
+          variant: "destructive",
+        });
       }
     } finally {
       setLoading(false);
@@ -222,7 +239,7 @@ const Auth = () => {
       if (error) throw error;
       toast({
         title: "Verification Email Sent",
-        description: `${pendingVerificationEmail} ka inbox aur Spam folder check karein.`,
+        description: `Please check the inbox and spam folder for ${pendingVerificationEmail}.`,
       });
     } catch (error: unknown) {
       const formatted = formatAuthErrorMessage(error);
@@ -278,10 +295,10 @@ const Auth = () => {
             const settings = (await settingsRes.json()) as { external?: { google?: boolean } };
             if (settings?.external?.google === false) {
               const msg =
-                "Google Sign-In abhi Supabase me save nahi hua hai. Supabase → Authentication → Providers → Google me Client ID aur Client Secret paste karke Save karein.";
+                "Google Sign-In is not enabled yet. Please enable the Google provider in your authentication settings.";
               setAuthErrorBanner(msg);
               toast({
-                title: "Google Sign-In Not Saved Yet",
+                title: "Google Sign-In Not Configured",
                 description: msg,
                 variant: "destructive",
               });
@@ -405,7 +422,7 @@ const Auth = () => {
         redirectTo: `${window.location.origin}/auth?mode=reset`,
       });
       if (error) throw error;
-      const msg = `Password reset link sent to ${trimmedEmail}. Inbox aur Spam folder check karein.`;
+      const msg = `Password reset link sent to ${trimmedEmail}. Please check your inbox and spam folder.`;
       setAuthSuccessBanner(msg);
       toast({ title: "Reset Link Sent", description: msg });
     } catch (error: unknown) {
@@ -504,7 +521,7 @@ const Auth = () => {
                     Email verification pending ({pendingVerificationEmail})
                   </p>
                   <p className="text-muted-foreground">
-                    Inbox ya Spam folder me verification link par click karein, fir Sign In karein.
+                    Click the verification link in your inbox or spam folder, then sign in to continue.
                   </p>
                 </div>
               </div>

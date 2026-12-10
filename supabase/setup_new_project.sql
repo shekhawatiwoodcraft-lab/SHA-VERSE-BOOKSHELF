@@ -822,7 +822,7 @@ CREATE TABLE IF NOT EXISTS public.book_deletion_requests (
   status text NOT NULL DEFAULT 'pending',
   admin_notes text,
   scheduled_for timestamptz,
-  reviewed_by uuid REFERENCES auth.users(id),
+  reviewed_by uuid REFERENCES auth.users(id) ON DELETE SET NULL,
   reviewed_at timestamptz,
   created_at timestamptz DEFAULT now()
 );
@@ -846,7 +846,7 @@ CREATE TABLE IF NOT EXISTS public.book_reports (
   status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'reviewing', 'resolved', 'rejected')),
   admin_notes text,
   reviewed_at timestamptz,
-  reviewed_by uuid REFERENCES auth.users(id),
+  reviewed_by uuid REFERENCES auth.users(id) ON DELETE SET NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
@@ -1106,6 +1106,9 @@ BEGIN
     total_bookmarks = EXCLUDED.total_bookmarks, total_reading_sessions = EXCLUDED.total_reading_sessions,
     total_reading_seconds = EXCLUDED.total_reading_seconds, total_pages_read = EXCLUDED.total_pages_read,
     unique_readers = EXCLUDED.unique_readers, last_activity_at = EXCLUDED.last_activity_at, updated_at = now();
+EXCEPTION
+  WHEN foreign_key_violation THEN
+    RETURN;
 END;
 $$;
 
@@ -1817,6 +1820,8 @@ GRANT EXECUTE ON FUNCTION public.get_my_status_views(uuid) TO anon, authenticate
 -- Account Deletion RPC
 CREATE OR REPLACE FUNCTION public.delete_user_account(p_user_id uuid)
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+  _channel_ids uuid[];
 BEGIN
   IF auth.uid() IS NOT NULL AND auth.uid() <> p_user_id THEN
     raise exception 'Not authorized to delete this account';
@@ -1824,6 +1829,17 @@ BEGIN
   UPDATE public.book_deletion_requests SET reviewed_by = null WHERE reviewed_by = p_user_id;
   UPDATE public.book_reports SET reviewed_by = null WHERE reviewed_by = p_user_id;
   UPDATE public.channels SET approved_by = null WHERE approved_by = p_user_id;
+  SELECT ARRAY(SELECT id FROM public.channels WHERE user_id = p_user_id) INTO _channel_ids;
+  IF _channel_ids IS NOT NULL AND array_length(_channel_ids, 1) > 0 THEN
+    DELETE FROM public.book_analytics_events WHERE channel_id = ANY(_channel_ids);
+    DELETE FROM public.book_reading_sessions WHERE channel_id = ANY(_channel_ids);
+    DELETE FROM public.channel_subscription_events WHERE channel_id = ANY(_channel_ids);
+    DELETE FROM public.channel_analytics WHERE channel_id = ANY(_channel_ids);
+    DELETE FROM public.books WHERE channel_id = ANY(_channel_ids);
+    DELETE FROM public.channels WHERE id = ANY(_channel_ids);
+  END IF;
+  DELETE FROM public.user_sessions WHERE user_id = p_user_id;
+  DELETE FROM public.user_roles WHERE user_id = p_user_id;
   DELETE FROM public.profiles WHERE id = p_user_id;
 END;
 $$;

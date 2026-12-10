@@ -8,46 +8,46 @@ All colors MUST be HSL.
 
 @layer base {
   :root {
-    --background: 220 30% 96%;
-    --foreground: 240 10% 10%;
+    --background: 39 28% 90%;
+    --foreground: 28 24% 16%;
 
-    --card: 0 0% 100%;
-    --card-foreground: 240 10% 10%;
+    --card: 39 32% 94%;
+    --card-foreground: 28 24% 16%;
 
-    --popover: 0 0% 100%;
-    --popover-foreground: 240 10% 10%;
+    --popover: 39 32% 94%;
+    --popover-foreground: 28 24% 16%;
 
-    --primary: 221 83% 53%;
-    --primary-foreground: 0 0% 100%;
-    --primary-glow: 221 83% 65%;
+    --primary: 24 68% 46%;
+    --primary-foreground: 40 40% 98%;
+    --primary-glow: 24 72% 58%;
 
-    --secondary: 240 5% 96%;
-    --secondary-foreground: 240 10% 10%;
+    --secondary: 38 22% 85%;
+    --secondary-foreground: 28 24% 18%;
 
-    --muted: 240 5% 96%;
-    --muted-foreground: 240 4% 46%;
+    --muted: 38 20% 86%;
+    --muted-foreground: 28 14% 39%;
 
-    --accent: 14 100% 57%;
-    --accent-foreground: 0 0% 100%;
-    --accent-glow: 14 100% 70%;
+    --accent: 16 74% 52%;
+    --accent-foreground: 40 40% 98%;
+    --accent-glow: 16 74% 64%;
 
-    --destructive: 0 84% 60%;
+    --destructive: 0 74% 52%;
     --destructive-foreground: 0 0% 100%;
 
-    --border: 240 6% 90%;
-    --input: 240 6% 90%;
-    --ring: 221 83% 53%;
+    --border: 36 18% 81%;
+    --input: 36 18% 81%;
+    --ring: 24 68% 46%;
 
     --radius: 0.75rem;
 
-    --gradient-primary: linear-gradient(135deg, hsl(221 83% 53%), hsl(221 83% 65%));
-    --gradient-accent: linear-gradient(135deg, hsl(14 100% 57%), hsl(14 100% 70%));
-    --gradient-subtle: linear-gradient(180deg, hsl(220 30% 97%), hsl(230 25% 94%));
+    --gradient-primary: linear-gradient(135deg, hsl(24 68% 46%), hsl(24 72% 58%));
+    --gradient-accent: linear-gradient(135deg, hsl(16 74% 52%), hsl(16 74% 64%));
+    --gradient-subtle: linear-gradient(180deg, hsl(39 28% 91%), hsl(36 24% 87%));
     
-    --shadow-sm: 0 2px 4px hsl(240 10% 10% / 0.05);
-    --shadow-md: 0 4px 12px hsl(240 10% 10% / 0.08);
-    --shadow-lg: 0 8px 24px hsl(240 10% 10% / 0.12);
-    --shadow-glow: 0 0 24px hsl(221 83% 53% / 0.3);
+    --shadow-sm: 0 2px 4px hsl(28 24% 16% / 0.05);
+    --shadow-md: 0 4px 12px hsl(28 24% 16% / 0.08);
+    --shadow-lg: 0 8px 24px hsl(28 24% 16% / 0.12);
+    --shadow-glow: 0 0 24px hsl(24 68% 46% / 0.25);
 
     --transition-smooth: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
 
@@ -59,44 +59,44 @@ All colors MUST be HSL.
   }
 
   .dark {
-    --background: 240 10% 8%;
-    --foreground: 0 0% 98%;
+    --background: 220 20% 17%;
+    --foreground: 40 24% 92%;
 
-    --card: 240 10% 10%;
-    --card-foreground: 0 0% 98%;
+    --card: 220 20% 21%;
+    --card-foreground: 40 24% 92%;
 
-    --popover: 240 10% 10%;
-    --popover-foreground: 0 0% 98%;
+    --popover: 220 20% 21%;
+    --popover-foreground: 40 24% 92%;
 
-    --primary: 221 83% 53%;
-    --primary-foreground: 0 0% 100%;
-    --primary-glow: 221 83% 65%;
+    --primary: 212 72% 62%;
+    --primary-foreground: 220 28% 12%;
+    --primary-glow: 212 76% 72%;
 
-    --secondary: 240 10% 15%;
-    --secondary-foreground: 0 0% 98%;
+    --secondary: 220 18% 25%;
+    --secondary-foreground: 40 20% 92%;
 
-    --muted: 240 10% 15%;
-    --muted-foreground: 240 5% 65%;
+    --muted: 220 16% 24%;
+    --muted-foreground: 220 12% 70%;
 
-    --accent: 14 100% 57%;
-    --accent-foreground: 0 0% 100%;
-    --accent-glow: 14 100% 70%;
+    --accent: 24 80% 60%;
+    --accent-foreground: 220 28% 12%;
+    --accent-glow: 24 80% 70%;
 
-    --destructive: 0 84% 60%;
+    --destructive: 0 78% 58%;
     --destructive-foreground: 0 0% 100%;
 
-    --border: 240 10% 18%;
-    --input: 240 10% 18%;
-    --ring: 221 83% 53%;
+    --border: 220 16% 28%;
+    --input: 220 16% 28%;
+    --ring: 212 72% 62%;
 
-    --gradient-primary: linear-gradient(135deg, hsl(221 83% 53%), hsl(221 83% 65%));
-    --gradient-accent: linear-gradient(135deg, hsl(14 100% 57%), hsl(14 100% 70%));
-    --gradient-subtle: linear-gradient(180deg, hsl(240 10% 8%), hsl(240 10% 10%));
+    --gradient-primary: linear-gradient(135deg, hsl(212 72% 62%), hsl(212 76% 72%));
+    --gradient-accent: linear-gradient(135deg, hsl(24 80% 60%), hsl(24 80% 70%));
+    --gradient-subtle: linear-gradient(180deg, hsl(220 20% 17%), hsl(220 20% 19%));
     
     --shadow-sm: 0 2px 4px hsl(0 0% 0% / 0.3);
     --shadow-md: 0 4px 12px hsl(0 0% 0% / 0.4);
     --shadow-lg: 0 8px 24px hsl(0 0% 0% / 0.5);
-    --shadow-glow: 0 0 32px hsl(221 83% 53% / 0.4);
+    --shadow-glow: 0 0 32px hsl(212 72% 62% / 0.3);
   }
 }
 
@@ -114,6 +114,7 @@ All colors MUST be HSL.
     /* prevent white flash on overscroll bounce (Chrome/Safari/WebView) */
     overscroll-behavior-y: none;
     background-color: hsl(var(--background));
+    transition: background-color 0.25s ease, color 0.2s ease;
   }
 
   body {
@@ -124,6 +125,7 @@ All colors MUST be HSL.
     overscroll-behavior-y: contain;
     overflow-x: hidden;
     -webkit-overflow-scrolling: touch;
+    transition: background-color 0.25s ease, color 0.2s ease;
   }
 
   /* Edge-to-edge root (Facebook/WhatsApp pattern). Sticky header & bottom nav
