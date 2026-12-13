@@ -64,7 +64,9 @@ import { formatDistanceToNow } from "date-fns";
 
 import { BOOK_CATEGORIES } from "@/lib/constants/bookshelf";
 
-import { NativeAdSlot, SponsoredBookCard } from "@/components/ads";
+import { BookshelfGridAdSlot } from "@/components/ads";
+import { ADS_HIDDEN } from "@/lib/ads/adConfig";
+import { buildBookshelfGridEntries } from "@/lib/bookshelf/gridAdInterleave";
 import AppLogoStatusRing from "@/components/promotions/AppLogoStatusRing";
 import BookshelfHeaderBrand from "@/components/bookshelf/BookshelfHeaderBrand";
 import { BOOK_PUBLIC_COLUMNS } from "@/lib/constants/bookshelf";
@@ -318,21 +320,21 @@ const Bookshelf = () => {
 
   };
 
-  // Interleaves a SponsoredBookCard (book-shaped native ad) every `every` items.
+  // Interleaves a book-shaped ad slot directly as a grid child (no outer wrapper div)
+  // so unloaded native ads or dismissed web cards collapse cleanly without blank gaps.
   const renderBooksWithAds = (items: BookRecord[], every = 4, keyPrefix = "ad") => {
-    return items.flatMap((book, idx) => {
-      const card = <BookCard key={book.id} book={book} />;
-      if ((idx + 1) % every === 0 && idx !== items.length - 1) {
-        return [
-          card,
-          <div key={`${keyPrefix}-${book.id}`} className="min-w-0">
-            <SponsoredBookCard />
-            <NativeAdSlot placement="BS_GRID_01" slotKey={`${keyPrefix}-${book.id}`} />
-          </div>,
-        ];
-      }
-      return [card];
+    const entries = buildBookshelfGridEntries(items, {
+      every,
+      keyPrefix,
+      includeAds: !ADS_HIDDEN,
     });
+    return entries.map((entry) =>
+      entry.kind === "book" ? (
+        <BookCard key={entry.key} book={entry.book} />
+      ) : (
+        <BookshelfGridAdSlot key={entry.key} slotKey={entry.slotKey} className="min-w-0" />
+      ),
+    );
   };
 
 
@@ -359,8 +361,8 @@ const Bookshelf = () => {
             <div className="flex items-center gap-2 min-w-0 flex-1 sm:flex-initial">
 
               <AppLogoStatusRing
-                src="/sha-verse-logo.jpeg"
-                alt="Sha-Verse"
+                src="/icons/icon-512x512.png"
+                alt="Sha-Verse: Bookshelf"
                 size="w-9 h-9"
                 showPlus
               />

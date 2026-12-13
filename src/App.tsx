@@ -2,10 +2,12 @@ import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { BrowserRouter, Routes, Route } from "react-router-dom";
-import { AuthProvider } from "./contexts/AuthContext";
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
+import { Capacitor } from "@capacitor/core";
+import { AuthProvider, useAuth } from "./contexts/AuthContext";
 import { AppThemeProvider } from "./contexts/AppThemeContext";
 import { ProtectedRoute } from "./components/ProtectedRoute";
+import { resolveHomeRouteDecision } from "./modules/auth/lib/homeAccess";
 import { MobileProvider } from "./contexts/MobileContext";
 import { Suspense, lazy as reactLazy, useEffect, ComponentType } from "react";
 import { Loader2 } from "lucide-react";
@@ -45,6 +47,7 @@ const lazy = <T extends ComponentType<Record<string, never>>>(
 const bookshelfImport = () => import("./pages/Bookshelf");
 
 const Bookshelf = lazy(bookshelfImport);
+const PublicHome = lazy(() => import("./pages/PublicHome"));
 const BookDetail = lazy(() => import("./pages/BookDetail"));
 const EditBook = lazy(() => import("./pages/EditBook"));
 const BookReader = lazy(() => import("./pages/BookReader"));
@@ -121,6 +124,34 @@ const ResponsiveSonner = () => {
   );
 };
 
+const HomeEntry = () => {
+  const { user, loading } = useAuth();
+  const location = useLocation();
+  const decision = resolveHomeRouteDecision({
+    authLoading: loading,
+    isAuthenticated: Boolean(user),
+    isNativePlatform: Capacitor.isNativePlatform(),
+    search: location.search,
+    hash: location.hash,
+  });
+
+  if (decision === "loading") {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gradient-subtle">
+        <div className="text-center">
+          <div className="w-16 h-16 border-4 border-primary border-t-transparent rounded-full animate-spin mx-auto mb-4" />
+          <p className="text-muted-foreground">Loading...</p>
+        </div>
+      </div>
+    );
+  }
+  if (decision === "bookshelf") return <>{withSuspense(Bookshelf)}</>;
+  if (decision === "auth_with_error") {
+    return <Navigate to={`/auth${location.search}${location.hash}`} replace />;
+  }
+  return <Navigate to="/auth" replace />;
+};
+
 const App = () => (
   <ThemeProvider attribute="class" defaultTheme="light" enableSystem={false} disableTransitionOnChange>
     <QueryClientProvider client={queryClient}>
@@ -139,14 +170,12 @@ const App = () => (
                     <div className="min-h-screen bg-background safe-left safe-right">
                       <Routes>
                         <Route path="/auth" element={withSuspense(Auth)} />
+                        <Route path="/about" element={withSuspense(PublicHome)} />
                         <Route path="/offline" element={withSuspense(OfflinePage)} />
                         <Route path="/privacy" element={withSuspense(PrivacyPolicy)} />
                         <Route path="/terms" element={withSuspense(TermsOfService)} />
                         <Route path="/delete-account" element={withSuspense(DeleteAccount)} />
-                        <Route
-                          path="/"
-                          element={<ProtectedRoute>{withSuspense(Bookshelf)}</ProtectedRoute>}
-                        />
+                        <Route path="/" element={<HomeEntry />} />
                         <Route
                           path="/bookshelf"
                           element={<ProtectedRoute>{withSuspense(Bookshelf)}</ProtectedRoute>}

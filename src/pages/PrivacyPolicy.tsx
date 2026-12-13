@@ -94,12 +94,15 @@ export default function PrivacyPolicy() {
           </section>
 
           <section className="space-y-2">
-            <h3 className="text-sm font-semibold">3. Third-Party Services</h3>
+            <h3 className="text-sm font-semibold">3. Third-Party Services &amp; Google User Data</h3>
             <p className="text-sm text-muted-foreground leading-relaxed">
               Sha-Verse: Bookshelf relies on trusted infrastructure partners strictly for core functionality:
               Supabase (authentication, database, and file storage), Google Sign-In (optional OAuth login),
               Google AdMob (mobile advertising), and AI translation/speech synthesis endpoints used solely to
-              process requested reading passages. We do not sell your personal information.
+              process requested reading passages. When you choose Sign in with Google, we access only basic
+              identity scopes (your email address, display name, and profile picture) to create and authenticate
+              your library account. We never sell personal data or transfer Google user data to third-party data
+              brokers.
             </p>
           </section>
 

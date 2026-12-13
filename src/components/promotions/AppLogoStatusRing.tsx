@@ -148,13 +148,13 @@ const AppLogoStatusRing = ({
 
           <div
             className={cn(
-              'rounded-full overflow-hidden bg-background',
+              'rounded-full overflow-hidden bg-white',
               ringMode === 'status'
                 ? 'absolute inset-[4px]'
                 : 'relative w-full h-full border-2 border-background',
             )}
           >
-            <img src={src} alt={alt} className="w-full h-full object-cover" draggable={false} />
+            <img src={src} alt={alt} className="w-full h-full object-contain p-[2px]" draggable={false} />
           </div>
         </div>
 

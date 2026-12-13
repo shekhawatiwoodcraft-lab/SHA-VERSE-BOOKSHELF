@@ -248,9 +248,9 @@ export default function AppPromotionViewer({
             <div className="flex items-center justify-between text-white gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
                 <img
-                  src="/sha-verse-logo.jpeg"
-                  alt="Sha-Verse"
-                  className="w-9 h-9 rounded-full object-cover border border-white/40 shrink-0"
+                  src="/icons/icon-512x512.png"
+                  alt="Sha-Verse: Bookshelf"
+                  className="w-9 h-9 rounded-full object-contain bg-white p-0.5 border border-white/40 shrink-0"
                 />
                 <div className="min-w-0">
                   <p className="text-sm sm:text-base font-semibold truncate">Sha-Verse</p>

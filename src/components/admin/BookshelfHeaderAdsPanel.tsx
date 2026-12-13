@@ -252,9 +252,9 @@ export default function BookshelfHeaderAdsPanel() {
         <div className="rounded-xl border bg-card/90 px-3 sm:px-4 py-2.5 flex items-center justify-between gap-3 overflow-hidden">
           <div className="flex items-center gap-2 min-w-0 flex-1">
             <img
-              src="/sha-verse-logo.jpeg"
-              alt="Sha-Verse"
-              className="w-9 h-9 rounded-full object-cover border shrink-0"
+              src="/icons/icon-512x512.png"
+              alt="Sha-Verse: Bookshelf"
+              className="w-9 h-9 rounded-full object-contain bg-white p-0.5 border shrink-0"
             />
             <BookshelfHeaderBrand previewAd={previewAd} />
           </div>

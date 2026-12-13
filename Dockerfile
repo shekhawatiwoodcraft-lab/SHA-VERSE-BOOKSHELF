@@ -1,5 +1,13 @@
-# Production Dockerfile for SHA-VERSE Bookshelf + Zero-Data-Loss Book Compression Worker
-FROM node:22-bookworm-slim AS base
+# Multi-stage production Dockerfile for SHA-VERSE Bookshelf
+FROM node:22-bookworm-slim AS builder
+
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY . .
+RUN npm run build
+
+FROM node:22-bookworm-slim AS runner
 
 ENV DEBIAN_FRONTEND=noninteractive
 WORKDIR /app
@@ -24,14 +32,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   && rm -rf /var/lib/apt/lists/*
 
 COPY package.json package-lock.json ./
-RUN npm ci
+RUN npm ci --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund \
+  && npm cache clean --force
 
-# Optional high-speed native dependencies for production compression pods
-# Installs sharp (libvips) & bullmq/ioredis if Redis queueing is enabled
-RUN npm install --no-save sharp bullmq ioredis || true
-
-COPY . .
-RUN npm run build
+COPY --from=builder /app/dist ./dist
+COPY --from=builder /app/dist-server ./dist-server
+COPY --from=builder /app/public ./public
+COPY --from=builder /app/server.ts ./server.ts
 
 ENV NODE_ENV=production
 ENV PORT=3000

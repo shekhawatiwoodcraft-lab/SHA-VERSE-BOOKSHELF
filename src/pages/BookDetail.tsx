@@ -511,13 +511,16 @@ const BookDetail = () => {
             </div>
 
             {/* Sponsored banner under action buttons */}
-            <div className="mt-4">
-              {isNativeAdsSupported() ? (
-                <NativeAdSlot placement="BS_DETAIL_01" slotKey={`book-actions-${book.id}`} height={110} />
-              ) : (
-                <BannerAd placement="bookshelf_detail_banner" />
-              )}
-            </div>
+            {isNativeAdsSupported() ? (
+              <NativeAdSlot
+                placement="BS_DETAIL_01"
+                slotKey={`book-actions-${book.id}`}
+                height={110}
+                className="mt-4"
+              />
+            ) : (
+              <BannerAd placement="bookshelf_detail_banner" className="mt-4" />
+            )}
           </div>
         </div>
 
@@ -591,10 +594,12 @@ const BookDetail = () => {
         </Card>
 
         {/* 📚 Native Ad — sits between description and book info, high-CTR spot */}
-        <div className="mb-6">
-          <NativeAdCard placement="bookshelf_detail_banner" />
-          <NativeAdSlot placement="BS_DETAIL_02" slotKey={`book-description-${book.id}`} />
-        </div>
+        <NativeAdCard placement="bookshelf_detail_banner" className="mb-6" />
+        <NativeAdSlot
+          placement="BS_DETAIL_02"
+          slotKey={`book-description-${book.id}`}
+          className="mb-6"
+        />
 
         {/* Book Info */}
         <Card className="p-4 mb-6">

@@ -480,7 +480,7 @@ const Auth = () => {
         <Card className="w-full max-w-md p-5 sm:p-8 shadow-glow">
           <div className="text-center mb-6">
             <div className="flex items-center justify-center gap-2 mb-2">
-              <AppLogoStatusRing src="/sha-verse-logo.jpeg" alt="Sha-Verse" size="w-10 h-10" showPlus={false} />
+              <AppLogoStatusRing src="/icons/icon-512x512.png" alt="Sha-Verse: Bookshelf" size="w-10 h-10" showPlus={false} />
               <h1 className="text-2xl sm:text-3xl font-bold bg-gradient-primary bg-clip-text text-transparent">
                 Sha-Verse
                 <span className="sr-only"> — Sign in to your social universe</span>
@@ -936,6 +936,10 @@ const Auth = () => {
           )}
 
           <div className="mt-6 pt-4 border-t border-border/60 flex flex-wrap items-center justify-center gap-3 text-xs text-muted-foreground">
+            <Link to="/about" className="hover:text-foreground underline-offset-2 hover:underline">
+              About
+            </Link>
+            <span>&middot;</span>
             <Link to="/privacy" className="hover:text-foreground underline-offset-2 hover:underline">
               Privacy Policy
             </Link>

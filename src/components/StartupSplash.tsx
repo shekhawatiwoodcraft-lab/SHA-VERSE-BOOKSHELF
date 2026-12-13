@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
-import logo from "@/assets/sha-verse-logo.jpeg";
+import logo from "@/assets/sha-verse-bookshelf-logo.png";
 
 /**
  * StartupSplash
- * Premium 5s cinematic brand intro overlay (silent). Renders above the app
- * while it hydrates, then fades out and unmounts.
+ * Responsive brand intro overlay across desktop web, mobile, and tablet.
+ * Renders above the app while it hydrates, then fades out and unmounts.
  * Shows once per browser session (sessionStorage).
  */
 const SESSION_KEY = "__sv_splash_shown__";
@@ -48,6 +48,7 @@ export const StartupSplash = () => {
 
   return (
     <div
+      data-testid="startup-splash"
       aria-hidden="true"
       style={{
         position: "fixed",
@@ -91,11 +92,12 @@ export const StartupSplash = () => {
           display: flex;
           flex-direction: column;
           align-items: center;
-          gap: 22px;
+          gap: 20px;
+          padding: 0 24px;
         }
         .sv-splash-tagline {
           margin: 0;
-          font-size: clamp(13px, 3.6vw, 18px);
+          font-size: clamp(13px, 3.4vw, 18px);
           font-weight: 600;
           letter-spacing: 0.08em;
           text-align: center;
@@ -107,17 +109,28 @@ export const StartupSplash = () => {
           will-change: transform, opacity;
         }
         .sv-splash-logo {
-          width: min(38vw, 148px);
-          height: min(38vw, 148px);
-          border-radius: 28%;
-          object-fit: cover;
+          width: clamp(164px, 42vw, 220px);
+          height: clamp(164px, 42vw, 220px);
+          border-radius: 22%;
+          background: #ffffff;
+          padding: clamp(12px, 2.8vw, 18px);
+          display: flex;
+          align-items: center;
+          justify-content: center;
           opacity: 0;
           transform: scale(0.9);
           animation:
             sv-logo-in 600ms cubic-bezier(0.22,1,0.36,1) 200ms forwards,
             sv-breathe 2200ms ease-in-out 800ms 1;
-          box-shadow: 0 10px 40px -10px rgba(0,0,0,0.6);
+          box-shadow: 0 14px 44px -10px rgba(0,0,0,0.65);
           will-change: transform, opacity;
+        }
+        .sv-splash-logo-img {
+          width: 100%;
+          height: 100%;
+          object-fit: contain;
+          display: block;
+          user-select: none;
         }
 
         .sv-splash-glow {
@@ -148,7 +161,14 @@ export const StartupSplash = () => {
       `}</style>
       <div className="sv-splash-glow" />
       <div className="sv-splash-stack">
-        <img src={logo} alt="" className="sv-splash-logo" draggable={false} />
+        <div className="sv-splash-logo">
+          <img
+            src={logo}
+            alt="SHA-VERSE: Bookshelf"
+            className="sv-splash-logo-img"
+            draggable={false}
+          />
+        </div>
         <p className="sv-splash-tagline">SHA-VERSE: THE BOOKSHELF</p>
       </div>
     </div>

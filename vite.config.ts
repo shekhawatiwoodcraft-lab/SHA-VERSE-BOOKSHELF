@@ -16,6 +16,9 @@ export default defineConfig(({ mode }) => {
     hmr: !disableHmr,
     watch: disableHmr ? null : {},
   },
+  build: {
+    sourcemap: false,
+  },
   plugins: [
     react(),
     mode === "development" && componentTagger(),
