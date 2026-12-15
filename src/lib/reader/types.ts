@@ -14,6 +14,7 @@ export interface InlineRun {
   text: string;
   bold?: boolean;
   italic?: boolean;
+  underline?: boolean;
 }
 
 export interface BlockBase {
@@ -124,7 +125,45 @@ export interface PageClassificationSummary {
   confidence: number;
 }
 
+export interface RemovedSegmentRecord {
+  page: number;
+  kind: "header" | "footer" | "folio" | "boilerplate" | "noise" | "duplicate_scan";
+  text: string;
+  reason: string;
+  confidence: number;
+}
+
+export interface IntegrityWarning {
+  code:
+    | "RUNS_MISMATCH"
+    | "POTENTIAL_TEXT_OMISSION"
+    | "LEGACY_HINDI_CONVERTED"
+    | "LOW_CONFIDENCE_LEGACY_FONT"
+    | "UNRESOLVED_PUA_GLYPHS"
+    | "DUPLICATE_BLOCK"
+    | "SCRIPT_MATRA_WARNING";
+  page?: number;
+  message: string;
+  severity: "info" | "warning" | "error";
+}
+
+export interface ExtractionIntegritySummary {
+  algorithmVersion: string;
+  rawCharCount: number;
+  normalizedCharCount: number;
+  reconstructedCharCount: number;
+  retentionRatio: number;
+  runsConsistencyPassed: boolean;
+  runsMismatchesRepaired: number;
+  legacyHindiPagesConverted: number[];
+  puaGlyphsMapped: number;
+  puaGlyphsUnmapped: number;
+  removedSegments: RemovedSegmentRecord[];
+  warnings: IntegrityWarning[];
+}
+
 export interface ExtractionQualityReport {
+  algorithmVersion?: string;
   digitalPages: number;
   ocrPages: number;
   rasterizedPages: number;
@@ -136,6 +175,8 @@ export interface ExtractionQualityReport {
   warnings: string[];
   processingDurationMs?: number;
   pageClassifications?: PageClassificationSummary[];
+  legacyHindiPages?: number[];
+  integrity?: ExtractionIntegritySummary;
 }
 
 export interface ReflowBookMeta {
@@ -230,5 +271,6 @@ export interface Highlight {
   createdAt: number;
 }
 
-export const REFLOW_MODEL_VERSION = 9;
+export const REFLOW_MODEL_VERSION = 10;
 export const SEMANTIC_SCHEMA_VERSION = 1;
+export const FLOW_ALGORITHM_VERSION = "flow-v2.0.0";

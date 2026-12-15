@@ -3468,7 +3468,11 @@ const BookReader = () => {
                                 ? `${activeReflowBook.meta.rasterizedPages} image page${activeReflowBook.meta.rasterizedPages > 1 ? "s" : ""}`
                                 : ""
                             }`
-                          : "Adaptive Flow · Layouts may vary"}
+                          : activeReflowBook.meta.qualityReport?.legacyHindiPages?.length
+                            ? `Adaptive Flow · Legacy Hindi converted (${activeReflowBook.meta.qualityReport.legacyHindiPages.length}p)`
+                            : activeReflowBook.meta.qualityReport?.lowConfidencePages?.length
+                              ? `Adaptive Flow · ${activeReflowBook.meta.qualityReport.lowConfidencePages.length} low-confidence page${activeReflowBook.meta.qualityReport.lowConfidencePages.length > 1 ? "s" : ""}`
+                              : "Adaptive Flow · Layouts may vary"}
                     </span>
                     {effectiveTranslationReadingMode !== "original" ? (
                       <button

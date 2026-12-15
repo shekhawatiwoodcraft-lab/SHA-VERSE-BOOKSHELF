@@ -22,7 +22,11 @@ export async function extractEpubReflow(params: {
 
   try {
     const cached = await get<{ url: string; book: ReflowBook }>(cacheKey);
-    if (cached?.url === url && cached.book?.blocks?.length > 0) {
+    if (
+      cached?.url === url &&
+      cached.book?.version === REFLOW_MODEL_VERSION &&
+      cached.book?.blocks?.length > 0
+    ) {
       return cached.book;
     }
   } catch {
@@ -74,20 +78,17 @@ export async function extractEpubReflow(params: {
         if (!root) continue;
 
         const startBlockIdx = blocks.length;
-        const elements = root.querySelectorAll("h1, h2, h3, h4, p, blockquote, li");
-        const seenTexts = new Set<string>();
+        const elements = root.querySelectorAll("h1, h2, h3, h4, h5, h6, p, blockquote, li, pre");
 
         if (elements.length > 0) {
           elements.forEach((el) => {
             const tag = el.tagName.toLowerCase();
-            // Skip nested paragraphs/divs already covered
-            if (tag === "li" && el.querySelector("p")) return;
+            // Skip nested containers that wrap `<p>` so children aren't emitted twice
+            if ((tag === "li" || tag === "blockquote") && el.querySelector("p")) return;
             const rawText = normalizeReaderText((el.textContent || "").replace(/\s+/g, " ").trim());
             if (!rawText || rawText.length < 2) return;
-            if (seenTexts.has(rawText) && rawText.length < 40) return;
-            seenTexts.add(rawText);
 
-            if (/^h[1-4]$/.test(tag)) {
+            if (/^h[1-6]$/.test(tag)) {
               const level = tag === "h1" ? 1 : tag === "h2" ? 2 : 3;
               if (!chapterTitle) chapterTitle = rawText.slice(0, 80);
               blocks.push({

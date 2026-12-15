@@ -8,7 +8,7 @@ test("hasOAuthErrorParams detects query and hash OAuth errors", () => {
   assert.equal(hasOAuthErrorParams("?page=1", "#top"), false);
 });
 
-test("resolveHomeRouteDecision serves auth_web for logged-out web visitors", () => {
+test("resolveHomeRouteDecision serves public_home for logged-out web visitors", () => {
   assert.equal(
     resolveHomeRouteDecision({
       authLoading: false,
@@ -17,7 +17,7 @@ test("resolveHomeRouteDecision serves auth_web for logged-out web visitors", () 
       search: "",
       hash: "",
     }),
-    "auth_web",
+    "public_home",
   );
 });
 

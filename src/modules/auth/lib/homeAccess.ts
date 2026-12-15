@@ -3,7 +3,7 @@ export type HomeRouteDecision =
   | "bookshelf"
   | "auth_with_error"
   | "auth_native"
-  | "auth_web";
+  | "public_home";
 
 export function hasOAuthErrorParams(search: string, hash: string): boolean {
   return (
@@ -29,5 +29,5 @@ export function resolveHomeRouteDecision({
   if (isAuthenticated) return "bookshelf";
   if (hasOAuthErrorParams(search, hash)) return "auth_with_error";
   if (isNativePlatform) return "auth_native";
-  return "auth_web";
+  return "public_home";
 }

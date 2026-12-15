@@ -1,5 +1,7 @@
-import type { Block, Direction, InlineRun, ParagraphSubtype } from "./types";
-import { hasMathEquationSyntax, normalizeReaderText, repairSmallCaps } from "./sanitize";
+import type { Block, Direction, InlineRun, ParagraphBlock, ParagraphSubtype, RemovedSegmentRecord } from "./types";
+import { hasMathEquationSyntax, normalizeReaderText, normalizeReaderTextCore, repairSmallCaps } from "./sanitize";
+import { detectLegacyHindiFontScheme, maybeConvertLegacyHindi, type LegacyHindiScheme } from "./legacyHindi";
+import { reconcileRunsWithBlockText } from "./integrity";
 
 const RTL_RE = /[\u0590-\u05FF\u0600-\u06FF\u0700-\u074F\u0750-\u077F\u08A0-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/;
 const CJK_RE = /[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uAC00-\uD7AF]/;
@@ -15,9 +17,9 @@ const FOOTNOTE_RE =
 
 /** Common real compound-word prefixes/suffixes where hyphens MUST be preserved across line wraps. */
 const COMPOUND_PREFIX_RE =
-  /^(?:well|self|all|high|low|long|short|full|half|non|pre|post|sub|anti|multi|semi|inter|over|under|cross|open|real|up|out|ex|vice|co|re|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|mother|father|brother|sister|step|right|left|up-to|state-of-the)$/i;
+  /^(?:well|self|all|high|low|long|short|full|half|part|non|pre|post|sub|anti|multi|semi|inter|over|under|cross|open|real|up|out|ex|vice|co|re|user|problem|decision|face|day|step|first|second|third|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|mother|father|brother|sister|step|right|left|up-to|day-to|face-to|step-by|state-of-the|end-to)$/i;
 const COMPOUND_SUFFIX_RE =
-  /^(?:known|made|built|respect|based|term|time|scale|level|rate|end|side|line|date|art|free|oriented|driven|friendly|ready|tested|world|wide|class|grade|looking|like|law|born|owned)$/i;
+  /^(?:known|made|built|respect|based|term|time|scale|level|rate|end|side|line|date|art|free|oriented|driven|friendly|ready|tested|world|wide|class|hand|party|grade|looking|like|law|born|owned|being|making|solving|source|platform|page)$/i;
 
 export interface RawTextItem {
   str: string;
@@ -27,6 +29,8 @@ export interface RawTextItem {
   size: number;
   bold: boolean;
   italic: boolean;
+  underline?: boolean;
+  fontName?: string;
 }
 
 export interface LineCell {
@@ -46,6 +50,10 @@ export interface Line {
   itemXs: number[];
   cells?: LineCell[];
   runs?: InlineRun[];
+  puaMapped?: number;
+  puaUnmapped?: number;
+  legacyHindiConverted?: boolean;
+  legacyHindiLowConfidence?: boolean;
 }
 
 export interface GroupContext {
@@ -87,27 +95,44 @@ const median = (values: number[]) => {
 
 /**
  * Determine whether a trailing hyphen at a line break is a soft line-wrap break
- * (`com-` + `puter` -> join without hyphen) vs a true compound hyphen (`well-` + `known` -> keep `-`).
+ * (`com-` + `puter` -> join without hyphen) vs a true compound/alphanumeric hyphen
+ * (`well-known`, `COVID-19`, `20-year`, `1990-1995`, `माता-पिता`).
  */
 export function shouldKeepHyphenOnJoin(prevText: string, nextChunk: string): boolean {
-  const leftMatch = /([\u0900-\u097FA-Za-zÀ-ÿ-]+)[-\u2010\u00AD]$/.exec(prevText.trim());
-  const rightMatch = /^([\u0900-\u097FA-Za-zÀ-ÿ]+)/.exec(nextChunk.trim());
-  if (!leftMatch || !rightMatch) return false;
+  const cleanPrev = prevText.trim();
+  const cleanNext = nextChunk.trim();
+  if (!cleanPrev || !cleanNext) return true;
+
+  // Explicit soft hyphen U+00AD is ALWAYS a soft wrap break -> drop hyphen
+  if (/\u00AD$/.test(cleanPrev)) return false;
+
+  const leftMatch = /([\u0900-\u097FA-Za-zÀ-ÿ0-9_-]+)[-\u2010]$/.exec(cleanPrev);
+  const rightMatch = /^([\u0900-\u097FA-Za-zÀ-ÿ0-9_-]+)/.exec(cleanNext);
+  if (!leftMatch || !rightMatch) return true; // Ambiguous punctuation/symbol boundary -> preserve hyphen
 
   const leftWord = leftMatch[1];
   const rightWord = rightMatch[1];
 
-  // Explicit soft hyphen U+00AD is ALWAYS a soft wrap break -> drop hyphen
-  if (/\u00AD$/.test(prevText.trim())) return false;
+  // Alphanumeric / numeric tokens / ranges (`COVID-19`, `20-year`, `1990-1995`, `U-2`) -> ALWAYS keep hyphen
+  if (/\d/.test(leftWord) || /\d/.test(rightWord)) {
+    return true;
+  }
+
+  // Single-letter chemical/model/compound prefix (`U-boot`, `X-ray`, `E-commerce`) -> keep hyphen
+  if (/^[A-Za-z]$/.test(leftWord) && /^[A-Za-z0-9]{2,}$/.test(rightWord)) {
+    return true;
+  }
 
   // In Devanagari/Hindi, hyphens between two whole words (माता-पिता, जीवन-मरण) are compounds -> keep hyphen
   if (/[\u0900-\u097F]/.test(leftWord) && /[\u0900-\u097F]/.test(rightWord)) {
     return leftWord.length >= 2 && rightWord.length >= 2;
   }
 
-  // Capitalized hyphenated second segment or known compound prefix/suffix -> preserve compound hyphen
-  if (/^[A-Z]/.test(rightWord)) return true;
-  if (leftWord.includes("-")) return true; // e.g., state-of-the- + art
+  // Capitalized hyphenated second segment in mixed-case prose (`mid-April`, `non-European`) -> keep hyphen
+  const leftAllCaps = /^[A-ZÀ-Ý-]+$/.test(leftWord);
+  if (!leftAllCaps && /^[A-Z]/.test(rightWord)) return true;
+
+  if (leftWord.includes("-")) return true; // e.g., state-of-the- + art, step-by- + step
   if (COMPOUND_PREFIX_RE.test(leftWord) || COMPOUND_SUFFIX_RE.test(rightWord)) {
     return true;
   }
@@ -191,15 +216,25 @@ function orderRtlLineItems(bucket: RawTextItem[]): RawTextItem[] {
   return out;
 }
 
-function mergeInlineRuns(runs: InlineRun[]): InlineRun[] {
+export function mergeInlineRuns(runs: InlineRun[]): InlineRun[] {
   const merged: InlineRun[] = [];
   for (const r of runs) {
     if (!r.text) continue;
     const prev = merged[merged.length - 1];
-    if (prev && Boolean(prev.bold) === Boolean(r.bold) && Boolean(prev.italic) === Boolean(r.italic)) {
+    if (
+      prev &&
+      Boolean(prev.bold) === Boolean(r.bold) &&
+      Boolean(prev.italic) === Boolean(r.italic) &&
+      Boolean(prev.underline) === Boolean(r.underline)
+    ) {
       prev.text += r.text;
     } else {
-      merged.push({ ...r });
+      merged.push({
+        text: r.text,
+        ...(r.bold ? { bold: true } : {}),
+        ...(r.italic ? { italic: true } : {}),
+        ...(r.underline ? { underline: true } : {}),
+      });
     }
   }
   return merged;
@@ -223,6 +258,7 @@ export function buildLines(
         size,
         bold: /bold|black|heavy|semibold|demi/i.test(font),
         italic: /italic|oblique|slanted/i.test(font),
+        fontName: font || undefined,
       };
     });
 
@@ -246,144 +282,224 @@ export function buildLines(
   }
   if (current.length) buckets.push(current);
 
-  return buckets
-    .map((bucket) => {
-      const combinedRaw = bucket.map((b) => b.str).join("");
-      const rtlLine = isPredominantlyRtl(combinedRaw);
-      const ltrSorted = [...bucket].sort((a, b) => a.x - b.x);
-      const ordered = rtlLine ? orderRtlLineItems(bucket) : ltrSorted;
+  const builtLines: Line[] = [];
+  for (const bucket of buckets) {
+    const combinedRaw = bucket.map((b) => b.str).join("");
+    const rtlLine = isPredominantlyRtl(combinedRaw);
+    const ltrSorted = [...bucket].sort((a, b) => a.x - b.x);
+    const ordered = rtlLine ? orderRtlLineItems(bucket) : ltrSorted;
 
-      let text = "";
-      const runs: InlineRun[] = [];
-      const cells: LineCell[] = [];
-      const nonWsXs: number[] = [];
-      let curCellText = "";
-      let curCellX = ordered[0]?.x ?? 0;
-      let curCellRight = ordered[0] ? ordered[0].x + ordered[0].width : 0;
-      let prev: RawTextItem | null = null;
-      let sawExplicitSpace = false;
+    // Estimate median single-character advance width on this line for adaptive word spacing
+    const charAdvances: number[] = [];
+    for (const it of ordered) {
+      const tLen = it.str.trim().length;
+      if (tLen >= 2 && it.width > 0) {
+        charAdvances.push(it.width / tLen);
+      }
+    }
+    const lineSizeMed = median(ordered.map((i) => i.size)) || 12;
+    const rawCharAdv = median(charAdvances) || lineSizeMed * 0.48;
+    const estCharAdv = Math.max(lineSizeMed * 0.34, Math.min(lineSizeMed * 0.68, rawCharAdv));
 
-      for (const item of ordered) {
-        const s = item.str;
-        // pdf.js synthesizes wide space items across column/table gaps; preserve space hint without masking X-gaps
-        if (s.trim().length === 0) {
-          if (text && !/\s$/.test(text)) {
-            sawExplicitSpace = true;
-          }
-          continue;
+    let text = "";
+    const runs: InlineRun[] = [];
+    const cells: LineCell[] = [];
+    const nonWsXs: number[] = [];
+    let curCellText = "";
+    let curCellX = ordered[0]?.x ?? 0;
+    let curCellRight = ordered[0] ? ordered[0].x + ordered[0].width : 0;
+    let prev: RawTextItem | null = null;
+    let sawExplicitSpace = false;
+    let puaMapped = 0;
+    let puaUnmapped = 0;
+
+    for (const item of ordered) {
+      const s = item.str;
+      // pdf.js synthesizes wide space items across column/table gaps; preserve space hint without masking X-gaps
+      if (s.trim().length === 0) {
+        if (text && !/\s$/.test(text)) {
+          sawExplicitSpace = true;
         }
-        if (
+        continue;
+      }
+      // Strict coordinate-overlap duplicate guard (preserves genuine adjacent repeats like "no no")
+      if (
+        !rtlLine &&
+        prev &&
+        s.trim().length > 1 &&
+        prev.str.trim() === s.trim() &&
+        Math.abs(item.x - prev.x) <= Math.max(2.2, prev.size * 0.25) &&
+        Math.abs(item.y - prev.y) <= Math.max(2.0, prev.size * 0.22)
+      ) {
+        continue;
+      }
+
+      const normItem = normalizeReaderTextCore(s, { trimEdges: false });
+      const cleanItemStr = normItem.text;
+      puaMapped += normItem.puaMapped;
+      puaUnmapped += normItem.puaUnmapped;
+      if (!cleanItemStr) continue;
+
+      let prependSpace = false;
+      let startsNewCell = false;
+      if (prev && text) {
+        const gapRight = item.x - (prev.x + prev.width);
+        const gapLeft = prev.x - (item.x + item.width);
+        const horizontalGap = rtlLine
+          ? item.x > prev.x + prev.width * 0.5
+            ? gapRight
+            : gapLeft
+          : gapRight;
+
+        const refSize = Math.max(prev.size, item.size);
+        const prevTrim = prev.str.trim();
+        const curTrim = cleanItemStr.trim();
+
+        const minItemSize = Math.min(prev.size, item.size);
+        const spaceScaleSize = prev.size > item.size * 1.15 ? minItemSize : refSize;
+
+        const isSmallCapGlue =
           !rtlLine &&
-          prev &&
-          s.trim().length > 1 &&
-          prev.str.trim() === s.trim() &&
-          item.x < prev.x + prev.width * 0.4
+          horizontalGap <= minItemSize * 0.22 &&
+          prev.size > item.size * 1.12 &&
+          ((/^[B-HJ-Z]$/.test(prevTrim) && /^[A-Z]{2,}/.test(curTrim)) ||
+            (/^[AI]$/.test(prevTrim) && /^[A-Z]{3,}/.test(curTrim) && horizontalGap <= minItemSize * 0.16));
+
+        const prevEndsWithHalant = /[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0C4D\u0D4D\u200D]$/.test(prev.str);
+        const noSpaceBefore =
+          COMBINING_NO_SPACE_RE.test(cleanItemStr) ||
+          PUNCT_NO_LEAD_SPACE_RE.test(cleanItemStr) ||
+          prevEndsWithHalant ||
+          isCjk(cleanItemStr) ||
+          isSmallCapGlue;
+
+        if (!noSpaceBefore && horizontalGap > Math.max(refSize * 1.85, 22)) {
+          startsNewCell = true;
+        }
+
+        const adaptiveSpaceThreshold = Math.max(
+          spaceScaleSize * 0.24,
+          Math.min(spaceScaleSize * 0.34, estCharAdv * (spaceScaleSize / Math.max(lineSizeMed, 1)) * 0.46),
+        );
+        const punctSpaceBreak = /[.,;:!?]$/.test(prevTrim) && horizontalGap > spaceScaleSize * 0.14;
+
+        if (
+          !noSpaceBefore &&
+          (sawExplicitSpace || horizontalGap > adaptiveSpaceThreshold || punctSpaceBreak) &&
+          !/\s$/.test(text) &&
+          !/^\s/.test(cleanItemStr)
         ) {
-          continue;
-        }
-
-        let prependSpace = false;
-        let startsNewCell = false;
-        if (prev && text) {
-          const isSmallCapGlue =
-            !rtlLine &&
-            /^[A-Z]$/.test(prev.str.trim()) &&
-            /^[A-Z]{2,}/.test(s.trim()) &&
-            prev.size > item.size * 1.12;
-
-          const gapRight = item.x - (prev.x + prev.width);
-          const gapLeft = prev.x - (item.x + item.width);
-          const horizontalGap = rtlLine
-            ? item.x > prev.x + prev.width * 0.5
-              ? gapRight
-              : gapLeft
-            : gapRight;
-
-          const prevEndsWithHalant = /[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0C4D\u0D4D\u200D]$/.test(prev.str);
-          const noSpaceBefore =
-            COMBINING_NO_SPACE_RE.test(s) ||
-            PUNCT_NO_LEAD_SPACE_RE.test(s) ||
-            prevEndsWithHalant ||
-            isCjk(s) ||
-            isSmallCapGlue;
-
-          const refSize = Math.max(prev.size, item.size);
-          if (!noSpaceBefore && horizontalGap > Math.max(refSize * 1.85, 22)) {
-            startsNewCell = true;
-          }
-
-          if (
-            !noSpaceBefore &&
-            (sawExplicitSpace || horizontalGap > refSize * 0.24) &&
-            !/\s$/.test(text) &&
-            !/^\s/.test(s)
-          ) {
-            prependSpace = true;
-          } else if (isSmallCapGlue && /\s$/.test(text)) {
-            text = text.replace(/\s+$/, "");
-            curCellText = curCellText.replace(/\s+$/, "");
+          prependSpace = true;
+        } else if (isSmallCapGlue && /\s$/.test(text)) {
+          text = text.replace(/\s+$/, "");
+          curCellText = curCellText.replace(/\s+$/, "");
+          if (runs.length > 0 && runs[runs.length - 1].text === " ") {
+            runs.pop();
           }
         }
-        sawExplicitSpace = false;
+      }
+      sawExplicitSpace = false;
 
-        if (startsNewCell) {
-          const cleanedCell = repairSmallCaps(normalizeReaderText(curCellText));
-          if (cleanedCell) {
-            cells.push({ text: cleanedCell, x: curCellX, right: curCellRight });
-          }
-          curCellText = s;
-          curCellX = item.x;
-          curCellRight = item.x + item.width;
-        } else {
-          if (prependSpace) {
-            curCellText += " ";
-          }
-          curCellText += s;
-          curCellRight = Math.max(curCellRight, item.x + item.width);
-          if (!curCellText.trim()) curCellX = item.x;
+      if (startsNewCell) {
+        const cleanedCell = repairSmallCaps(normalizeReaderText(curCellText));
+        if (cleanedCell) {
+          cells.push({ text: cleanedCell, x: curCellX, right: curCellRight });
         }
-
+        curCellText = cleanItemStr;
+        curCellX = item.x;
+        curCellRight = item.x + item.width;
+      } else {
         if (prependSpace) {
-          text += " ";
-          runs.push({ text: " ", bold: item.bold || undefined, italic: item.italic || undefined });
+          curCellText += " ";
         }
-
-        text += s;
-        runs.push({ text: s, bold: item.bold || undefined, italic: item.italic || undefined });
-        nonWsXs.push(item.x);
-        prev = item;
+        curCellText += cleanItemStr;
+        curCellRight = Math.max(curCellRight, item.x + item.width);
+        if (!curCellText.trim()) curCellX = item.x;
       }
 
-      const lastCellClean = repairSmallCaps(normalizeReaderText(curCellText));
-      if (lastCellClean) {
-        cells.push({ text: lastCellClean, x: curCellX, right: curCellRight });
+      if (prependSpace) {
+        text += " ";
+        runs.push({ text: " ", bold: item.bold || undefined, italic: item.italic || undefined });
       }
 
-      const cleanText = repairSmallCaps(normalizeReaderText(text));
-      const mergedRuns = mergeInlineRuns(runs);
-      const hasMixedStyles =
-        mergedRuns.length > 1 &&
-        mergedRuns.some((r) => r.bold || r.italic) &&
-        mergedRuns.some((r) => !r.bold || !r.italic);
+      text += cleanItemStr;
+      runs.push({
+        text: cleanItemStr,
+        bold: item.bold || undefined,
+        italic: item.italic || undefined,
+      });
+      nonWsXs.push(item.x);
+      prev = item;
+    }
 
-      const nonWsLtr = ltrSorted.filter((i) => i.str.trim().length > 0);
-      const sizes = nonWsLtr.map((i) => i.size);
-      const first = nonWsLtr[0] ?? ltrSorted[0];
-      const last = nonWsLtr[nonWsLtr.length - 1] ?? ltrSorted[ltrSorted.length - 1];
-      return {
-        text: cleanText,
-        x: first.x,
-        right: Math.max(...nonWsLtr.map((i) => i.x + i.width), last.x),
-        y: first.y,
-        size: median(sizes),
-        bold: nonWsLtr.filter((i) => i.bold).length > nonWsLtr.length / 2,
-        italic: nonWsLtr.filter((i) => i.italic).length > nonWsLtr.length / 2,
-        itemXs: nonWsXs.length ? nonWsXs : ltrSorted.map((i) => i.x),
-        ...(cells.length >= 2 ? { cells } : {}),
-        ...(hasMixedStyles ? { runs: mergedRuns } : {}),
-      };
-    })
-    .filter((l) => l.text.length > 0);
+    const lastCellClean = repairSmallCaps(normalizeReaderText(curCellText));
+    if (lastCellClean) {
+      cells.push({ text: lastCellClean, x: curCellX, right: curCellRight });
+    }
+
+    let cleanText = repairSmallCaps(normalizeReaderText(text));
+    const mergedRuns = mergeInlineRuns(runs);
+    if (mergedRuns.length > 0 && mergedRuns[0].text) {
+      mergedRuns[0].text = mergedRuns[0].text.replace(/^\s+/, "");
+    }
+    if (mergedRuns.length > 0 && mergedRuns[mergedRuns.length - 1].text) {
+      mergedRuns[mergedRuns.length - 1].text = mergedRuns[mergedRuns.length - 1].text.replace(/\s+$/, "");
+    }
+
+    // Legacy Hindi detection & safe Unicode conversion (only when font indicates legacy Hindi OR high-confidence heuristic matches)
+    let legacyHindiConverted = false;
+    let legacyHindiLowConfidence = false;
+    const fontCounts = new Map<LegacyHindiScheme, number>();
+    for (const it of ordered) {
+      const scheme = detectLegacyHindiFontScheme(it.fontName);
+      if (scheme) fontCounts.set(scheme, (fontCounts.get(scheme) ?? 0) + it.str.length);
+    }
+    const dominantLegacyFont = Array.from(fontCounts.entries()).sort((a, b) => b[1] - a[1])[0]?.[0];
+    const legacyRes = maybeConvertLegacyHindi(
+      cleanText,
+      dominantLegacyFont === "chanakya" ? "Chanakya" : dominantLegacyFont === "krutidev" ? "KrutiDev" : undefined,
+    );
+    if (legacyRes.converted) {
+      cleanText = normalizeReaderText(legacyRes.text);
+      legacyHindiConverted = true;
+    } else if (legacyRes.scheme && legacyRes.reason) {
+      legacyHindiLowConfidence = true;
+    }
+
+    if (!cleanText) continue;
+
+    // Reconcile inline runs so `runs` NEVER carries un-normalized or divergent text vs `cleanText`
+    const hasMixedStyles =
+      !legacyHindiConverted &&
+      mergedRuns.length > 1 &&
+      mergedRuns.some((r) => r.bold || r.italic || r.underline) &&
+      mergedRuns.some((r) => !r.bold || !r.italic);
+    const verifiedRuns = hasMixedStyles
+      ? reconcileRunsWithBlockText(cleanText, mergedRuns).runs
+      : undefined;
+
+    const nonWsLtr = ltrSorted.filter((i) => i.str.trim().length > 0);
+    const sizes = nonWsLtr.map((i) => i.size);
+    const first = nonWsLtr[0] ?? ltrSorted[0];
+    const last = nonWsLtr[nonWsLtr.length - 1] ?? ltrSorted[ltrSorted.length - 1];
+    builtLines.push({
+      text: cleanText,
+      x: first.x,
+      right: Math.max(...nonWsLtr.map((i) => i.x + i.width), last.x),
+      y: first.y,
+      size: median(sizes),
+      bold: nonWsLtr.filter((i) => i.bold).length > nonWsLtr.length / 2,
+      italic: nonWsLtr.filter((i) => i.italic).length > nonWsLtr.length / 2,
+      itemXs: nonWsXs.length ? nonWsXs : ltrSorted.map((i) => i.x),
+      ...(cells.length >= 2 ? { cells } : {}),
+      ...(verifiedRuns ? { runs: verifiedRuns } : {}),
+      ...(puaMapped > 0 ? { puaMapped } : {}),
+      ...(puaUnmapped > 0 ? { puaUnmapped } : {}),
+      ...(legacyHindiConverted ? { legacyHindiConverted } : {}),
+      ...(legacyHindiLowConfidence ? { legacyHindiLowConfidence } : {}),
+    });
+  }
+  return builtLines;
 }
 
 function looksLikeTabularBand(rows: Line[]): boolean {
@@ -630,11 +746,13 @@ export function normalizeEdgePattern(text: string): string {
 export interface EdgeFilterStats {
   removedHeaders: number;
   removedFooters: number;
+  removedRecords?: RemovedSegmentRecord[];
 }
 
 export interface EdgeFilterOptions {
   /** When true, `edgeTextCounts` already contains full-document occurrence tallies from pass 1. */
   precounted?: boolean;
+  pageNumber?: number;
 }
 
 /**
@@ -673,9 +791,16 @@ export function collectEdgePatternCounts(
   return counts;
 }
 
+function isPureStandaloneYear(trimmed: string): boolean {
+  if (!/^\d{4}$/.test(trimmed)) return false;
+  const n = Number(trimmed);
+  return n >= 1400 && n <= 2099;
+}
+
 /**
- * Strip ONLY genuine running headers, footers, and page folios near top/bottom edges.
- * Never deletes genuine opening headings, chapter titles, footnotes, or first lines.
+ * Strip ONLY genuine running headers, footers, and unmistakable page folios near top/bottom edges.
+ * Never silently deletes 4-digit years (`1984`), standalone Roman chapter numerals (`IV`),
+ * genuine opening headings, footnotes, or prose lines, and records every removed item for audit.
  */
 export function filterRunningEdges(
   lines: Line[],
@@ -688,6 +813,7 @@ export function filterRunningEdges(
 ): Line[] {
   const normOutline = outlineTitle ? outlineTitle.toLowerCase().trim() : "";
   const precounted = Boolean(options?.precounted);
+  const pageNum = options?.pageNumber ?? 1;
 
   return lines.filter((line) => {
     const isTopEdge = line.y > pageHeight * 0.915;
@@ -703,16 +829,26 @@ export function filterRunningEdges(
     const isWrappedProse = /[\u0900-\u097FA-Za-z]-$/.test(trimmed);
     if (isLargeHeading || matchesOutline || isGenuineFootnote || isWrappedProse) return true;
 
-    const looksLikeFolio =
-      (/^[ivxlcdm\d\s\-—–.()[\]]+$/i.test(trimmed) && trimmed.length <= 14) ||
-      /^page\s+\d+(\s+of\s+\d+)?$/i.test(trimmed) ||
-      /^पृष्ठ\s*\d+$/i.test(trimmed);
-
     const key = normalizeEdgePattern(trimmed);
     const seen = edgeTextCounts.get(key) ?? 0;
     if (!precounted && trimmed.length <= 90) {
       edgeTextCounts.set(key, seen + 1);
     }
+
+    const explicitFolio =
+      /^page\s+\d+(\s+of\s+\d+)?$/i.test(trimmed) ||
+      /^p\.\s*\d+$/i.test(trimmed) ||
+      /^पृष्ठ\s*\d+$/i.test(trimmed);
+
+    const numericPageNumber =
+      /^(?:[–—([-])?\s*\d{1,4}\s*(?:[–—)\].-])?$/.test(trimmed) &&
+      !isPureStandaloneYear(trimmed.replace(/[^\d]/g, ""));
+
+    const pureRomanFolio =
+      /^[ivxlcdm]{1,6}$/i.test(trimmed) &&
+      (seen >= 2 || line.y < pageHeight * 0.075);
+
+    const looksLikeFolio = explicitFolio || numericPageNumber || pureRomanFolio;
 
     const looksLikeNumberedRunningHeader =
       trimmed.length <= 65 &&
@@ -727,6 +863,17 @@ export function filterRunningEdges(
     if (shouldRemove && stats) {
       if (isTopEdge) stats.removedHeaders += 1;
       else stats.removedFooters += 1;
+      if (stats.removedRecords && stats.removedRecords.length < 300) {
+        stats.removedRecords.push({
+          page: pageNum,
+          kind: looksLikeFolio && !repeated ? "folio" : isTopEdge ? "header" : "footer",
+          text: trimmed,
+          reason: looksLikeFolio && !repeated
+            ? "Edge folio / page number"
+            : `Repeated running ${isTopEdge ? "header" : "footer"} (seen ${seen}x)`,
+          confidence: repeated ? Math.min(0.99, 0.75 + seen * 0.08) : 0.9,
+        });
+      }
     }
     return !shouldRemove;
   });
@@ -826,7 +973,7 @@ function joinLines(parts: Line[], ctx?: GroupContext): { text: string; runs?: In
     const chunk = part.text;
     if (part.runs?.length) hasAnyInlineRun = true;
     const partRuns: InlineRun[] = part.runs?.length
-      ? part.runs
+      ? part.runs.map((r) => ({ ...r }))
       : [{ text: chunk, bold: part.bold || undefined, italic: part.italic || undefined }];
 
     if (!text) {
@@ -835,10 +982,14 @@ function joinLines(parts: Line[], ctx?: GroupContext): { text: string; runs?: In
       continue;
     }
 
-    if (/[-\u2010\u00AD]$/.test(text) && /^[\u0900-\u097Fa-zà-öø-ÿ]/i.test(chunk)) {
+    if (/[-\u2010\u00AD]$/.test(text) && /^[\u0900-\u097FA-Za-zÀ-ÿ0-9]/i.test(chunk)) {
       if (shouldKeepHyphenOnJoin(text, chunk)) {
-        // Real hyphenated compound word split across line break: keep "-" cleanly
+        // Real hyphenated compound / alphanumeric token split across line break: keep "-" cleanly
         text = text.replace(/[\u2010\u00AD]$/, "-") + chunk;
+        if (joinedRuns.length > 0) {
+          const lastRun = joinedRuns[joinedRuns.length - 1];
+          lastRun.text = lastRun.text.replace(/[\u2010\u00AD]$/, "-");
+        }
         joinedRuns.push(...partRuns);
       } else {
         text = text.replace(/[-\u2010\u00AD]$/, "") + chunk;
@@ -862,13 +1013,109 @@ function joinLines(parts: Line[], ctx?: GroupContext): { text: string; runs?: In
   const mergedRuns = mergeInlineRuns(joinedRuns);
   const diverseRuns =
     hasAnyInlineRun &&
-    mergedRuns.some((r) => r.bold || r.italic) &&
-    mergedRuns.some((r) => !r.bold && !r.italic);
+    mergedRuns.some((r) => r.bold || r.italic || r.underline) &&
+    mergedRuns.some((r) => !r.bold && !r.italic && !r.underline);
+  const verifiedRuns = diverseRuns
+    ? reconcileRunsWithBlockText(normalized, mergedRuns).runs
+    : undefined;
 
   return {
     text: normalized,
-    ...(diverseRuns ? { runs: mergedRuns } : {}),
+    ...(verifiedRuns ? { runs: verifiedRuns } : {}),
   };
+}
+
+/**
+ * Check whether two consecutive paragraph blocks across a page boundary belong
+ * to the same interrupted paragraph.
+ */
+export function isCrossPageContinuation(prev: ParagraphBlock, next: ParagraphBlock): boolean {
+  if (prev.quote || next.quote || prev.small || next.small) return false;
+  if (prev.subtype && prev.subtype !== "body") return false;
+  if (next.subtype && next.subtype !== "body") return false;
+  if (prev.dir !== next.dir) return false;
+  if (BULLET_RE.test(next.text)) return false;
+
+  const a = prev.text.trimEnd();
+  const b = next.text.trimStart();
+  if (!a || !b) return false;
+  if (SENTENCE_END_RE.test(a)) return false;
+  if (/[-\u2010\u00AD]$/.test(a) && a.length >= 3) return true;
+  if (/^[\u0900-\u097Fa-zà-öø-ÿ]/.test(b)) return true;
+  // Urdu/Arabic continuation when previous line had no terminal punctuation
+  if (prev.dir === "rtl" && !SENTENCE_END_RE.test(a) && RTL_RE.test(b[0] ?? "")) return true;
+  return false;
+}
+
+/**
+ * Safely merge `next` paragraph onto `prev` paragraph across a page boundary,
+ * reconciling `text` AND `runs` identically so bold/italic inline runs NEVER
+ * hide continuation text!
+ */
+export function mergeParagraphContinuation(
+  prev: ParagraphBlock,
+  next: ParagraphBlock,
+  ctx?: GroupContext,
+): void {
+  const a = prev.text.trimEnd();
+  const b = next.text.trimStart();
+  if (!a) {
+    prev.text = b;
+    prev.runs = next.runs ? reconcileRunsWithBlockText(b, next.runs).runs : undefined;
+    return;
+  }
+  if (!b) return;
+
+  const hadPrevRuns = Boolean(prev.runs && prev.runs.length > 0);
+  const hadNextRuns = Boolean(next.runs && next.runs.length > 0);
+  const prevBaseRuns: InlineRun[] = hadPrevRuns
+    ? prev.runs!.map((r) => ({ ...r }))
+    : [{ text: a }];
+  const nextBaseRuns: InlineRun[] = hadNextRuns
+    ? next.runs!.map((r) => ({ ...r }))
+    : [{ text: b }];
+
+  const trailingHyphen = /[-\u2010\u00AD]$/.test(a) && /^[\u0900-\u097FA-Za-zÀ-ÿ0-9]/i.test(b);
+  let mergedText = "";
+  let combinedRuns: InlineRun[] = [];
+
+  if (trailingHyphen) {
+    if (shouldKeepHyphenOnJoin(a, b)) {
+      mergedText = `${a.replace(/[\u2010\u00AD]$/, "-")}${b}`;
+      if (prevBaseRuns.length > 0) {
+        prevBaseRuns[prevBaseRuns.length - 1].text = prevBaseRuns[prevBaseRuns.length - 1].text.replace(
+          /[\u2010\u00AD]$/,
+          "-",
+        );
+      }
+      combinedRuns = [...prevBaseRuns, ...nextBaseRuns];
+    } else {
+      mergedText = `${a.replace(/[-\u2010\u00AD]$/, "")}${b}`;
+      if (ctx) ctx.dehyphenatedCount = (ctx.dehyphenatedCount ?? 0) + 1;
+      if (prevBaseRuns.length > 0) {
+        prevBaseRuns[prevBaseRuns.length - 1].text = prevBaseRuns[prevBaseRuns.length - 1].text.replace(
+          /[-\u2010\u00AD]$/,
+          "",
+        );
+      }
+      combinedRuns = [...prevBaseRuns, ...nextBaseRuns];
+    }
+  } else if (isCjk(a.slice(-1)) && isCjk(b.slice(0, 1))) {
+    mergedText = `${a}${b}`;
+    combinedRuns = [...prevBaseRuns, ...nextBaseRuns];
+  } else {
+    mergedText = `${a} ${b}`.replace(/\s+/g, " ").trim();
+    combinedRuns = [...prevBaseRuns, { text: " " }, ...nextBaseRuns];
+  }
+
+  prev.text = mergedText.replace(/\s+/g, " ").trim();
+  if (hadPrevRuns || hadNextRuns) {
+    const mergedRuns = mergeInlineRuns(combinedRuns);
+    const reconciled = reconcileRunsWithBlockText(prev.text, mergedRuns);
+    prev.runs = reconciled.runs;
+  } else {
+    prev.runs = undefined;
+  }
 }
 
 function computeGroupBbox(group: Line[]): [number, number, number, number] | undefined {
@@ -890,7 +1137,12 @@ export function linesToBlocks(
   const blocks: Block[] = [];
   if (!lines.length) return { blocks, lastLineFull: false, firstLineIndent: false };
 
-  ctx.bodySamples.push(...lines.map((l) => l.size));
+  for (const l of lines) {
+    const weight = Math.max(1, Math.min(8, Math.round(l.text.length / 18)));
+    for (let w = 0; w < weight; w++) {
+      ctx.bodySamples.push(l.size);
+    }
+  }
   if (ctx.bodySamples.length > 4000) ctx.bodySamples.splice(0, ctx.bodySamples.length - 4000);
   ctx.bodySize = median(ctx.bodySamples) || lines[0].size;
 

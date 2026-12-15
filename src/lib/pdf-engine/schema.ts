@@ -13,6 +13,7 @@ export const InlineRunSchema = z.object({
   text: z.string(),
   bold: z.boolean().optional(),
   italic: z.boolean().optional(),
+  underline: z.boolean().optional(),
 });
 
 export const BBoxSchema = z.tuple([z.number(), z.number(), z.number(), z.number()]);
@@ -98,7 +99,46 @@ export const PageClassificationSchema = z.object({
   confidence: z.number().min(0).max(1),
 });
 
+export const RemovedSegmentSchema = z.object({
+  page: z.number().int().min(1),
+  kind: z.enum(["header", "footer", "folio", "boilerplate", "noise", "duplicate_scan"]),
+  text: z.string(),
+  reason: z.string(),
+  confidence: z.number().min(0).max(1),
+});
+
+export const IntegrityWarningSchema = z.object({
+  code: z.enum([
+    "RUNS_MISMATCH",
+    "POTENTIAL_TEXT_OMISSION",
+    "LEGACY_HINDI_CONVERTED",
+    "LOW_CONFIDENCE_LEGACY_FONT",
+    "UNRESOLVED_PUA_GLYPHS",
+    "DUPLICATE_BLOCK",
+    "SCRIPT_MATRA_WARNING",
+  ]),
+  page: z.number().int().min(1).optional(),
+  message: z.string(),
+  severity: z.enum(["info", "warning", "error"]),
+});
+
+export const ExtractionIntegritySchema = z.object({
+  algorithmVersion: z.string(),
+  rawCharCount: z.number().int().min(0),
+  normalizedCharCount: z.number().int().min(0),
+  reconstructedCharCount: z.number().int().min(0),
+  retentionRatio: z.number().min(0),
+  runsConsistencyPassed: z.boolean(),
+  runsMismatchesRepaired: z.number().int().min(0),
+  legacyHindiPagesConverted: z.array(z.number().int().min(1)),
+  puaGlyphsMapped: z.number().int().min(0),
+  puaGlyphsUnmapped: z.number().int().min(0),
+  removedSegments: z.array(RemovedSegmentSchema),
+  warnings: z.array(IntegrityWarningSchema),
+});
+
 export const QualityReportSchema = z.object({
+  algorithmVersion: z.string().optional(),
   digitalPages: z.number().int().min(0),
   ocrPages: z.number().int().min(0),
   rasterizedPages: z.number().int().min(0),
@@ -110,6 +150,8 @@ export const QualityReportSchema = z.object({
   warnings: z.array(z.string()),
   processingDurationMs: z.number().min(0).optional(),
   pageClassifications: z.array(PageClassificationSchema).optional(),
+  legacyHindiPages: z.array(z.number().int().min(1)).optional(),
+  integrity: ExtractionIntegritySchema.optional(),
 });
 
 export const SemanticDocumentManifestSchema = z.object({

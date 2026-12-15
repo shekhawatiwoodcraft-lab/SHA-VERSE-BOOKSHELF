@@ -17,20 +17,22 @@ import type {
   ReflowBookMeta,
 } from "./types";
 
-import { REFLOW_MODEL_VERSION } from "./types";
+import { FLOW_ALGORITHM_VERSION, REFLOW_MODEL_VERSION } from "./types";
 import { assessPageText, isBoilerplate, isGarbageLine } from "./quality";
+import { verifyAndRepairBookIntegrity } from "./integrity";
 import {
   inferBookOcrLanguage,
   isMostlyBlankPageRgba,
   shouldSkipExtractedPageImage,
 } from "./extractHeuristics";
 import {
-  BULLET_RE,
   buildLines,
   dedupeRawItems,
   filterRunningEdges,
+  isCrossPageContinuation,
   isPredominantlyRtl,
   linesToBlocks,
+  mergeParagraphContinuation,
   normalizeEdgePattern,
   orderColumns,
   type EdgeFilterStats,
@@ -156,11 +158,12 @@ async function extractPageImages(
   pageWidth: number,
   pageHeight: number,
   hasUsableText: boolean,
+  preloadedOps?: Awaited<ReturnType<pdfjsLib.PDFPageProxy["getOperatorList"]>> | null,
 ): Promise<Block[]> {
   const blocks: Block[] = [];
   if (typeof document === "undefined") return blocks;
   try {
-    const ops = await page.getOperatorList();
+    const ops = preloadedOps ?? (await page.getOperatorList());
     const OPS = pdfjsLib.OPS as Record<string, number>;
     const imageOps = [OPS.paintImageXObject, OPS.paintJpegXObject].filter(
       (op) => typeof op === "number",
@@ -364,7 +367,7 @@ export async function* extractReflowBook(
   let counter = 0;
   const nextId = () => `b${counter++}`;
   const ctx: GroupContext = { bodySize: 12, bodySamples: [], dehyphenatedCount: 0 };
-  const edgeStats: EdgeFilterStats = { removedHeaders: 0, removedFooters: 0 };
+  const edgeStats: EdgeFilterStats = { removedHeaders: 0, removedFooters: 0, removedRecords: [] };
 
   interface PdfMetadataInfo {
     Title?: string;
@@ -444,6 +447,12 @@ export async function* extractReflowBook(
   const lowConfidencePages: number[] = [];
   let digitalPages = 0;
   let confidenceSum = 0;
+  let rawCharCount = 0;
+  let normalizedCharCount = 0;
+  let puaGlyphsMapped = 0;
+  let puaGlyphsUnmapped = 0;
+  const legacyHindiPages = new Set<number>();
+  const legacyHindiLowConfidencePages = new Set<number>();
 
   try {
     for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
@@ -451,8 +460,59 @@ export async function* extractReflowBook(
 
       const page = await pdf.getPage(pageNumber);
       const viewport = page.getViewport({ scale: 1 });
+      let pageOps: Awaited<ReturnType<pdfjsLib.PDFPageProxy["getOperatorList"]>> | null = null;
+      try {
+        pageOps = await page.getOperatorList();
+      } catch {
+        /* operator list optional */
+      }
       const content = await page.getTextContent();
-      let lines = buildLines(content.items as Parameters<typeof buildLines>[0]);
+      const styles = (content.styles || {}) as Record<string, { fontFamily?: string }>;
+      const rawItems = (
+        content.items as Array<{
+          str?: unknown;
+          transform?: number[];
+          width?: number;
+          fontName?: string;
+        }>
+      ).map((it) => {
+        const fn = String(it.fontName || "");
+        const family = styles[fn]?.fontFamily || "";
+        let realFontName = "";
+        try {
+          if (fn && page.commonObjs?.has?.(fn)) {
+            const fObj = page.commonObjs.get(fn) as
+              | { name?: string; bold?: boolean; italic?: boolean }
+              | undefined;
+            if (fObj?.name) realFontName = fObj.name;
+            if (fObj?.bold && !/bold|black|heavy|semibold|demi/i.test(realFontName)) {
+              realFontName = `${realFontName} Bold`.trim();
+            }
+            if (fObj?.italic && !/italic|oblique|slanted/i.test(realFontName)) {
+              realFontName = `${realFontName} Italic`.trim();
+            }
+          }
+        } catch {
+          /* commonObjs lookup optional */
+        }
+        const combinedFont = [fn, realFontName, family].filter(Boolean).join(" ");
+        if (typeof it.str === "string") {
+          rawCharCount += it.str.trim().length;
+        }
+        return {
+          ...it,
+          fontName: combinedFont,
+        };
+      });
+
+      let lines = buildLines(rawItems);
+      for (const l of lines) {
+        normalizedCharCount += l.text.length;
+        puaGlyphsMapped += l.puaMapped ?? 0;
+        puaGlyphsUnmapped += l.puaUnmapped ?? 0;
+        if (l.legacyHindiConverted) legacyHindiPages.add(pageNumber);
+        if (l.legacyHindiLowConfidence) legacyHindiLowConfidencePages.add(pageNumber);
+      }
       lines = orderColumns(lines, viewport.width);
       lines = filterRunningEdges(
         lines,
@@ -461,6 +521,7 @@ export async function* extractReflowBook(
         edgeTextCounts,
         outlinePages.get(pageNumber),
         edgeStats,
+        { pageNumber },
       );
 
       if (lines.length && seenTextSamples.length < 12) {
@@ -576,7 +637,31 @@ export async function* extractReflowBook(
       } else {
         digitalPages += 1;
         confidenceSum += 1.0;
-        lines = lines.filter((line) => !isBoilerplate(line.text) && !isGarbageLine(line.text));
+        const keptLines: Line[] = [];
+        for (const line of lines) {
+          if (isBoilerplate(line.text)) {
+            edgeStats.removedRecords?.push({
+              page: pageNumber,
+              kind: "boilerplate",
+              text: line.text.slice(0, 120),
+              reason: "Distributor/archive boilerplate",
+              confidence: 0.95,
+            });
+            continue;
+          }
+          if (isGarbageLine(line.text)) {
+            edgeStats.removedRecords?.push({
+              page: pageNumber,
+              kind: "noise",
+              text: line.text.slice(0, 120),
+              reason: "Non-prose OCR/glyph noise",
+              confidence: 0.9,
+            });
+            continue;
+          }
+          keptLines.push(line);
+        }
+        lines = keptLines;
 
         const hasOutlineHeading = outlinePages.has(pageNumber);
         const carry = pendingContinuation;
@@ -595,33 +680,33 @@ export async function* extractReflowBook(
           viewport.width,
           viewport.height,
           hasUsableText,
+          pageOps,
         );
 
         const firstBlock = textBlocks[0];
+        let mergedIntoCarry = false;
         if (
           carry &&
           !hasOutlineHeading &&
           !firstLineIndent &&
           firstBlock &&
           firstBlock.type === "paragraph" &&
-          !firstBlock.quote &&
-          !firstBlock.small &&
-          !carry.quote &&
-          !carry.small &&
-          !BULLET_RE.test(firstBlock.text)
+          isCrossPageContinuation(carry, firstBlock)
         ) {
-          if (/[-\u2010\u00AD]$/.test(carry.text) && /^[\u0900-\u097Fa-zà-öø-ÿ]/i.test(firstBlock.text)) {
-            carry.text = carry.text.replace(/[-\u2010\u00AD]$/, "") + firstBlock.text;
-          } else {
-            carry.text = `${carry.text} ${firstBlock.text}`.replace(/\s+/g, " ").trim();
-          }
+          mergeParagraphContinuation(carry, firstBlock, ctx);
           textBlocks.shift();
+          mergedIntoCarry = true;
         }
 
         book.blocks.push(...textBlocks, ...imageBlocks);
 
         if (lastLineFull && !imageBlocks.length) {
-          const last = book.blocks[book.blocks.length - 1];
+          const last =
+            textBlocks.length > 0
+              ? book.blocks[book.blocks.length - 1]
+              : mergedIntoCarry
+                ? carry
+                : undefined;
           if (last && last.type === "paragraph") pendingContinuation = last;
         }
 
@@ -675,6 +760,20 @@ export async function* extractReflowBook(
   }
   book.chapters = book.chapters.filter((c) => c.blockIndex >= 0);
 
+  const convertedHindiArr = Array.from(legacyHindiPages).sort((a, b) => a - b);
+  const lowConfHindiArr = Array.from(legacyHindiLowConfidencePages).sort((a, b) => a - b);
+
+  const integrity = verifyAndRepairBookIntegrity({
+    blocks: book.blocks,
+    rawCharCount,
+    normalizedCharCount,
+    legacyHindiPagesConverted: convertedHindiArr,
+    legacyHindiLowConfidencePages: lowConfHindiArr,
+    puaGlyphsMapped,
+    puaGlyphsUnmapped,
+    removedSegments: edgeStats.removedRecords ?? [],
+  });
+
   const warnings: string[] = [];
   if ((meta.ocrPages ?? 0) > 0) {
     warnings.push(`OCR extracted text on ${meta.ocrPages} scanned page${meta.ocrPages === 1 ? "" : "s"}.`);
@@ -684,12 +783,18 @@ export async function* extractReflowBook(
       `Original page rendering used on ${meta.rasterizedPages} page${meta.rasterizedPages === 1 ? "" : "s"} where text glyphs could not be safely decoded.`,
     );
   }
+  for (const iw of integrity.warnings) {
+    if ((iw.severity === "warning" || iw.severity === "error" || iw.code === "LEGACY_HINDI_CONVERTED") && !warnings.includes(iw.message)) {
+      warnings.push(iw.message);
+    }
+  }
   meta.extractionWarnings = warnings;
 
   const avgConfidence =
     pdf.numPages > 0 ? Number((confidenceSum / pdf.numPages).toFixed(3)) : 1.0;
 
   const qualityReport: ExtractionQualityReport = {
+    algorithmVersion: FLOW_ALGORITHM_VERSION,
     digitalPages,
     ocrPages: meta.ocrPages ?? 0,
     rasterizedPages: meta.rasterizedPages ?? 0,
@@ -701,6 +806,8 @@ export async function* extractReflowBook(
     warnings,
     processingDurationMs: Date.now() - startedAt,
     pageClassifications,
+    legacyHindiPages: convertedHindiArr,
+    integrity,
   };
   meta.qualityReport = qualityReport;
 

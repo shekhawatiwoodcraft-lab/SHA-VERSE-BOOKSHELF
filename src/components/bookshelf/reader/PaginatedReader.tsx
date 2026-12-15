@@ -203,6 +203,15 @@ const TextContent = ({
   </>
 );
 
+function runsMatchBlockText(text: string, runs?: InlineRun[]): runs is InlineRun[] {
+  if (!runs || runs.length === 0) return false;
+  const normText = normalizeReaderText(text).replace(/\s+/g, " ").trim();
+  const normRuns = normalizeReaderText(runs.map((r) => r.text).join(""))
+    .replace(/\s+/g, " ")
+    .trim();
+  return normText.length > 0 && normRuns === normText;
+}
+
 const TextOrRunsContent = ({
   text,
   runs,
@@ -214,22 +223,26 @@ const TextOrRunsContent = ({
   ranges: TextRange[];
   accentColor: string;
 }) => {
-  if (ranges.length === 0 && runs && runs.length > 0) {
+  if (ranges.length === 0 && runsMatchBlockText(text, runs)) {
     return (
       <>
         {runs.map((run, idx) =>
           run.bold && run.italic ? (
-            <strong key={idx} className="italic font-semibold">
+            <strong key={idx} className={cn("italic font-semibold", run.underline && "underline")}>
               {run.text}
             </strong>
           ) : run.bold ? (
-            <strong key={idx} className="font-semibold">
+            <strong key={idx} className={cn("font-semibold", run.underline && "underline")}>
               {run.text}
             </strong>
           ) : run.italic ? (
-            <em key={idx} className="italic">
+            <em key={idx} className={cn("italic", run.underline && "underline")}>
               {run.text}
             </em>
+          ) : run.underline ? (
+            <span key={idx} className="underline">
+              {run.text}
+            </span>
           ) : (
             <span key={idx}>{run.text}</span>
           ),
@@ -738,7 +751,7 @@ const BlockView = memo(
         </p>
         {block.lowConfidence && onOpenOriginalPage && (
           <div className="mt-1 flex items-center gap-2 text-[11px]" style={{ color: theme.muted }}>
-            <span>Scanned text notice</span>
+            <span>Low-confidence text</span>
             <button
               type="button"
               data-reader-toolbar

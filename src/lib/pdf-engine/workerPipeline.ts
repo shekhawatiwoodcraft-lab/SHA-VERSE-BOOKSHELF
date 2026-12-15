@@ -1,26 +1,28 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
+  FLOW_ALGORITHM_VERSION,
   SEMANTIC_SCHEMA_VERSION,
   type Block,
   type Chapter,
   type Direction,
   type ExtractionQualityReport,
   type PageClassificationSummary,
-  type ParagraphBlock,
   type SemanticDocumentManifest,
 } from "../reader/types";
 import {
   buildLines,
   collectEdgePatternCounts,
   filterRunningEdges,
+  isCrossPageContinuation,
   linesToBlocks,
+  mergeParagraphContinuation,
   orderColumns,
-  shouldKeepHyphenOnJoin,
   type EdgeFilterStats,
   type GroupContext,
   type Line,
 } from "../reader/layoutEngine";
+import { verifyAndRepairBookIntegrity } from "../reader/integrity";
 import { normalizeReaderText } from "../reader/sanitize";
 import { inferBookOcrLanguage } from "../reader/extractHeuristics";
 import { isBoilerplate, isGarbageLine } from "../reader/quality";
@@ -85,17 +87,6 @@ export interface RunPdfPipelineOptions {
 
 function yieldToEventLoop(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
-}
-
-function isContinuationCandidate(prev: ParagraphBlock, next: ParagraphBlock): boolean {
-  if (prev.subtype && prev.subtype !== "body") return false;
-  if (next.subtype && next.subtype !== "body") return false;
-  const a = prev.text.trimEnd();
-  const b = next.text.trimStart();
-  if (!a || !b) return false;
-  if (/[.!?।"”’)\]]$/.test(a)) return false;
-  if (a.endsWith("-") && a.length >= 3) return true;
-  return /^[\u0900-\u097Fa-z]/.test(b);
 }
 
 /**
@@ -260,6 +251,12 @@ export async function runPdfToFlowingTextPipeline(
   }
 
   const toUnicodeCtx = extractDocumentToUnicodeContext(pdfBytes);
+  let rawCharCount = 0;
+  let normalizedCharCount = 0;
+  let puaGlyphsMapped = 0;
+  let puaGlyphsUnmapped = 0;
+  const legacyHindiPages = new Set<number>();
+  const legacyHindiLowConfidencePages = new Set<number>();
 
   const pageClassifications: Array<PageClassificationSummary & { dir: Direction; needsOcr: boolean }> = [];
   const rawPageData: Array<{
@@ -283,42 +280,6 @@ export async function runPdfToFlowingTextPipeline(
       const page = await pdf.getPage(p);
       try {
         const viewport = page.getViewport({ scale: 1 });
-        const textContent = await page.getTextContent({ includeMarkedContent: true });
-        const styles = (textContent.styles || {}) as Record<
-          string,
-          { fontFamily?: string; ascent?: number; descent?: number }
-        >;
-
-        const pdfjsItems: Array<{
-          str?: unknown;
-          transform?: number[];
-          width?: number;
-          fontName?: string;
-        }> = [];
-        const textSpans: PdfTextSpanSignal[] = [];
-
-        for (const item of textContent.items) {
-          if (!("str" in item) || !item.str) continue;
-          const t = item.transform as number[];
-          const fontName = String(item.fontName || "");
-          const fontFamily = styles[fontName]?.fontFamily || fontName;
-          const combinedFont = `${fontName} ${fontFamily}`;
-          const text = String(item.str);
-
-          pdfjsItems.push({
-            str: text,
-            transform: t,
-            width: Math.max(0, item.width || 0),
-            fontName: combinedFont,
-          });
-          textSpans.push({
-            str: text,
-            x: Number(t[4]) || 0,
-            y: Number(t[5]) || 0,
-            width: Math.max(0, item.width || 0),
-          });
-        }
-
         let imageOpCount = 0;
         let lineRuleCount = 0;
         let hasUnmappedGlyphs = false;
@@ -364,6 +325,60 @@ export async function runPdfToFlowingTextPipeline(
           /* operator inspection optional */
         }
 
+        const textContent = await page.getTextContent({ includeMarkedContent: true });
+        const styles = (textContent.styles || {}) as Record<
+          string,
+          { fontFamily?: string; ascent?: number; descent?: number }
+        >;
+
+        const pdfjsItems: Array<{
+          str?: unknown;
+          transform?: number[];
+          width?: number;
+          fontName?: string;
+        }> = [];
+        const textSpans: PdfTextSpanSignal[] = [];
+
+        for (const item of textContent.items) {
+          if (!("str" in item) || !item.str) continue;
+          const t = item.transform as number[];
+          const fontName = String(item.fontName || "");
+          const fontFamily = styles[fontName]?.fontFamily || "";
+          let realFontName = "";
+          try {
+            if (fontName && page.commonObjs?.has?.(fontName)) {
+              const fObj = page.commonObjs.get(fontName) as
+                | { name?: string; bold?: boolean; italic?: boolean }
+                | undefined;
+              if (fObj?.name) realFontName = fObj.name;
+              if (fObj?.bold && !/bold|black|heavy|semibold|demi/i.test(realFontName)) {
+                realFontName = `${realFontName} Bold`.trim();
+              }
+              if (fObj?.italic && !/italic|oblique|slanted/i.test(realFontName)) {
+                realFontName = `${realFontName} Italic`.trim();
+              }
+            }
+          } catch {
+            /* commonObjs lookup optional */
+          }
+          const combinedFont = [fontName, realFontName, fontFamily].filter(Boolean).join(" ");
+          const text = String(item.str);
+
+          pdfjsItems.push({
+            str: text,
+            transform: t,
+            width: Math.max(0, item.width || 0),
+            fontName: combinedFont,
+          });
+          rawCharCount += text.trim().length;
+          textSpans.push({
+            str: text,
+            x: Number(t[4]) || 0,
+            y: Number(t[5]) || 0,
+            width: Math.max(0, item.width || 0),
+          });
+        }
+
         // Recover custom /ToUnicode CMap glyphs (such as Devanagari glyph indices <01>..) dropped by pdf.js
         if (toUnicodeCtx.hasToUnicodeFonts && (hasUnmappedGlyphs || toUnicodeCtx.getPageFontCMaps(p).size > 0)) {
           const recovered = recoverToUnicodeSpansForPage({
@@ -383,6 +398,13 @@ export async function runPdfToFlowingTextPipeline(
         }
 
         const lines = buildLines(pdfjsItems);
+        for (const l of lines) {
+          normalizedCharCount += l.text.length;
+          puaGlyphsMapped += l.puaMapped ?? 0;
+          puaGlyphsUnmapped += l.puaUnmapped ?? 0;
+          if (l.legacyHindiConverted) legacyHindiPages.add(p);
+          if (l.legacyHindiLowConfidence) legacyHindiLowConfidencePages.add(p);
+        }
         const orderedPreview = orderColumns(lines, viewport.width);
 
         const classification = classifyPdfPage({
@@ -442,9 +464,16 @@ export async function runPdfToFlowingTextPipeline(
 
   onProgress?.({ stage: "cleaning", processedPages: 0, totalPages, progress: 0.58 });
   assertNotCancelled(signal);
-  const edgeStats: EdgeFilterStats = { removedHeaders: 0, removedFooters: 0 };
+  const edgeStats: EdgeFilterStats = { removedHeaders: 0, removedFooters: 0, removedRecords: [] };
 
-  const allLineSizes = rawPageData.flatMap((r) => r.lines.map((l) => l.size)).sort((a, b) => a - b);
+  const allLineSizes = rawPageData
+    .flatMap((r) =>
+      r.lines.flatMap((l) => {
+        const w = Math.max(1, Math.min(8, Math.round(l.text.length / 18)));
+        return Array.from({ length: w }, () => l.size);
+      }),
+    )
+    .sort((a, b) => a - b);
   const initialBodySize =
     allLineSizes.length > 0 ? allLineSizes[Math.floor(allLineSizes.length / 2)] : 12;
 
@@ -552,9 +581,23 @@ export async function runPdfToFlowingTextPipeline(
       edgeTextCounts,
       outlineTitleByPage.get(pageNum),
       edgeStats,
-      { precounted: true },
+      { precounted: true, pageNumber: pageNum },
     );
-    const cleanedLines = orderColumns(edgeCleaned, info.pageWidth);
+    const boilerplateFiltered: Line[] = [];
+    for (const line of edgeCleaned) {
+      if (isBoilerplate(line.text)) {
+        edgeStats.removedRecords?.push({
+          page: pageNum,
+          kind: "boilerplate",
+          text: line.text.slice(0, 120),
+          reason: "Distributor/archive boilerplate",
+          confidence: 0.95,
+        });
+        continue;
+      }
+      boilerplateFiltered.push(line);
+    }
+    const cleanedLines = orderColumns(boilerplateFiltered, info.pageWidth);
     info.lines = [];
     info.images.length = 0;
 
@@ -587,7 +630,6 @@ export async function runPdfToFlowingTextPipeline(
   }
 
   onProgress?.({ stage: "structuring", processedPages: totalPages, totalPages, progress: 0.88 });
-  let crossPageDehyphen = 0;
   const mergedBlocks: Block[] = [];
   for (const b of blocks) {
     const prev = mergedBlocks[mergedBlocks.length - 1];
@@ -596,25 +638,9 @@ export async function runPdfToFlowingTextPipeline(
       prev.type === "paragraph" &&
       b.type === "paragraph" &&
       prev.page + 1 === b.page &&
-      prev.dir === b.dir &&
-      isContinuationCandidate(prev, b)
+      isCrossPageContinuation(prev, b)
     ) {
-      const a = prev.text.trimEnd();
-      const nextText = b.text.trimStart();
-      if (a.endsWith("-") && a.length >= 3) {
-        const prefixSlice = a.slice(0, -1);
-        const lastSpace = prefixSlice.lastIndexOf(" ");
-        const firstToken = lastSpace >= 0 ? prefixSlice.slice(lastSpace + 1) : prefixSlice;
-        const firstWordB = nextText.split(/\s+/)[0] || "";
-        if (shouldKeepHyphenOnJoin(firstToken, firstWordB)) {
-          prev.text = `${a}${nextText}`;
-        } else {
-          prev.text = `${prefixSlice}${nextText}`;
-          crossPageDehyphen += 1;
-        }
-      } else {
-        prev.text = `${a} ${nextText}`;
-      }
+      mergeParagraphContinuation(prev, b, groupCtx);
       continue;
     }
     mergedBlocks.push(b);
@@ -711,13 +737,33 @@ export async function runPdfToFlowingTextPipeline(
           )
         : 1;
 
+  const convertedHindiArr = Array.from(legacyHindiPages).sort((a, b) => a - b);
+  const lowConfHindiArr = Array.from(legacyHindiLowConfidencePages).sort((a, b) => a - b);
+
+  const integrity = verifyAndRepairBookIntegrity({
+    blocks: mergedBlocks,
+    rawCharCount,
+    normalizedCharCount,
+    legacyHindiPagesConverted: convertedHindiArr,
+    legacyHindiLowConfidencePages: lowConfHindiArr,
+    puaGlyphsMapped,
+    puaGlyphsUnmapped,
+    removedSegments: edgeStats.removedRecords ?? [],
+  });
+  for (const iw of integrity.warnings) {
+    if ((iw.severity === "warning" || iw.severity === "error" || iw.code === "LEGACY_HINDI_CONVERTED") && !warnings.includes(iw.message)) {
+      warnings.push(iw.message);
+    }
+  }
+
   const qualityReport: ExtractionQualityReport = {
+    algorithmVersion: FLOW_ALGORITHM_VERSION,
     digitalPages,
     ocrPages,
     rasterizedPages,
     removedHeadersCount: edgeStats.removedHeaders,
     removedFootersCount: edgeStats.removedFooters,
-    dehyphenatedWordsCount: (groupCtx.dehyphenatedCount ?? 0) + crossPageDehyphen,
+    dehyphenatedWordsCount: groupCtx.dehyphenatedCount ?? 0,
     avgConfidence,
     lowConfidencePages: Array.from(lowConfidencePages).sort((a, b) => a - b),
     warnings,
@@ -726,6 +772,8 @@ export async function runPdfToFlowingTextPipeline(
       pageClassifications.length <= 200
         ? pageClassifications.map(({ dir: _d, needsOcr: _n, ...rest }) => rest)
         : undefined,
+    legacyHindiPages: convertedHindiArr,
+    integrity,
   };
 
   const manifest: SemanticDocumentManifest = {

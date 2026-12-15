@@ -1,6 +1,7 @@
 import type { Block } from "./types";
 import { isBoilerplate, isGarbageLine } from "./quality";
 import { isHiddenMetadata, normalizeReaderText } from "./sanitize";
+import { reconcileRunsWithBlockText } from "./integrity";
 
 export interface InferOcrLanguageInput {
   ocrLanguage?: string;
@@ -192,7 +193,12 @@ export function sanitizeAndFilterFlowingBlocks(rawBlocks: Block[]): Block[] {
     if (raw.type === "paragraph" || raw.type === "heading") {
       const text = normalizeReaderText(raw.text);
       if (!text || isHiddenMetadata(text) || isBoilerplate(text) || isGarbageLine(text)) continue;
-      out.push({ ...raw, text });
+      const reconciled = reconcileRunsWithBlockText(text, raw.runs);
+      out.push({
+        ...raw,
+        text,
+        ...(reconciled.runs ? { runs: reconciled.runs } : { runs: undefined }),
+      });
     } else if (
       raw.type === "image" &&
       raw.fullPage &&

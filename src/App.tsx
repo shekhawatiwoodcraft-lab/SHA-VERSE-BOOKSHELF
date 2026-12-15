@@ -149,7 +149,10 @@ const HomeEntry = () => {
   if (decision === "auth_with_error") {
     return <Navigate to={`/auth${location.search}${location.hash}`} replace />;
   }
-  return <Navigate to="/auth" replace />;
+  if (decision === "auth_native") {
+    return <Navigate to="/auth" replace />;
+  }
+  return <>{withSuspense(PublicHome)}</>;
 };
 
 const App = () => (

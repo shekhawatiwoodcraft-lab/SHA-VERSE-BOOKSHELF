@@ -31,6 +31,25 @@ function stripControlChars(input: string): string {
 /** Zero-width + BOM noise (keep ZWJ/ZWNJ — they are meaningful in Indic/Arabic). */
 const INVISIBLE = /[\uFEFF\u00AD\u2060]/g;
 const PRIVATE_USE = /[\uE000-\uF8FF]/g;
+
+/** Common PDF Symbol/Wingdings PUA bullet & operator glyphs -> standard Unicode equivalents. */
+export const PUA_SYMBOL_MAP: Record<string, string> = {
+  "\uF020": " ",
+  "\uF02D": "-",
+  "\uF076": "❖",
+  "\uF0A7": "▪",
+  "\uF0A8": "¨",
+  "\uF0B0": "°",
+  "\uF0B1": "±",
+  "\uF0B4": "×",
+  "\uF0B7": "•",
+  "\uF0D8": "▸",
+  "\uF0E0": "→",
+  "\uF0FC": "✓",
+  "\uF0FE": "☑",
+  "\uE000": " ",
+};
+
 const LIGATURES: Record<string, string> = {
   "\uFB00": "ff",
   "\uFB01": "fi",
@@ -42,6 +61,30 @@ const LIGATURES: Record<string, string> = {
 };
 
 const MOJIBAKE = /[ÃÂÐÑà][\u0080-\u00BF]|â€|Ã¢â‚¬/;
+
+/** Map recognized Wingdings/Symbol PUA glyphs (e.g. bullets) to real Unicode characters. */
+export function mapKnownPuaGlyphs(input: string): {
+  text: string;
+  mappedCount: number;
+  unmappedCount: number;
+} {
+  if (!input || !PRIVATE_USE.test(input)) {
+    return { text: input, mappedCount: 0, unmappedCount: 0 };
+  }
+  PRIVATE_USE.lastIndex = 0;
+  let mappedCount = 0;
+  let unmappedCount = 0;
+  const text = input.replace(PRIVATE_USE, (ch) => {
+    const replacement = PUA_SYMBOL_MAP[ch];
+    if (replacement !== undefined) {
+      mappedCount += 1;
+      return replacement;
+    }
+    unmappedCount += 1;
+    return ch;
+  });
+  return { text, mappedCount, unmappedCount };
+}
 
 /** Repair text that was UTF-8 bytes wrongly decoded as latin-1. */
 function repairMojibake(input: string): string {
@@ -62,19 +105,41 @@ function repairMojibake(input: string): string {
   }
 }
 
-/** Normalise a single extracted string for display. */
-export function normalizeReaderText(input: string): string {
-  if (!input) return "";
+/** Normalize an extracted string while optionally preserving single leading/trailing spaces (for inline runs). */
+export function normalizeReaderTextCore(
+  input: string,
+  options?: { trimEdges?: boolean },
+): {
+  text: string;
+  puaMapped: number;
+  puaUnmapped: number;
+} {
+  if (!input) return { text: "", puaMapped: 0, puaUnmapped: 0 };
+  const trimEdges = options?.trimEdges !== false;
   let text = repairMojibake(input);
-  text = stripControlChars(text).replace(INVISIBLE, "").replace(PRIVATE_USE, "");
+  text = stripControlChars(text).replace(INVISIBLE, "");
+  const puaRes = mapKnownPuaGlyphs(text);
+  text = puaRes.text.replace(PRIVATE_USE, "");
   text = text.replace(/[\uFB00-\uFB06]/g, (m) => LIGATURES[m] ?? m);
   try {
     text = text.normalize("NFC");
   } catch {
     /* ignore */
   }
-  // Collapse runs of spaces/tabs but keep intentional single spaces.
-  return text.replace(/[ \t\u00A0]{2,}/g, " ").trim();
+  text = text.replace(/[ \t\u00A0]{2,}/g, " ");
+  if (trimEdges) {
+    text = text.trim();
+  }
+  return {
+    text,
+    puaMapped: puaRes.mappedCount,
+    puaUnmapped: puaRes.unmappedCount,
+  };
+}
+
+/** Normalise a single extracted string for display. */
+export function normalizeReaderText(input: string): string {
+  return normalizeReaderTextCore(input, { trimEdges: true }).text;
 }
 
 /**
@@ -101,17 +166,27 @@ export function hasMathEquationSyntax(rawText: string): boolean {
 }
 
 /**
+ * Truncated suffixes that NEVER stand alone as real English words, allowing safe repair
+ * of small-caps `"A PPENDIX"`, `"I NTRODUCTION"`, `"A BSTRACT"` without merging `"A FRIEND"` or `"I AM"`.
+ */
+const SMALL_CAPS_AI_SUFFIX_RE =
+  /\b([AI])\s+(PPENDI(?:X|CES)|BSTRACT|CKNOWLEDG(?:E?MENTS?)|DDENDUM|LLUSTRATIONS?|NFORMATION|NTRODUCTION|NDEX|NTERLUDE|NDWORD|DVERTISEMENT|FTERWORD|UTHORIZATION)\b/g;
+
+/**
  * Repair small-caps titles that PDFs emit as separated glyphs
- * (`F OREWORD`, `J ERROLD`, `C ONGRESS`) so they read as real words.
+ * (`F OREWORD`, `J ERROLD`, `C ONGRESS`, `A PPENDIX`, `I NTRODUCTION`) so they read as real words.
  * Applied only to fully upper-case lines, and preserves real initials (`U S ARMY`,
- * `A JOURNEY`, `I AM`).
+ * `A JOURNEY`, `A FRIEND`, `I AM`).
  */
 export function repairSmallCaps(line: string): string {
   const text = line.trim();
   if (!text || text.length > 140) return line;
   if (/[a-z]/.test(text)) return line;
-  if (!/(?<!\b[B-HJ-Z]\s)\b[B-HJ-Z]\s+[A-Z]{2,}/.test(text)) return line;
-  return text.replace(/(?<!\b[B-HJ-Z]\s)\b([B-HJ-Z])\s+([A-Z]{2,})/g, "$1$2");
+  let repaired = text.replace(SMALL_CAPS_AI_SUFFIX_RE, "$1$2");
+  if (/(?<!\b[B-HJ-Z]\s)\b[B-HJ-Z]\s+[A-Z]{2,}/.test(repaired)) {
+    repaired = repaired.replace(/(?<!\b[B-HJ-Z]\s)\b([B-HJ-Z])\s+([A-Z]{2,})/g, "$1$2");
+  }
+  return repaired;
 }
 
 const METADATA_PATTERNS: RegExp[] = [

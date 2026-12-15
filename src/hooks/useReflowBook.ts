@@ -18,6 +18,7 @@ import {
   type ExtractionQualityReport,
   type ReflowBook,
 } from "@/lib/reader/types";
+import { reconcileRunsWithBlockText } from "@/lib/reader/integrity";
 
 interface Options {
   bookId?: string;
@@ -61,6 +62,16 @@ function manifestToReflowBook(
   fallbackTitle?: string,
   fallbackAuthor?: string,
 ): ReflowBook {
+  const safeBlocks = blocks.map((b) => {
+    if ((b.type === "paragraph" || b.type === "heading") && b.runs) {
+      const reconciled = reconcileRunsWithBlockText(b.text, b.runs);
+      if (reconciled.repaired) {
+        return { ...b, runs: reconciled.runs };
+      }
+    }
+    return b;
+  });
+
   return {
     version: REFLOW_MODEL_VERSION,
     bookId: manifest.bookId,
@@ -70,12 +81,15 @@ function manifestToReflowBook(
       language: manifest.primaryLanguage,
       totalPages: manifest.totalPages,
       scanned: (manifest.qualityReport?.ocrPages ?? 0) > 0,
+      ocrPages: manifest.qualityReport?.ocrPages,
+      rasterizedPages: manifest.qualityReport?.rasterizedPages,
+      extractionWarnings: manifest.qualityReport?.warnings ?? [],
       dir: manifest.direction,
       qualityReport: manifest.qualityReport,
       documentVersion: manifest.versionNumber,
       documentVersionId: manifest.documentId,
     },
-    blocks,
+    blocks: safeBlocks,
     chapters: manifest.chapters.map((c) => ({
       id: c.chapterId,
       title: c.title,
@@ -139,7 +153,12 @@ export function useReflowBook({ bookId, url, title, author, enabled, ocr, ocrLan
               progress: 45,
             }));
             const doc = await fetchPdfDocumentManifest(bookId, true, controller.signal);
-            if (doc?.manifest && runId === runIdRef.current) {
+            if (
+              doc?.manifest &&
+              doc.manifest.status === "completed" &&
+              doc.manifest.totalPages > 0 &&
+              runId === runIdRef.current
+            ) {
               let blocks = doc.blocks ?? [];
               if (blocks.length === 0 && doc.manifest.chapters.length > 0) {
                 const loadedChapters = await Promise.all(

@@ -95,4 +95,97 @@ describe("PaginatedReader content integrity", () => {
     });
     expect(new Set(ids).size).toBe(book.blocks.length);
   });
+
+  it("never hides continuation text when stale inline runs diverge from paragraph text", () => {
+    const book: ReflowBook = {
+      version: 10,
+      bookId: "runs-safety",
+      meta: { totalPages: 2, scanned: false, dir: "ltr", title: "Safety Test" },
+      blocks: [
+        {
+          id: "merged1",
+          page: 1,
+          type: "paragraph",
+          dir: "ltr",
+          text: "Opening words from page one continuing onto page two completely.",
+          // Deliberately broken/truncated runs (as older extractor versions produced)
+          runs: [{ text: "Opening words ", bold: true }, { text: "from page one" }],
+        },
+      ],
+      chapters: [],
+    };
+    mount(book, DEFAULT_READER_SETTINGS);
+    const el = container!.querySelector('[data-block-id="merged1"] [data-block-text]');
+    expect(el?.textContent).toBe("Opening words from page one continuing onto page two completely.");
+  });
+
+  it("renders matching bold/italic/underline runs, RTL dir, search highlights, and Original PDF page button", () => {
+    let openedPage: number | null = null;
+    const book: ReflowBook = {
+      version: 10,
+      bookId: "rich-ui",
+      meta: { totalPages: 2, scanned: true, dir: "ltr", title: "Rich UI" },
+      blocks: [
+        {
+          id: "styled1",
+          page: 1,
+          type: "paragraph",
+          dir: "ltr",
+          text: "Bold italic and underlined phrasing.",
+          runs: [
+            { text: "Bold", bold: true },
+            { text: " " },
+            { text: "italic", italic: true },
+            { text: " and " },
+            { text: "underlined", underline: true },
+            { text: " phrasing." },
+          ],
+        },
+        {
+          id: "rtl1",
+          page: 2,
+          type: "paragraph",
+          dir: "rtl",
+          lowConfidence: true,
+          text: "یہ اردو متن محفوظ ہے۔",
+        },
+      ],
+      chapters: [],
+    };
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    act(() => {
+      root = createRoot(container!);
+    });
+    act(() => {
+      root!.render(
+        <PaginatedReader
+          book={book}
+          settings={DEFAULT_READER_SETTINGS}
+          highlights={[]}
+          onOpenOriginalPage={(p) => {
+            openedPage = p;
+          }}
+        />,
+      );
+    });
+
+    const styledEl = container.querySelector('[data-block-id="styled1"] [data-block-text]')!;
+    expect(styledEl.textContent).toBe("Bold italic and underlined phrasing.");
+    expect(styledEl.querySelector("strong")?.textContent).toBe("Bold");
+    expect(styledEl.querySelector("em")?.textContent).toBe("italic");
+    expect(styledEl.querySelector(".underline")?.textContent).toBe("underlined");
+
+    const rtlEl = container.querySelector('[data-block-id="rtl1"] [data-block-text]')!;
+    expect(rtlEl.getAttribute("dir")).toBe("rtl");
+    expect(rtlEl.textContent).toContain("اردو");
+
+    const origBtn = container.querySelector('[data-block-id="rtl1"] button') as HTMLButtonElement | null;
+    expect(origBtn?.textContent?.toLowerCase()).toContain("original p.2");
+    act(() => {
+      origBtn?.click();
+    });
+    expect(openedPage).toBe(2);
+  });
 });

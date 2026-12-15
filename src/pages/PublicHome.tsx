@@ -1,8 +1,9 @@
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { ArrowRight, BookOpen, BookMarked, Headphones, ShieldCheck } from "lucide-react";
 import { SEO } from "@/components/seo/SEO";
 import { Button } from "@/components/ui/button";
 import { APP_OWNER_EMAIL } from "@/modules/bookshelf/lib/uploadAccess";
+import { READER_AUDIO_TRANSLATION_HIDDEN } from "@/lib/ai/featureFlags";
 
 const CAPABILITIES = [
   {
@@ -19,9 +20,12 @@ const CAPABILITIES = [
   },
   {
     number: "03.",
-    title: "Built-In Audiobook Narration & Translation",
-    description:
-      "Listen to supported books with text-to-speech narration controls and translate individual paragraphs or chapters into your preferred reading language.",
+    title: READER_AUDIO_TRANSLATION_HIDDEN
+      ? "Audiobook Narration & Translation (Under Construction)"
+      : "Built-In Audiobook Narration & Translation",
+    description: READER_AUDIO_TRANSLATION_HIDDEN
+      ? "Currently under construction — upcoming text-to-speech narration controls and inline paragraph or chapter translation into your preferred reading language."
+      : "Listen to supported books with text-to-speech narration controls and translate individual paragraphs or chapters into your preferred reading language.",
   },
   {
     number: "04.",
@@ -32,12 +36,14 @@ const CAPABILITIES = [
 ] as const;
 
 export default function PublicHome() {
+  const { pathname } = useLocation();
+
   return (
     <div className="min-h-screen flex flex-col bg-background text-foreground">
       <SEO
         title="SHA-VERSE: The Bookshelf — Read, Organize & Publish Ebooks"
         description="SHA-VERSE: The Bookshelf is a digital library and publishing platform for reading PDF and EPUB books, managing custom shelves, audiobook narration, and author channels."
-        path="/about"
+        path={pathname === "/about" ? "/about" : "/"}
       />
 
       {/* Top Bar Contract: Brand wordmark — Nav links — 1 Primary CTA */}
@@ -108,9 +114,22 @@ export default function PublicHome() {
                 Your personal library for PDF and EPUB books.
               </h1>
               <p className="text-base sm:text-lg text-muted-foreground leading-relaxed max-w-2xl">
-                Sha-Verse: The Bookshelf helps readers and independent authors upload, organize,
-                read, translate, and listen to PDF and EPUB books in one distraction-free library
-                across desktop browsers and mobile devices.
+                {READER_AUDIO_TRANSLATION_HIDDEN ? (
+                  <>
+                    Sha-Verse: The Bookshelf helps readers and independent authors upload,
+                    organize, and read PDF and EPUB books in one distraction-free library across
+                    desktop browsers and mobile devices{" "}
+                    <span className="text-foreground/80">
+                      (Audiobook Narration &amp; Translation are currently under construction).
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    Sha-Verse: The Bookshelf helps readers and independent authors upload,
+                    organize, read, translate, and listen to PDF and EPUB books in one
+                    distraction-free library across desktop browsers and mobile devices.
+                  </>
+                )}
               </p>
 
               <div className="flex flex-wrap items-center gap-4 pt-2">
@@ -164,10 +183,17 @@ export default function PublicHome() {
                       <Headphones className="w-5 h-5 text-primary shrink-0 mt-0.5" />
                       <div>
                         <p className="text-sm font-semibold text-foreground">
-                          Audiobook Narration &amp; Translation
+                          Audiobook Narration &amp; Translation{" "}
+                          {READER_AUDIO_TRANSLATION_HIDDEN && (
+                            <span className="text-xs font-medium text-amber-600 dark:text-amber-400">
+                              (Under Construction)
+                            </span>
+                          )}
                         </p>
                         <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
-                          Read or listen seamlessly in multiple languages with inline passage tools.
+                          {READER_AUDIO_TRANSLATION_HIDDEN
+                            ? "Currently under construction — multi-language translation and audiobook playback are coming soon."
+                            : "Read or listen seamlessly in multiple languages with inline passage tools."}
                         </p>
                       </div>
                     </div>

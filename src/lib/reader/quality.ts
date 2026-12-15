@@ -14,7 +14,7 @@
  * Google Play Books does for scanned / non-embedded-font books.
  */
 
-import { hasMathEquationSyntax } from "./sanitize";
+import { hasMathEquationSyntax, mapKnownPuaGlyphs } from "./sanitize";
 
 /** Characters that indicate a broken font-to-Unicode mapping. */
 const DAMAGED_GLYPH_RE = /[\uFFFD\uE000-\uF8FF]/g;
@@ -31,19 +31,31 @@ const LATIN_WORD_RE = /[A-Za-zÀ-ÿ]+/g;
 const ROMAN_NUMERAL_RE = /^(?:M{0,3})(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})$/i;
 const MATH_VAR_RE = /^(?:dx|dy|dz|dt|sin|cos|tan|cot|sec|csc|log|ln|lim|max|min|mod|abs|det|deg|rad|kg|km|cm|mm|mg|ml|hz|ms|us|ns|[a-zA-Z])$/i;
 
+/** Recognized acronyms, initialisms, and vowelless technical tokens that are valid prose. */
+const UPPER_ACRONYMS_RE =
+  /^(?:NASA|ISRO|NATO|UNESCO|WHO|IEEE|ACM|ISO|ANSI|NIST|OSHA|MIT|UCLA|IBM|BBC|CNN|USA|UK|UAE|EU|UN|US|AI|ML|DL|NLP|LLM|RAG|AR|VR|UI|UX|OS|IO|DB|ID|IP|QA|QC|PM|AM|BC|AD|CE|BCE|IT|HR|PR|TV|CD|DVD|CEO|CFO|CTO|COO|HTTP|HTTPS|HTML|XHTML|XML|JSON|YAML|TOML|GRPC|REST|SOAP|CORS|CSRF|JWT|SQL|NOSQL|CTRL|ALT|ESC|FN|TAB|SYNC|ASYNC|UUID|GUID|URL|URI|API|SDK|CLI|GUI|DOM|CSS|SCSS|LESS|PDF|EPUB|OCR|UTF|ASCII|CMOS|BIOS|UEFI|CPU|GPU|TPU|VRAM|RAM|ROM|SSD|HDD|USB|HDMI|WIFI|LTE|GSM|GPS|RGB|RGBA|CMYK|JPEG|PNG|WEBP|SVG|MPEG|CRUD|ACID|OOP|MVP|GDPR|HIPAA|PCI|SSL|TLS|SSH|FTP|SFTP|SMTP|IMAP|DNS|DHCP|TCP|UDP|MBPS|KBPS|GBPS|HTML5|CSS3|XSLT|JSX|TSX|WASM|NPM|YARN|PNPM|GIT|AWS|GCP|S3|EC2|IAM|K8S)$/;
+const TECH_PROSE_WORDS_RE =
+  /^(?:Ctrl|Alt|Esc|Tab|Sync|Async|Http|Https|Html|Json|Sql|Pdf|Epub|eBook|iOS|iPad|iPod|iMac|eBay|dBm|kHz|mAh|mEq|pKa|pH|mRNA|tRNA|gRPC|macOS|nth|myth|rhythm|gym|fly|try|cry|sky|spy|shy|dry|wry|pry|buy|guy|why|by)$/i;
+
+function isKnownTechOrAcronymToken(word: string): boolean {
+  if (!word) return false;
+  return UPPER_ACRONYMS_RE.test(word) || TECH_PROSE_WORDS_RE.test(word);
+}
+
 /**
  * Fraction of characters in a RAW (pre-sanitised) string that came out of the
- * PDF broken. Must be called before `normalizeReaderText` strips them.
+ * PDF broken. Mapped standard bullets/symbols (\uF0B7 etc.) are NOT counted as damaged.
  */
 export function glyphDamageRatio(raw: string): number {
   if (!raw) return 0;
+  const { text: mapped } = mapKnownPuaGlyphs(raw);
   const directDamaged =
-    (raw.match(DAMAGED_GLYPH_RE)?.length ?? 0) + (raw.match(ORPHAN_MARK_RE)?.length ?? 0);
+    (mapped.match(DAMAGED_GLYPH_RE)?.length ?? 0) + (mapped.match(ORPHAN_MARK_RE)?.length ?? 0);
   // If Devanagari/Arabic is mixed with Balinese/Ol-Chiki/Cyrillic-Ext-C/Vedic-Ext
   // glyphs, the PDF font's ToUnicode CMap is corrupted and outputs wrong symbols.
-  const hasIndicOrRtl = /[\u0900-\u097F\u0600-\u06FF]/.test(raw);
-  const corruptMix = hasIndicOrRtl ? (raw.match(CORRUPT_CMAP_MIX_RE)?.length ?? 0) : 0;
-  return (directDamaged + corruptMix * 2) / raw.length;
+  const hasIndicOrRtl = /[\u0900-\u097F\u0600-\u06FF]/.test(mapped);
+  const corruptMix = hasIndicOrRtl ? (mapped.match(CORRUPT_CMAP_MIX_RE)?.length ?? 0) : 0;
+  return (directDamaged + corruptMix * 2) / Math.max(1, mapped.length);
 }
 
 /**
@@ -63,13 +75,13 @@ export function devanagariLooksBroken(text: string): boolean {
 const NON_LATIN_PROSE_RE =
   /[\u0600-\u06FF]|[\u0900-\u097F]|[\u0980-\u09FF]|[\u0A00-\u0A7F]|[\u0A80-\u0AFF]|[\u0B00-\u0B7F]|[\u0B80-\u0BFF]|[\u0C00-\u0C7F]|[\u0C80-\u0CFF]|[\u0D00-\u0D7F]|[\u3040-\u30FF\u4E00-\u9FFF]/g;
 const COMMON_SHORT_LATIN_RE =
-  /^(a|i|an|as|at|be|by|do|go|he|if|in|is|it|me|my|no|of|on|or|so|to|up|us|we|am|hi|ok|mr|ms|dr|st|vs|pm|et|al)$/i;
+  /^(a|i|o|an|as|at|be|by|do|go|he|if|in|is|it|me|my|no|of|on|or|so|to|up|us|we|am|hi|ok|oh|ah|ha|eh|yo|ya|ex|vs|eg|ie|re|de|la|le|el|en|co|mr|ms|dr|st|pm|et|al|cm|mm|km|kg|lb|hr|yr|wk|mo)$/i;
 
 /**
  * 0 = clean prose, 1 = pure garbage. Tuned against OCR noise and PDF glyph
  * soup like: `i = HE EE | v' : TEE egy. ih = el HE ; : 1 i SAR ii] ik LE el 2`
  * or mixed-script OCR speckles while preserving genuine prose, ALL-CAPS titles,
- * Roman numerals, and math equations.
+ * acronyms (`NASA`, `AI`, `HTTP`, `Ctrl`, `Sync`), dialogue (`Oh`, `Ha`), Roman numerals, and math.
  */
 export function garbageScore(text: string): number {
   const trimmed = text.trim();
@@ -85,7 +97,7 @@ export function garbageScore(text: string): number {
   const alphaCount = latin + nonLatin;
 
   // Short fragments (< 8 chars): catch OCR specks like `. 1 --`, `1 4 h`, `2 os BE`
-  // while keeping real short headings/dialogue like `Part I`, `Day 1`, `Prologue`, `1914`.
+  // while keeping real short headings/dialogue like `Part I`, `Day 1`, `Oh, ok`, `1984`, `Ctrl+C`.
   if (trimmed.length < 8) {
     if (alphaCount === 0) {
       return /^\d{1,5}[.)]?$/.test(trimmed) ? 0 : 0.95;
@@ -93,13 +105,21 @@ export function garbageScore(text: string): number {
     if (tokens.length >= 2) {
       const hasCleanMultiCharWord = tokens.some((tok) => {
         const lettersOnly = tok.replace(/[^\u0900-\u097FA-Za-zÀ-ÿ\u0600-\u06FF]/g, "");
-        if (lettersOnly.length >= 3) return /^[\u0900-\u097FA-Za-zÀ-ÿ\u0600-\u06FF]+$/.test(tok.replace(/[.,!?:;'"]+$/, ""));
+        if (isKnownTechOrAcronymToken(lettersOnly)) return true;
+        if (lettersOnly.length >= 3) {
+          return /^[\u0900-\u097FA-Za-zÀ-ÿ\u0600-\u06FF]+$/.test(tok.replace(/[.,!?:;'"]+$/, ""));
+        }
         return false;
       });
       if (!hasCleanMultiCharWord) {
         const allCleanShort = tokens.every((tok) => {
           const cleanTok = tok.replace(/[.,!?:;'"]+$/, "");
-          return COMMON_SHORT_LATIN_RE.test(cleanTok) || /^[\u0900-\u097F\u0600-\u06FF]{2,}$/.test(cleanTok) || ROMAN_NUMERAL_RE.test(cleanTok);
+          return (
+            COMMON_SHORT_LATIN_RE.test(cleanTok) ||
+            isKnownTechOrAcronymToken(cleanTok) ||
+            /^[\u0900-\u097F\u0600-\u06FF]{2,}$/.test(cleanTok) ||
+            ROMAN_NUMERAL_RE.test(cleanTok)
+          );
         });
         if (!allCleanShort || /\d/.test(trimmed) || symbolMatches >= 2) {
           return 0.85;
@@ -127,13 +147,18 @@ export function garbageScore(text: string): number {
 
   const upperCount = trimmed.match(/[A-ZÀ-Ý]/g)?.length ?? 0;
   const isAllCapsHeadingLine = latin > 0 && nonLatin === 0 && upperCount / latin >= 0.72;
+  const pipeOrBackslashCount = trimmed.match(/[|\\]/g)?.length ?? 0;
 
   let suspicious = 0;
+  let realProseWords = 0;
+
   for (const token of tokens) {
     const word = token.replace(/[^A-Za-zÀ-ÿ]/g, "");
     const indicWord = token.replace(/[^\u0900-\u097F\u0600-\u06FF]/g, "");
     const hasDigit = /\d/.test(token);
     const isSymbolOnly = word.length === 0 && indicWord.length === 0 && !hasDigit;
+
+    const isKnownTechOrAcronym = isKnownTechOrAcronymToken(word);
 
     // Mixed Devanagari/Arabic 1-2 char hallucinations inside ASCII noise lines (e.g. `ही`, `आ`, `जा`, `नस` among `=`, `-`, `L oy`)
     const isMixedIndicNoise =
@@ -148,21 +173,53 @@ export function garbageScore(text: string): number {
       word.length <= 2 &&
       !COMMON_SHORT_LATIN_RE.test(word) &&
       !ROMAN_NUMERAL_RE.test(word) &&
-      !MATH_VAR_RE.test(word);
-    // ALLCAPS fragments mixed inside normal mixed-case prose (HE EE TEE SAR) —
-    // never penalise genuine ALL-CAPS title/heading lines ("TWO BOY GOLD MINERS").
+      !MATH_VAR_RE.test(word) &&
+      !isKnownTechOrAcronym;
+
+    // ALLCAPS fragments mixed inside normal mixed-case prose — exempt real acronyms (NASA, AI, HTTP)
+    // and only treat 2-4 uppercase tokens as suspicious when not recognized acronyms or accompanied by OCR noise
     const isShout =
       !isAllCapsHeadingLine &&
       /^[A-Z]{2,4}$/.test(word) &&
-      !ROMAN_NUMERAL_RE.test(word);
-    const isVowelless = word.length >= 4 && !/[aeiouyAEIOUY]/.test(word) && !ROMAN_NUMERAL_RE.test(word);
+      !ROMAN_NUMERAL_RE.test(word) &&
+      !isKnownTechOrAcronym &&
+      (pipeOrBackslashCount > 0 || hardSymbols > 0 || !/[AEIOU]/.test(word) || word.length <= 3);
+
+    const isVowelless =
+      word.length >= 4 &&
+      !/[aeiouyAEIOUY]/.test(word) &&
+      !ROMAN_NUMERAL_RE.test(word) &&
+      !isKnownTechOrAcronym;
+
     const isOcrMixedCase =
       !isAllCapsHeadingLine &&
       /^[a-z]{1,3}[A-Z][a-z]{1,5}$/.test(word) &&
-      !/^(eBook|iOS|iPad|iPod|iMac|eBay|dBm|kHz|mAh|mEq|pKa|pH)$/i.test(word);
+      !/^(eBook|iOS|iPad|iPod|iMac|eBay|dBm|kHz|mAh|mEq|pKa|pH|mRNA|tRNA|gRPC|macOS)$/i.test(word);
+
+    if (
+      !isOcrMixedCase &&
+      !isShout &&
+      !isVowelless &&
+      ((word.length >= 3 && /[aeiouyAEIOUY]/.test(word) && !/^[A-Z]{2,4}$/.test(word)) ||
+        isKnownTechOrAcronym)
+    ) {
+      realProseWords++;
+    }
+
     if (isSymbolOnly || isMixedIndicNoise || isStub || isShout || isVowelless || isOcrMixedCase) {
       suspicious++;
     }
+  }
+
+  // If the sentence has clear normal prose structure and zero pipe/backslash OCR corruption,
+  // temper mild acronym density so legitimate sentences with uppercase acronyms are never deleted.
+  if (
+    pipeOrBackslashCount === 0 &&
+    hardSymbols === 0 &&
+    suspicious <= 1 &&
+    realProseWords >= tokens.length * 0.65
+  ) {
+    return Math.min(0.4, (suspicious / tokens.length) * 0.5);
   }
 
   const symbolDensity =
