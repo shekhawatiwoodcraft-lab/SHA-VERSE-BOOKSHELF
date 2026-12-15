@@ -547,7 +547,7 @@ export function detectLanguage(text: string, metadataLang?: string | null): stri
   return "English";
 }
 
-const CATEGORY_KEYWORDS: Record<BookCategory, string[]> = {
+const CATEGORY_KEYWORDS: Partial<Record<BookCategory, string[]>> = {
   Technology: [
     "programming", "software", "javascript", "typescript", "python", "java", "coding",
     "developer", "algorithm", "algorithms", "database", "sql", "react", "cloud computing",

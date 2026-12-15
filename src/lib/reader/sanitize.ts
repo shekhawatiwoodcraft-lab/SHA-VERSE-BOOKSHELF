@@ -105,6 +105,29 @@ function repairMojibake(input: string): string {
   }
 }
 
+/** Fix visual-order Devanagari pre-base chhoti i-matra (`ि` placed before consonant cluster). */
+export function repairVisualOrderDevanagari(input: string): string {
+  if (!input || !input.includes("\u093F")) return input;
+  return input.replace(
+    /(^|[\s(["'“‘\-।॥,;:.!?])\u093F([\u0915-\u0939\u0958-\u095F](?:\u094D[\u0915-\u0939\u0958-\u095F])*)/g,
+    "$1$2\u093F",
+  );
+}
+
+/** Normalize isolated/contextual Arabic & Urdu Presentation Forms back to canonical joining letters. */
+function normalizeArabicPresentationForms(input: string): string {
+  if (!/[\uFB50-\uFDFC\uFE70-\uFEFC]/.test(input)) return input;
+  return input.replace(/[\uFB50-\uFDFC\uFE70-\uFEFC]/g, (ch) => {
+    try {
+      const normalized = ch.normalize("NFKC");
+      // Preserve single/multi-letter Arabic forms while skipping non-Arabic decomposition surprises
+      return /[\u0600-\u06FF\u0750-\u077F\s]/.test(normalized) ? normalized : ch;
+    } catch {
+      return ch;
+    }
+  });
+}
+
 /** Normalize an extracted string while optionally preserving single leading/trailing spaces (for inline runs). */
 export function normalizeReaderTextCore(
   input: string,
@@ -121,6 +144,8 @@ export function normalizeReaderTextCore(
   const puaRes = mapKnownPuaGlyphs(text);
   text = puaRes.text.replace(PRIVATE_USE, "");
   text = text.replace(/[\uFB00-\uFB06]/g, (m) => LIGATURES[m] ?? m);
+  text = normalizeArabicPresentationForms(text);
+  text = repairVisualOrderDevanagari(text);
   try {
     text = text.normalize("NFC");
   } catch {

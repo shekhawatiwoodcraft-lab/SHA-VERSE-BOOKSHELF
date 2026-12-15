@@ -5,7 +5,8 @@ import { reconcileRunsWithBlockText } from "./integrity";
 
 const RTL_RE = /[\u0590-\u05FF\u0600-\u06FF\u0700-\u074F\u0750-\u077F\u08A0-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/;
 const CJK_RE = /[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uAC00-\uD7AF]/;
-const COMBINING_NO_SPACE_RE = /^[\p{M}\u0900-\u0903\u093A-\u094F\u0951-\u0957\u0962\u0963\u064B-\u065F\u0670]/u;
+const COMBINING_NO_SPACE_RE =
+  /^[\p{M}\u0900-\u0903\u093A-\u094F\u0951-\u0957\u0962\u0963\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED]/u;
 const PUNCT_NO_LEAD_SPACE_RE = /^[,.;:!?)\]}%'"”’।॥۔؟]/;
 const SENTENCE_END_RE = /[.!?"'”’)\]]\s*$|[۔।؟]\s*$/;
 export const BULLET_RE =
@@ -366,10 +367,12 @@ export function buildLines(
             (/^[AI]$/.test(prevTrim) && /^[A-Z]{3,}/.test(curTrim) && horizontalGap <= minItemSize * 0.16));
 
         const prevEndsWithHalant = /[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0C4D\u0D4D\u200D]$/.test(prev.str);
+        const prevEndsWithPreBaseDevanagari = /\u093F$/.test(prev.str) && /^[\u0915-\u0939\u0958-\u095F]/.test(cleanItemStr);
         const noSpaceBefore =
           COMBINING_NO_SPACE_RE.test(cleanItemStr) ||
           PUNCT_NO_LEAD_SPACE_RE.test(cleanItemStr) ||
           prevEndsWithHalant ||
+          prevEndsWithPreBaseDevanagari ||
           isCjk(cleanItemStr) ||
           isSmallCapGlue;
 

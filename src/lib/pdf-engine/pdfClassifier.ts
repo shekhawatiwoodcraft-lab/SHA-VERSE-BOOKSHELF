@@ -16,6 +16,7 @@ export interface RawPageSignals {
   rawLines: string[];
   imageOpCount: number;
   lineRuleCount: number;
+  hasInvisibleOcrText?: boolean;
 }
 
 const DEVANAGARI_RE = /[\u0900-\u097F]/g;
@@ -161,10 +162,13 @@ export function classifyPdfPage(
 ): PageClassificationSummary & { dir: Direction; needsOcr: boolean } {
   const joined = signals.textSpans.map((i) => i.str).join(" ").trim();
   const nonWsCount = joined.replace(/\s+/g, "").length;
-  const quality = assessPageText(signals.rawLines);
+  const hasImages = signals.imageOpCount > 0;
+  const quality = assessPageText(signals.rawLines, {
+    hasInvisibleOcrText: signals.hasInvisibleOcrText,
+    hasFullPageImage: hasImages,
+  });
   const { scriptProfile, dir } = detectPageLanguageHint(joined);
   const columns = estimatePageColumns(signals.textSpans, signals.pageWidth);
-  const hasImages = signals.imageOpCount > 0;
 
   const yBuckets = new Map<number, PdfTextSpanSignal[]>();
   for (const item of signals.textSpans) {

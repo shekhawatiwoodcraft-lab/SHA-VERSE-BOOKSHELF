@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { BOOK_CATEGORIES } from "../../../lib/constants/bookshelf";
 import {
   buildAutoDescription,
   detectCategory,
@@ -165,3 +166,22 @@ test("validateBulkFileSelection enforces max 20 books, file size, PDF-only forma
   assert.equal(dupAndBad.accepted[0].name, "Book_4.pdf");
   assert.equal(dupAndBad.rejectedReasons.length, 5);
 });
+
+test("BOOK_CATEGORIES provides more than 250 unique, well-formed categories while keeping core 16 first", () => {
+  assert.ok(BOOK_CATEGORIES.length > 250, `Expected >250 categories, got ${BOOK_CATEGORIES.length}`);
+
+  const normalized = BOOK_CATEGORIES.map((c) => c.trim().toLowerCase());
+  assert.equal(new Set(normalized).size, BOOK_CATEGORIES.length, "Categories must be unique");
+  assert.ok(
+    BOOK_CATEGORIES.every((c) => c.trim().length >= 2 && c.trim() === c),
+    "Every category must be cleanly trimmed and non-empty",
+  );
+
+  const original16 = [
+    "Fiction", "Self-Help", "Education", "Comic", "Biography", "Science",
+    "Motivational", "Business", "Health", "Travel", "Cooking", "Poetry",
+    "Religion", "Technology", "History", "Art",
+  ];
+  assert.deepEqual(BOOK_CATEGORIES.slice(0, original16.length), original16);
+});
+

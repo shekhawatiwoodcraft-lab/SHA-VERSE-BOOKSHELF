@@ -1,11 +1,11 @@
-import { useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { SEO } from "@/components/seo/SEO";
 
 import { useNavigate } from "react-router-dom";
 
 import { useQuery } from "@tanstack/react-query";
 
-import { Book, Plus, Search, TrendingUp, Clock, Users, Grid, List, BookOpen, Heart, ChevronDown, ChevronUp, X, User, LogOut, Mail, Phone, Flame, Eye, ThumbsUp, ArrowRight, LayoutDashboard, Settings as SettingsIcon, Shield } from "lucide-react";
+import { Book, Check, ChevronsUpDown, Plus, Search, TrendingUp, Clock, Users, Grid, List, BookOpen, Heart, ChevronDown, ChevronUp, X, User, LogOut, Mail, Phone, Flame, Eye, ThumbsUp, ArrowRight, LayoutDashboard, Settings as SettingsIcon, Shield } from "lucide-react";
 
 import { Card } from "@/components/ui/card";
 
@@ -18,6 +18,23 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 
 import { Badge } from "@/components/ui/badge";
+
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
+
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from "@/components/ui/command";
+
+import { cn } from "@/lib/utils";
 
 import {
   DropdownMenu,
@@ -126,6 +143,8 @@ const Bookshelf = () => {
   const [copyrightOpen, setCopyrightOpen] = useState(false);
 
   const [selectedCategory, setSelectedCategory] = useState("All");
+  const [categoryPickerOpen, setCategoryPickerOpen] = useState(false);
+  const categoryButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const [selectedSubscribedAuthorId, setSelectedSubscribedAuthorId] = useState<string | null>(null);
   const [libraryFilter, setLibraryFilter] = useState<LibraryProgressFilter>("all");
 
@@ -254,13 +273,27 @@ const Bookshelf = () => {
 
 
 
-  const categories = [
+  const categories = useMemo(
+    () => [
+      { name: "All", icon: Grid },
+      ...BOOK_CATEGORIES.map((cat) => ({ name: cat, icon: Book })),
+    ],
+    [],
+  );
 
-    { name: "All", icon: Grid },
-
-    ...BOOK_CATEGORIES.map(cat => ({ name: cat, icon: Book }))
-
-  ];
+  const handleSelectCategory = (catName: string, scrollIntoStrip = false) => {
+    setSelectedCategory(catName);
+    setPage(0);
+    if (scrollIntoStrip) {
+      requestAnimationFrame(() => {
+        categoryButtonRefs.current[catName]?.scrollIntoView({
+          behavior: "smooth",
+          inline: "center",
+          block: "nearest",
+        });
+      });
+    }
+  };
 
 
 
@@ -606,37 +639,86 @@ const Bookshelf = () => {
 
         {/* Category Tabs */}
 
-        <div className="flex gap-2 overflow-x-auto pb-4 scrollbar-hide mb-4">
+        <div
+          className="flex items-center gap-2 overflow-x-auto pb-4 scrollbar-hide mb-4"
+          data-no-swipe-nav="true"
+        >
+          <Button
+            ref={(el) => {
+              categoryButtonRefs.current["All"] = el;
+            }}
+            variant={selectedCategory === "All" ? "default" : "outline"}
+            size="sm"
+            className="flex-shrink-0"
+            onClick={() => handleSelectCategory("All")}
+          >
+            <Grid className="w-4 h-4 mr-1" />
+            All
+          </Button>
 
-          {categories.map((cat) => (
+          <Popover open={categoryPickerOpen} onOpenChange={setCategoryPickerOpen}>
+            <PopoverTrigger asChild>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                role="combobox"
+                aria-expanded={categoryPickerOpen}
+                aria-label={`Search ${BOOK_CATEGORIES.length} categories`}
+                className="flex-shrink-0 gap-1"
+              >
+                <Search className="w-3.5 h-3.5" />
+                <span>Browse ({BOOK_CATEGORIES.length})</span>
+                <ChevronsUpDown className="w-3.5 h-3.5 opacity-60" />
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent className="w-64 p-0 z-50" align="start">
+              <Command>
+                <CommandInput placeholder={`Search ${BOOK_CATEGORIES.length} categories...`} />
+                <CommandList className="max-h-[280px] overflow-y-auto overscroll-contain">
+                  <CommandEmpty>No category found.</CommandEmpty>
+                  <CommandGroup>
+                    {categories.map((cat) => (
+                      <CommandItem
+                        key={cat.name}
+                        value={cat.name}
+                        onSelect={() => {
+                          handleSelectCategory(cat.name, true);
+                          setCategoryPickerOpen(false);
+                        }}
+                      >
+                        <Check
+                          className={cn(
+                            "mr-2 h-4 w-4",
+                            selectedCategory === cat.name ? "opacity-100" : "opacity-0",
+                          )}
+                        />
+                        {cat.name}
+                      </CommandItem>
+                    ))}
+                  </CommandGroup>
+                </CommandList>
+              </Command>
+            </PopoverContent>
+          </Popover>
 
-            <Button
-
-              key={cat.name}
-
-              variant={selectedCategory === cat.name ? "default" : "outline"}
-
-              size="sm"
-
-              className="flex-shrink-0"
-
-              onClick={() => {
-
-                setSelectedCategory(cat.name);
-
-                setPage(0);
-
-              }}
-
-            >
-
-              <cat.icon className="w-4 h-4 mr-1" />
-
-              {cat.name}
-
-            </Button>
-
-          ))}
+          {categories
+            .filter((cat) => cat.name !== "All")
+            .map((cat) => (
+              <Button
+                key={cat.name}
+                ref={(el) => {
+                  categoryButtonRefs.current[cat.name] = el;
+                }}
+                variant={selectedCategory === cat.name ? "default" : "outline"}
+                size="sm"
+                className="flex-shrink-0"
+                onClick={() => handleSelectCategory(cat.name)}
+              >
+                <cat.icon className="w-4 h-4 mr-1" />
+                {cat.name}
+              </Button>
+            ))}
 
         </div>
 

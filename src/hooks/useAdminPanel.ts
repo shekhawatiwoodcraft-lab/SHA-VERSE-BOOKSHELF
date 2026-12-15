@@ -1,8 +1,17 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { isSchemaMissingError } from "@/integrations/supabase/config";
+import { useAuth } from "@/contexts/AuthContext";
 import { useAppOwner } from "@/hooks/useAppOwner";
 import { useRealtimeScope } from "@/hooks/useRealtimeScope";
+import { resolveClientApiUrl } from "@/lib/ai/apiBase";
+import {
+  canAssignRoleTransition,
+  isValidRoleAssignmentEmail,
+  normalizeRoleEmail,
+  type AdminManagedUser,
+  type AppRole,
+} from "@/modules/admin/lib/adminRoleAccess";
 
 export interface PlatformAdminStats {
   total_users: number;
@@ -14,16 +23,7 @@ export interface PlatformAdminStats {
   active_sessions: number;
 }
 
-export interface AdminUserRow {
-  user_id: string;
-  username: string;
-  display_name: string;
-  avatar_url: string | null;
-  provider: string | null;
-  is_deactivated: boolean;
-  created_at: string;
-  roles: string[];
-}
+export type AdminUserRow = AdminManagedUser;
 
 export interface BookReportAdminRow {
   id: string;
@@ -52,7 +52,14 @@ export interface AuditLogRow {
   created_at: string;
 }
 
+function isMissingFunctionError(err: unknown): boolean {
+  const code = (err as { code?: string })?.code || "";
+  const msg = err instanceof Error ? err.message : String((err as { message?: string })?.message || "");
+  return code === "PGRST202" || /could not find the function/i.test(msg);
+}
+
 export function useAdminPanel() {
+  const { user, session } = useAuth();
   const { isAppOwner, isLoading: ownerLoading } = useAppOwner();
   const queryClient = useQueryClient();
 
@@ -79,12 +86,50 @@ export function useAdminPanel() {
     queryKey: ["admin-users-roles"],
     enabled: isAppOwner,
     queryFn: async () => {
+      const token = session?.access_token;
+      if (token) {
+        try {
+          const resp = await fetch(resolveClientApiUrl("/api/admin/users"), {
+            headers: {
+              Authorization: `Bearer ${token}`,
+            },
+          });
+          if (resp.ok) {
+            const payload = (await resp.json()) as {
+              users?: AdminUserRow[];
+              emailSupported?: boolean;
+            };
+            if (Array.isArray(payload.users)) {
+              return {
+                rows: payload.users,
+                schemaMissing: false,
+                emailDelegationMissing: payload.emailSupported === false,
+              };
+            }
+          }
+        } catch {
+          // Fall back cleanly to direct Supabase RPC when running without Express proxy
+        }
+      }
+
       const { data, error } = await supabase.rpc("admin_list_users_with_roles" as never);
       if (error) {
-        if (isSchemaMissingError(error)) return { rows: [] as AdminUserRow[], schemaMissing: true };
+        if (isSchemaMissingError(error)) {
+          return {
+            rows: [] as AdminUserRow[],
+            schemaMissing: true,
+            emailDelegationMissing: true,
+          };
+        }
         throw error;
       }
-      return { rows: (data || []) as AdminUserRow[], schemaMissing: false };
+      const rows = (data || []) as AdminUserRow[];
+      const hasEmailCol = rows.length === 0 || Object.prototype.hasOwnProperty.call(rows[0], "email");
+      return {
+        rows,
+        schemaMissing: false,
+        emailDelegationMissing: !hasEmailCol,
+      };
     },
   });
 
@@ -122,18 +167,123 @@ export function useAdminPanel() {
     },
   });
 
+  const invalidateAfterRoleChange = () => {
+    void queryClient.invalidateQueries({ queryKey: ["admin-users-roles"] });
+    void queryClient.invalidateQueries({ queryKey: ["admin-audit-logs"] });
+    void queryClient.invalidateQueries({ queryKey: ["admin-platform-stats"] });
+    void queryClient.invalidateQueries({ queryKey: ["app-owner-check"] });
+  };
+
   const setUserRole = useMutation({
-    mutationFn: async ({ targetUserId, role }: { targetUserId: string; role: "admin" | "moderator" | "user" }) => {
+    mutationFn: async ({
+      targetUserId,
+      targetEmail,
+      targetIsRootOwner,
+      role,
+    }: {
+      targetUserId: string;
+      targetEmail?: string | null;
+      targetIsRootOwner?: boolean | null;
+      role: AppRole;
+    }) => {
+      const guard = canAssignRoleTransition({
+        actorUserId: user?.id,
+        targetUserId,
+        targetEmail,
+        targetIsRootOwner,
+        nextRole: role,
+      });
+      if (!guard.allowed) {
+        throw new Error(guard.reason || "This role change is not permitted.");
+      }
+
       const { error } = await supabase.rpc("admin_set_user_role" as never, {
         p_target_user_id: targetUserId,
         p_role: role,
       } as never);
-      if (error) throw error;
+
+      if (!error) return;
+
+      // Fallback through backend route if available
+      const token = session?.access_token;
+      if (token) {
+        const resp = await fetch(resolveClientApiUrl("/api/admin/roles"), {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+            "X-Requested-With": "XMLHttpRequest",
+          },
+          body: JSON.stringify({ targetUserId, role }),
+        });
+        if (resp.ok) return;
+        const body = (await resp.json().catch(() => null)) as { error?: string } | null;
+        if (body?.error) throw new Error(body.error);
+      }
+
+      throw error;
     },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["admin-users-roles"] });
-      void queryClient.invalidateQueries({ queryKey: ["admin-audit-logs"] });
+    onSuccess: invalidateAfterRoleChange,
+  });
+
+  const setUserRoleByEmail = useMutation({
+    mutationFn: async ({ email, role }: { email: string; role: AppRole }) => {
+      const cleanEmail = normalizeRoleEmail(email);
+      if (!isValidRoleAssignmentEmail(cleanEmail)) {
+        throw new Error("Please enter a valid user email address.");
+      }
+
+      const guard = canAssignRoleTransition({
+        actorUserId: user?.id,
+        targetEmail: cleanEmail,
+        nextRole: role,
+      });
+      if (!guard.allowed) {
+        throw new Error(guard.reason || "This role assignment is not permitted.");
+      }
+
+      const { data, error } = await supabase.rpc("admin_set_user_role_by_email" as never, {
+        p_email: cleanEmail,
+        p_role: role,
+      } as never);
+
+      if (!error) {
+        return data as { success?: boolean; user_id?: string; email?: string; role?: AppRole };
+      }
+
+      const token = session?.access_token;
+      if (token && isMissingFunctionError(error)) {
+        const resp = await fetch(resolveClientApiUrl("/api/admin/roles"), {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+            "X-Requested-With": "XMLHttpRequest",
+          },
+          body: JSON.stringify({ email: cleanEmail, role }),
+        });
+        const body = (await resp.json().catch(() => null)) as {
+          success?: boolean;
+          user_id?: string;
+          email?: string;
+          role?: AppRole;
+          error?: string;
+        } | null;
+        if (resp.ok) {
+          return body || { success: true, email: cleanEmail, role };
+        }
+        if (body?.error) throw new Error(body.error);
+      }
+
+      if (isMissingFunctionError(error)) {
+        throw new Error(
+          "Email-based promotion needs SQL migration 20261215000000_complete_app_admin_delegation.sql in Supabase (or select the user from the list below).",
+        );
+      }
+
+      throw error;
     },
+    onSuccess: invalidateAfterRoleChange,
   });
 
   const updateReportStatus = useMutation({
@@ -170,6 +320,8 @@ export function useAdminPanel() {
   );
 
   return {
+    currentUserId: user?.id ?? null,
+    currentUserEmail: user?.email ?? null,
     isAppOwner,
     ownerLoading,
     stats: statsQuery.data?.stats ?? null,
@@ -177,10 +329,12 @@ export function useAdminPanel() {
     reports: reportsQuery.data?.rows ?? [],
     auditLogs: auditLogsQuery.data?.rows ?? [],
     schemaMissing,
+    emailDelegationMissing: Boolean(usersQuery.data?.emailDelegationMissing),
     isLoading:
       ownerLoading ||
       (isAppOwner && (statsQuery.isLoading || usersQuery.isLoading || reportsQuery.isLoading)),
     setUserRole,
+    setUserRoleByEmail,
     updateReportStatus,
   };
 }

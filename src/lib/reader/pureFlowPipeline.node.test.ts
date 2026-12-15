@@ -233,3 +233,52 @@ test("Backend PDF pipeline merges cross-page styled paragraph continuation and p
   assert.ok(merged.runs && merged.runs.some((r) => r.italic && r.text.includes("italic detail")));
   assert.equal(merged.runs.map((r) => r.text).join(""), merged.text);
 });
+
+test("Multilingual script repair handles visual Devanagari i-matra and Urdu presentation forms cleanly", () => {
+  // Visual-order Devanagari pre-base chhoti i-matra (`िक` -> `कि`)
+  const fixedHindi = normalizeReaderTextCore("यह िकताब बहुत अच्छी है।", { trimEdges: true }).text;
+  assert.equal(fixedHindi, "यह किताब बहुत अच्छी है।");
+
+  // Already-logical Devanagari remains completely unchanged
+  const validHindi = "सुदेश की किताब और प्रेमचंद की कहानियाँ।";
+  assert.equal(normalizeReaderTextCore(validHindi, { trimEdges: true }).text, validHindi);
+
+  // Split PDF run where `ि` arrives just before consonant cluster without stray space
+  const splitMatra = buildLines([
+    { str: "\u093F", transform: [12, 0, 0, 12, 72, 700], width: 4, fontName: "F1" },
+    { str: "क", transform: [12, 0, 0, 12, 77, 700], width: 8, fontName: "F1" },
+    { str: "ताब", transform: [12, 0, 0, 12, 85, 700], width: 18, fontName: "F1" },
+  ]);
+  assert.equal(splitMatra[0].text, "किताब");
+
+  // Disconnected Arabic/Urdu presentation forms normalize cleanly to joining Arabic script
+  const urduForms = normalizeReaderTextCore("\uFE91\uFE98\uFE8E\uFE8F", { trimEdges: true }).text;
+  assert.equal(urduForms, "بتاب");
+});
+
+test("Corrupt embedded hidden Tr=3 OCR layer is rejected cleanly instead of rendering broken words", async () => {
+  const bytes = buildPdfDocument({
+    title: "Scanned Archive Test",
+    pages: [
+      {
+        content: [
+          "BT 3 Tr /F1 12 Tf 1 0 0 1 72 680 Tm (According to SQme scholars in cour\\357\\277\\275e of time Pei:sia 8t_h century.) Tj ET",
+          "BT 3 Tr /F1 12 Tf 1 0 0 1 72 660 Tm (Towards th'e dose it was lransl\\357\\277\\275ted for he fact that hve ring.) Tj ET",
+        ].join("\n"),
+      },
+    ],
+  });
+
+  const bundle = await runPdfToFlowingTextPipeline({
+    bookId: "pure-flow-dirty-tr3",
+    documentVersionId: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+    version: 1,
+    sourceUrl: "https://example.com/dirty-tr3.pdf",
+    pdfBytes: bytes,
+    enableOcr: false,
+  });
+
+  assert.equal(validateSemanticDocument(bundle).valid, true);
+  assert.ok(bundle.qualityReport.rasterizedPages >= 1 || bundle.qualityReport.ocrPages >= 1);
+  assert.equal(bundle.qualityReport.digitalPages, 0);
+});

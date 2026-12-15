@@ -25,7 +25,7 @@ import {
 import { verifyAndRepairBookIntegrity } from "../reader/integrity";
 import { normalizeReaderText } from "../reader/sanitize";
 import { inferBookOcrLanguage } from "../reader/extractHeuristics";
-import { isBoilerplate, isGarbageLine } from "../reader/quality";
+import { filterAndAssessOcrParagraphs, isBoilerplate } from "../reader/quality";
 import { classifyPdfPage, type PdfTextSpanSignal } from "./pdfClassifier";
 import { runServerOcrOnImages, type OcrProviderMode, type PageImagePayload } from "./ocrAdapter";
 import { rasterizePdfPageInNode } from "./nodePageRasterizer";
@@ -283,13 +283,23 @@ export async function runPdfToFlowingTextPipeline(
         let imageOpCount = 0;
         let lineRuleCount = 0;
         let hasUnmappedGlyphs = false;
+        let hasInvisibleOcrText = false;
 
         try {
           const ops = await page.getOperatorList();
           const OPS = pdfjs.OPS;
+          let textMode = 0;
+          const modeStack: number[] = [];
           for (let i = 0; i < ops.fnArray.length; i++) {
             const fn = ops.fnArray[i];
-            if (
+            const args = ops.argsArray?.[i];
+            if (fn === OPS.save) {
+              modeStack.push(textMode);
+            } else if (fn === OPS.restore) {
+              if (modeStack.length > 0) textMode = modeStack.pop()!;
+            } else if (fn === OPS.setTextRenderingMode && Array.isArray(args)) {
+              textMode = Number(args[0] ?? 0);
+            } else if (
               fn === OPS.paintImageXObject ||
               fn === OPS.paintInlineImageXObject ||
               fn === OPS.paintImageMaskXObject
@@ -298,24 +308,26 @@ export async function runPdfToFlowingTextPipeline(
             } else if (fn === OPS.constructPath || fn === OPS.rectangle) {
               lineRuleCount += 1;
             } else if (
-              !hasUnmappedGlyphs &&
-              (fn === OPS.showText ||
-                fn === OPS.showSpacedText ||
-                fn === OPS.nextLineShowText ||
-                fn === OPS.nextLineSetSpacingShowText)
+              fn === OPS.showText ||
+              fn === OPS.showSpacedText ||
+              fn === OPS.nextLineShowText ||
+              fn === OPS.nextLineSetSpacingShowText
             ) {
-              const glyphs = ops.argsArray?.[i]?.[0];
-              if (Array.isArray(glyphs)) {
-                for (const g of glyphs) {
-                  if (
-                    g &&
-                    typeof g === "object" &&
-                    (g as { isInFont?: boolean }).isInFont === false &&
-                    !(g as { isSpace?: boolean }).isSpace &&
-                    ((g as { originalCharCode?: number }).originalCharCode ?? 0) > 0
-                  ) {
-                    hasUnmappedGlyphs = true;
-                    break;
+              if (textMode === 3) hasInvisibleOcrText = true;
+              if (!hasUnmappedGlyphs) {
+                const glyphs = args?.[0];
+                if (Array.isArray(glyphs)) {
+                  for (const g of glyphs) {
+                    if (
+                      g &&
+                      typeof g === "object" &&
+                      (g as { isInFont?: boolean }).isInFont === false &&
+                      !(g as { isSpace?: boolean }).isSpace &&
+                      ((g as { originalCharCode?: number }).originalCharCode ?? 0) > 0
+                    ) {
+                      hasUnmappedGlyphs = true;
+                      break;
+                    }
                   }
                 }
               }
@@ -415,6 +427,7 @@ export async function runPdfToFlowingTextPipeline(
           rawLines: orderedPreview.map((l) => l.text),
           imageOpCount,
           lineRuleCount,
+          hasInvisibleOcrText,
         });
         pageClassifications.push(classification);
 
@@ -508,70 +521,81 @@ export async function runPdfToFlowingTextPipeline(
     const cls = info.classification;
     const pageNum = info.pageNumber;
 
-    if (cls.needsOcr && enableOcr) {
-      if (info.images.length > 0) {
-        const scriptLang = cls.scriptProfile && cls.scriptProfile !== "und" ? cls.scriptProfile : "";
-        const metaLang = docLanguage && docLanguage !== "und" ? docLanguage : "";
-        const effectiveLang = inferBookOcrLanguage({
-          ocrLanguage,
-          metadataLanguage: scriptLang || metaLang,
-          title: docMetaTitle,
-          author: docMetaAuthor,
-          sampleTexts: rawPageData
-            .slice(0, 10)
-            .map((r) => r.lines.map((l) => l.text).join(" "))
-            .filter(Boolean),
-        });
-        const ocrRes = await runServerOcrOnImages({
-          images: info.images,
-          languageHint: effectiveLang,
-          provider: ocrProvider,
-        });
-        // Release raw page pixel buffers immediately for 500+ page memory bounds
-        info.images.length = 0;
+    if (cls.needsOcr && enableOcr && info.images.length > 0) {
+      const scriptLang = cls.scriptProfile && cls.scriptProfile !== "und" ? cls.scriptProfile : "";
+      const metaLang = docLanguage && docLanguage !== "und" ? docLanguage : "";
+      const effectiveLang = inferBookOcrLanguage({
+        ocrLanguage,
+        metadataLanguage: scriptLang || metaLang,
+        title: docMetaTitle,
+        author: docMetaAuthor,
+        sampleTexts: rawPageData
+          .slice(0, 10)
+          .map((r) => r.lines.map((l) => l.text).join(" "))
+          .filter(Boolean),
+      });
+      const ocrRes = await runServerOcrOnImages({
+        images: info.images,
+        languageHint: effectiveLang,
+        provider: ocrProvider,
+      });
+      // Release raw page pixel buffers immediately for 500+ page memory bounds
+      info.images.length = 0;
 
-        if (ocrRes.warning && !warnings.includes(ocrRes.warning)) {
-          warnings.push(ocrRes.warning);
-        }
+      if (ocrRes.warning && !warnings.includes(ocrRes.warning)) {
+        warnings.push(ocrRes.warning);
+      }
 
-        const usableOcrParagraphs = ocrRes.paragraphs
-          .map((para) => ({ ...para, clean: normalizeReaderText(para.text) }))
-          .filter((para) => para.clean && !isGarbageLine(para.clean) && !isBoilerplate(para.clean));
+      const normalizedOcr = ocrRes.paragraphs.map((para) => ({
+        ...para,
+        text: normalizeReaderText(para.text),
+      }));
+      const fidelity = filterAndAssessOcrParagraphs(normalizedOcr);
 
-        if (usableOcrParagraphs.length > 0) {
-          ocrPages += 1;
-          for (const para of usableOcrParagraphs) {
-            const isLow = para.confidence < 0.65;
-            if (isLow) lowConfidencePages.add(pageNum);
-            ocrConfidenceSum += para.confidence;
-            ocrBlockCount += 1;
-            blocks.push({
-              id: nextId(),
-              page: pageNum,
-              type: "paragraph",
-              text: para.clean,
-              dir: cls.dir,
-              bbox: para.bbox,
-              confidence: Number(para.confidence.toFixed(3)),
-              lowConfidence: isLow || undefined,
-              ocrEngine: ocrRes.ocrEngine,
-              sourceType: "ocr",
-            });
-          }
-          info.lines = [];
-          continue;
+      if (fidelity.usable && fidelity.paragraphs.length > 0) {
+        ocrPages += 1;
+        for (const para of fidelity.paragraphs) {
+          const isLow = para.confidence < 0.72;
+          if (isLow) lowConfidencePages.add(pageNum);
+          ocrConfidenceSum += para.confidence;
+          ocrBlockCount += 1;
+          blocks.push({
+            id: nextId(),
+            page: pageNum,
+            type: "paragraph",
+            text: para.text,
+            dir: cls.dir,
+            bbox: para.bbox,
+            confidence: Number(para.confidence.toFixed(3)),
+            lowConfidence: isLow || undefined,
+            ocrEngine: ocrRes.ocrEngine,
+            sourceType: "ocr",
+          });
         }
-        rasterizedPages += 1;
-        lowConfidencePages.add(pageNum);
-      } else if (cls.decision === "raster_fallback") {
-        if (info.rasterWarning && !warnings.includes(info.rasterWarning)) {
-          warnings.push(info.rasterWarning);
-        }
+        info.lines = [];
+        continue;
+      }
+
+      if (cls.decision !== "hybrid") {
         rasterizedPages += 1;
         lowConfidencePages.add(pageNum);
         info.lines = [];
         continue;
       }
+    } else if (
+      cls.decision === "raster_fallback" ||
+      cls.classification === "scanned" ||
+      cls.classification === "unreadable" ||
+      (cls.needsOcr && cls.decision !== "hybrid")
+    ) {
+      if (info.rasterWarning && !warnings.includes(info.rasterWarning)) {
+        warnings.push(info.rasterWarning);
+      }
+      rasterizedPages += 1;
+      lowConfidencePages.add(pageNum);
+      info.lines = [];
+      info.images.length = 0;
+      continue;
     }
 
     const edgeCleaned = filterRunningEdges(

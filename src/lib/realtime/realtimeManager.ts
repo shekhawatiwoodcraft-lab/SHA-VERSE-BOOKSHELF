@@ -630,6 +630,14 @@ class RealtimeSyncManager {
         )
         .on(
           "postgres_changes",
+          { event: "*", schema: "public", table: "user_roles", filter: `user_id=eq.${userId}` },
+          () => {
+            void this.queryClient?.invalidateQueries({ queryKey: ["app-owner-check"] });
+            void this.queryClient?.invalidateQueries({ queryKey: ["admin-users-roles"] });
+          },
+        )
+        .on(
+          "postgres_changes",
           { event: "*", schema: "public", table: "app_promotion_views", filter: `viewer_id=eq.${userId}` },
           (payload) => {
             const row = (payload.eventType === "DELETE" ? payload.old : payload.new) as
@@ -670,7 +678,8 @@ class RealtimeSyncManager {
           { event: "*", schema: "public", table: "user_roles" },
           () => {
             void this.queryClient?.invalidateQueries({ queryKey: ["admin-users-roles"] });
-            void this.queryClient?.invalidateQueries({ queryKey: ["app-owner"] });
+            void this.queryClient?.invalidateQueries({ queryKey: ["app-owner-check"] });
+            void this.queryClient?.invalidateQueries({ queryKey: ["admin-audit-logs"] });
           },
         )
         .on(

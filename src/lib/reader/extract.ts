@@ -18,7 +18,8 @@ import type {
 } from "./types";
 
 import { FLOW_ALGORITHM_VERSION, REFLOW_MODEL_VERSION } from "./types";
-import { assessPageText, isBoilerplate, isGarbageLine } from "./quality";
+import { assessPageText, filterAndAssessOcrParagraphs, isBoilerplate, isGarbageLine } from "./quality";
+import { normalizeReaderText } from "./sanitize";
 import { verifyAndRepairBookIntegrity } from "./integrity";
 import {
   inferBookOcrLanguage,
@@ -149,6 +150,45 @@ interface PdfPageImageObj {
   height?: number;
   bitmap?: ImageBitmap;
   data?: Uint8ClampedArray;
+}
+
+function detectPageOpSignals(
+  ops: Awaited<ReturnType<pdfjsLib.PDFPageProxy["getOperatorList"]>> | null,
+): { hasInvisibleOcrText: boolean; hasImageOps: boolean } {
+  if (!ops) return { hasInvisibleOcrText: false, hasImageOps: false };
+  const OPS = pdfjsLib.OPS as Record<string, number>;
+  const imageOps = [OPS.paintImageXObject, OPS.paintJpegXObject, OPS.paintInlineImageXObject].filter(
+    (op) => typeof op === "number",
+  );
+  const textShowOps = [
+    OPS.showText,
+    OPS.showSpacedText,
+    OPS.nextLineShowText,
+    OPS.nextLineSetSpacingShowText,
+  ].filter((op) => typeof op === "number");
+
+  let textMode = 0;
+  let hasInvisibleOcrText = false;
+  let hasImageOps = false;
+  const stack: number[] = [];
+
+  for (let i = 0; i < ops.fnArray.length; i++) {
+    const fn = ops.fnArray[i];
+    const args = ops.argsArray[i];
+    if (fn === OPS.save) {
+      stack.push(textMode);
+    } else if (fn === OPS.restore) {
+      if (stack.length > 0) textMode = stack.pop()!;
+    } else if (fn === OPS.setTextRenderingMode && Array.isArray(args)) {
+      textMode = Number(args[0] ?? 0);
+    } else if (textShowOps.includes(fn)) {
+      if (textMode === 3) hasInvisibleOcrText = true;
+    } else if (imageOps.includes(fn)) {
+      hasImageOps = true;
+    }
+    if (hasInvisibleOcrText && hasImageOps) break;
+  }
+  return { hasInvisibleOcrText, hasImageOps };
 }
 
 async function extractPageImages(
@@ -306,14 +346,15 @@ async function extractPageImages(
   return blocks;
 }
 
-/** Render a page to a Blob (used as fallback for scanned / corrupt-font pages). */
+/** Render a page to a Blob (used for high-clarity OCR and fallback for scanned / corrupt-font pages). */
 async function renderPageToBlob(
   page: pdfjsLib.PDFPageProxy,
-  targetWidth = 1400,
+  targetWidth = 1800,
 ): Promise<{ blob: Blob; width: number; height: number; isMostlyBlank: boolean } | null> {
   if (typeof document === "undefined") return null;
   const base = page.getViewport({ scale: 1 });
-  const scale = Math.min(2.4, Math.max(1, targetWidth / base.width));
+  const maxHeightScale = 2600 / Math.max(1, base.height);
+  const scale = Math.min(2.6, maxHeightScale, Math.max(1.2, targetWidth / Math.max(1, base.width)));
   const viewport = page.getViewport({ scale });
   const canvas = document.createElement("canvas");
   canvas.width = Math.floor(viewport.width);
@@ -357,6 +398,7 @@ export async function* extractReflowBook(
     url,
     cMapUrl: `https://cdn.jsdelivr.net/npm/pdfjs-dist@${pdfjsLib.version}/cmaps/`,
     cMapPacked: true,
+    standardFontDataUrl: `https://cdn.jsdelivr.net/npm/pdfjs-dist@${pdfjsLib.version}/standard_fonts/`,
     disableStream: false,
     disableAutoFetch: true,
     rangeChunkSize: 262144,
@@ -528,7 +570,11 @@ export async function* extractReflowBook(
         seenTextSamples.push(lines.map((l) => l.text).join(" ").slice(0, 400));
       }
 
-      const quality = assessPageText(lines.map((l) => l.text));
+      const { hasInvisibleOcrText, hasImageOps } = detectPageOpSignals(pageOps);
+      const quality = assessPageText(
+        lines.map((l) => l.text),
+        { hasInvisibleOcrText, hasFullPageImage: hasImageOps },
+      );
       const startIndex = book.blocks.length;
       const scriptProfile = detectScriptProfile(lines.map((l) => l.text));
 
@@ -540,13 +586,17 @@ export async function* extractReflowBook(
         let recognised = false;
         const blankInteriorPage = Boolean(rendered?.isMostlyBlank && pageNumber > 1);
 
-        // OCR is attempted when no extractable text exists or CMap script is corrupted,
-        // skipping blank flyleafs/endpapers that only carry binding paper grain.
+        // Run fresh high-DPI OCR when no extractable text exists, CMap script is corrupted,
+        // or an embedded Tr=3 hidden OCR layer failed fidelity checks (falling back cleanly to
+        // original page image whenever fresh OCR is still uncertain or fragmented).
         if (
           options.ocr &&
           rendered &&
           !blankInteriorPage &&
-          (quality.reason === "empty" || quality.reason === "broken-script" || quality.reason === "glyph-damage")
+          (quality.reason === "empty" ||
+            quality.reason === "broken-script" ||
+            quality.reason === "glyph-damage" ||
+            quality.reason === "ocr-noise")
         ) {
           try {
             if (!ocrWorker) {
@@ -564,18 +614,20 @@ export async function* extractReflowBook(
               ocrWorker = await createOcrWorker(resolvedOcrLang);
             }
             const ocrRes = await ocrWorker.recognizeDetailed(rendered.blob);
-            const cleanParagraphs = ocrRes.paragraphs
-              .map((p) => ({ ...p, text: p.text.trim() }))
-              .filter((p) => p.text.length >= 2 && !isGarbageLine(p.text) && !isBoilerplate(p.text));
+            const normalizedParagraphs = ocrRes.paragraphs.map((p) => ({
+              ...p,
+              text: normalizeReaderText(p.text),
+            }));
+            const fidelity = filterAndAssessOcrParagraphs(normalizedParagraphs);
 
-            if (cleanParagraphs.length && !assessPageText(cleanParagraphs.map((p) => p.text)).unusable) {
+            if (fidelity.usable && fidelity.paragraphs.length > 0) {
               ocrUsed = true;
               recognised = true;
               meta.ocrPages = (meta.ocrPages ?? 0) + 1;
-              confidenceSum += ocrRes.avgConfidence;
-              if (ocrRes.avgConfidence < 0.65) lowConfidencePages.push(pageNumber);
+              confidenceSum += fidelity.weightedConfidence;
+              if (fidelity.weightedConfidence < 0.78) lowConfidencePages.push(pageNumber);
 
-              for (const item of cleanParagraphs) {
+              for (const item of fidelity.paragraphs) {
                 book.blocks.push({
                   id: nextId(),
                   page: pageNumber,
@@ -583,7 +635,7 @@ export async function* extractReflowBook(
                   text: item.text,
                   dir: isPredominantlyRtl(item.text) ? "rtl" : "ltr",
                   confidence: Number(item.confidence.toFixed(3)),
-                  lowConfidence: item.confidence < 0.65,
+                  lowConfidence: item.confidence < 0.72,
                   ocrEngine: ocrRes.ocrEngine,
                   sourceType: "ocr",
                   bbox: item.bbox,
@@ -598,11 +650,11 @@ export async function* extractReflowBook(
                 hasImages: true,
                 hasTables: false,
                 scriptProfile: ocrRes.language,
-                confidence: ocrRes.avgConfidence,
+                confidence: fidelity.weightedConfidence,
               });
             }
           } catch {
-            /* OCR is best-effort — never output unreliable guesses */
+            /* OCR is best-effort — fall back to crisp Original Page Image rather than unreliable guesses */
           }
         }
 

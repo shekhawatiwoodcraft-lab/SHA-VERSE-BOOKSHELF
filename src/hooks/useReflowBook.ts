@@ -13,6 +13,7 @@ import {
   startPdfProcessingJob,
 } from "@/lib/reader/pdfEngineClient";
 import {
+  FLOW_ALGORITHM_VERSION,
   REFLOW_MODEL_VERSION,
   type Block,
   type ExtractionQualityReport,
@@ -157,6 +158,7 @@ export function useReflowBook({ bookId, url, title, author, enabled, ocr, ocrLan
               doc?.manifest &&
               doc.manifest.status === "completed" &&
               doc.manifest.totalPages > 0 &&
+              doc.manifest.qualityReport?.algorithmVersion === FLOW_ALGORITHM_VERSION &&
               runId === runIdRef.current
             ) {
               let blocks = doc.blocks ?? [];

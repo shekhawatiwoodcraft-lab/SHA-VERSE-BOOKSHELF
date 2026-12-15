@@ -12,16 +12,10 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ArrowLeft, Book, Loader2, Upload } from "lucide-react";
-import { BOOK_PUBLIC_COLUMNS } from "@/lib/constants/bookshelf";
+import { BOOK_CATEGORIES, BOOK_PUBLIC_COLUMNS } from "@/lib/constants/bookshelf";
 import { useSmartBack } from "@/lib/navigation";
 import { realtimeManager } from "@/lib/realtime/realtimeManager";
 import { getSafeReplacedStoragePath, type BookPatch } from "@/lib/realtime/cachePatchers";
-
-const CATEGORIES = [
-  "Fiction", "Self-Help", "Education", "Comic", "Biography",
-  "Science", "Motivational", "Business", "Health", "Travel",
-  "Cooking", "Poetry", "Religion"
-];
 
 interface EditBookRecord {
   id: string;
@@ -310,8 +304,8 @@ const EditBook = () => {
                     <SelectTrigger className="mt-1">
                       <SelectValue />
                     </SelectTrigger>
-                    <SelectContent>
-                      {CATEGORIES.map((cat) => (
+                    <SelectContent className="max-h-[240px]">
+                      {BOOK_CATEGORIES.map((cat) => (
                         <SelectItem key={cat} value={cat}>
                           {cat}
                         </SelectItem>
