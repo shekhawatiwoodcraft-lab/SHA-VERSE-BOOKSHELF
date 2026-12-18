@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { SEO } from "@/components/seo/SEO";
-import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -19,13 +18,20 @@ import { useToast } from "@/components/ui/use-toast";
 import {
   AlertTriangle,
   ArrowLeft,
+  BadgeCheck,
   Loader2,
   Lock,
+  Palette,
   Trash2,
 } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useAppOwner } from "@/hooks/useAppOwner";
+import { useAppTheme } from "@/contexts/AppThemeContext";
+import { useUserVerificationPortal } from "@/hooks/useVerificationSystem";
 import { ThemeSelectorPanel } from "@/components/settings/ThemeSelectorPanel";
+import { SettingsAccordionSection } from "@/components/settings/SettingsAccordionSection";
+import { VerificationTickStorePanel } from "@/components/settings/VerificationTickStorePanel";
+import { VerificationBadge } from "@/components/verification/VerificationBadge";
 import { supabase } from "@/integrations/supabase/client";
 import {
   deleteAuthenticatedUserAccount,
@@ -36,11 +42,20 @@ export default function Settings() {
   const navigate = useNavigate();
   const { user, signOut } = useAuth();
   const { isAppOwner } = useAppOwner();
+  const { activeTheme, themes } = useAppTheme();
+  const { portal } = useUserVerificationPortal();
   const { toast } = useToast();
 
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [updatingPassword, setUpdatingPassword] = useState(false);
+
+  const [openSection, setOpenSection] = useState<
+    "verification" | "themes" | "security" | "lifecycle" | null
+  >(null);
+  const toggleSection = (key: "verification" | "themes" | "security" | "lifecycle") => {
+    setOpenSection((prev) => (prev === key ? null : key));
+  };
 
   const [deactivateOpen, setDeactivateOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -153,44 +168,96 @@ export default function Settings() {
     }
   };
 
+  const effectiveVerif = portal?.effective;
+  const verificationStatusSummary = effectiveVerif?.isPermanentAdmin
+    ? "Admin Golden Tick Active"
+    : effectiveVerif?.isActive
+      ? effectiveVerif.tier === "gold"
+        ? "Golden Tick Active"
+        : "Blue Tick Active"
+      : portal?.requests?.some((r) => r.status === "pending")
+        ? "Pending Review"
+        : "Blue ₹1 · Gold ₹2 / mo";
+
   return (
     <div className="min-h-screen bg-gradient-subtle pb-16">
       <SEO
         title="Account & Settings — Sha-Verse Bookshelf"
-        description="Manage your eye-comfort theme, password, and account settings."
+        description="Manage channel verification ticks, eye-comfort themes, password, and account settings."
         path="/settings"
       />
 
       <header className="sticky top-0 z-40 bg-card/85 backdrop-blur-lg border-b border-border">
-        <div className="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between">
-          <div className="flex items-center gap-3">
+        <div className="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-3 min-w-0">
             <Button variant="ghost" size="icon" onClick={() => navigate("/bookshelf")} aria-label="Back to Bookshelf">
               <ArrowLeft className="w-5 h-5" />
             </Button>
-            <div>
-              <h1 className="text-lg sm:text-xl font-bold">Account &amp; Settings</h1>
-              <p className="text-xs text-muted-foreground">{user?.email || user?.phone}</p>
+            <div className="min-w-0">
+              <h1 className="text-lg sm:text-xl font-bold truncate">Account &amp; Settings</h1>
+              <p className="text-xs text-muted-foreground truncate">{user?.email || user?.phone}</p>
             </div>
           </div>
-          {isAppOwner && (
-            <Button variant="outline" size="sm" onClick={() => navigate("/dashboard")}>
-              Workspace
-            </Button>
-          )}
+          <div className="flex items-center gap-2 shrink-0">
+            {isAppOwner && (
+              <>
+                <Button variant="outline" size="sm" onClick={() => navigate("/admin?tab=verification")} className="hidden sm:inline-flex">
+                  Admin Panel
+                </Button>
+                <Button variant="outline" size="sm" onClick={() => navigate("/dashboard")}>
+                  Workspace
+                </Button>
+              </>
+            )}
+          </div>
         </div>
       </header>
 
-      <main className="max-w-4xl mx-auto px-4 py-6 space-y-6">
-        {/* Background & Eye-Comfort Theme Studio (30 Themes) */}
-        <ThemeSelectorPanel />
+      <main className="max-w-4xl mx-auto px-4 py-6 space-y-4">
+        {/* All Account & Settings sections start CLOSED by default; only one section opens at a time */}
+        <SettingsAccordionSection
+          testId="settings-section-verification"
+          title="Verification & Promotion Plans"
+          subtitle="Blue Tick (₹1/mo · 6h logo promo) or Golden Tick (₹2/mo · 12h logo promo)"
+          statusLabel={verificationStatusSummary}
+          isOpen={openSection === "verification"}
+          onToggle={() => toggleSection("verification")}
+          icon={
+            effectiveVerif?.tier && effectiveVerif.tier !== "none" ? (
+              <VerificationBadge
+                tier={effectiveVerif.tier}
+                isPermanentAdmin={effectiveVerif.isPermanentAdmin}
+                size="md"
+              />
+            ) : (
+              <BadgeCheck className="w-5 h-5 text-sky-500" />
+            )
+          }
+        >
+          <VerificationTickStorePanel />
+        </SettingsAccordionSection>
 
-        {/* Security / Change Password */}
-        <Card className="p-5 space-y-4">
-          <h2 className="text-base font-semibold flex items-center gap-2">
-            <Lock className="w-4 h-4 text-primary" />
-            Security &amp; Password
-          </h2>
-          <form onSubmit={handleChangePassword} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <SettingsAccordionSection
+          testId="settings-section-themes"
+          title="Background & Eye-Comfort Themes"
+          subtitle={`Choose any matte paper, nature pastel, dim dusk, or dark theme (${themes.length} Themes)`}
+          statusLabel={activeTheme.name}
+          isOpen={openSection === "themes"}
+          onToggle={() => toggleSection("themes")}
+          icon={<Palette className="w-5 h-5 text-primary" />}
+        >
+          <ThemeSelectorPanel embedded />
+        </SettingsAccordionSection>
+
+        <SettingsAccordionSection
+          testId="settings-section-security"
+          title="Security & Password"
+          subtitle="Update your account sign-in password"
+          isOpen={openSection === "security"}
+          onToggle={() => toggleSection("security")}
+          icon={<Lock className="w-5 h-5 text-primary" />}
+        >
+          <form onSubmit={handleChangePassword} className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
             <div className="space-y-1.5">
               <Label htmlFor="settings-new-pass">New Password</Label>
               <Input
@@ -221,33 +288,39 @@ export default function Settings() {
               </Button>
             </div>
           </form>
-        </Card>
+        </SettingsAccordionSection>
 
-        {/* Account Lifecycle */}
-        <Card className="p-5 border-destructive/40 space-y-4">
-          <h2 className="text-base font-semibold text-destructive flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4" />
-            Account Lifecycle (Deactivate / Delete)
-          </h2>
-          <p className="text-xs sm:text-sm text-muted-foreground">
-            Deactivating pauses your profile until your next login. Permanent deletion removes your profile, shelves, and personal data permanently.
-          </p>
-          <div className="flex flex-wrap gap-3">
-            <Button type="button" variant="outline" onClick={() => setDeactivateOpen(true)}>
-              Deactivate Account
-            </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              onClick={handleOpenDeleteDialog}
-              className="gap-1.5"
-              data-testid="open-delete-account-btn"
-            >
-              <Trash2 className="w-4 h-4" />
-              Delete Account Permanently
-            </Button>
+        <SettingsAccordionSection
+          testId="settings-section-lifecycle"
+          title="Account Lifecycle (Deactivate / Delete)"
+          subtitle="Pause your profile temporarily or permanently erase your account"
+          isOpen={openSection === "lifecycle"}
+          onToggle={() => toggleSection("lifecycle")}
+          borderClassName="border-destructive/40"
+          titleClassName="text-destructive"
+          icon={<AlertTriangle className="w-5 h-5 text-destructive" />}
+        >
+          <div className="space-y-4 pt-2">
+            <p className="text-xs sm:text-sm text-muted-foreground">
+              Deactivating pauses your profile until your next login. Permanent deletion removes your profile, shelves, and personal data permanently.
+            </p>
+            <div className="flex flex-wrap gap-3">
+              <Button type="button" variant="outline" onClick={() => setDeactivateOpen(true)}>
+                Deactivate Account
+              </Button>
+              <Button
+                type="button"
+                variant="destructive"
+                onClick={handleOpenDeleteDialog}
+                className="gap-1.5"
+                data-testid="open-delete-account-btn"
+              >
+                <Trash2 className="w-4 h-4" />
+                Delete Account Permanently
+              </Button>
+            </div>
           </div>
-        </Card>
+        </SettingsAccordionSection>
       </main>
 
       <AlertDialog open={deactivateOpen} onOpenChange={setDeactivateOpen}>

@@ -115,7 +115,11 @@ export default function LibraryDashboard() {
     [ws.books, ws.shelves, ws.progressRows],
   );
 
-  const unreadNotifications = ws.notifications.filter((n) => !n.is_read).length;
+  const visibleNotifications = useMemo(
+    () => ws.notifications.filter((n) => isAppOwner || n.category !== "admin_verification"),
+    [ws.notifications, isAppOwner],
+  );
+  const unreadNotifications = visibleNotifications.filter((n) => !n.is_read).length;
 
   const bookMap = useMemo(() => {
     const map = new Map<string, WorkspaceBookItem>();
@@ -989,23 +993,36 @@ export default function LibraryDashboard() {
               )}
             </div>
             <div className="space-y-2">
-              {ws.notifications.map((n) => (
-                <Card key={n.id} className={`p-4 flex items-start justify-between gap-3 ${!n.is_read ? "border-primary/40 bg-primary/5" : ""}`}>
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold text-sm">{n.title}</span>
-                      <Badge variant="outline" className="text-[10px]">{n.category}</Badge>
+              {visibleNotifications.map((n) => {
+                const safeActionUrl = n.action_url && n.action_url.startsWith("/") ? n.action_url : null;
+                return (
+                  <Card key={n.id} className={`p-4 flex items-start justify-between gap-3 ${!n.is_read ? "border-primary/40 bg-primary/5" : ""}`}>
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-semibold text-sm">{n.title}</span>
+                        <Badge variant="outline" className="text-[10px]">{n.category}</Badge>
+                      </div>
+                      <p className="text-xs text-muted-foreground">{n.message}</p>
+                      {safeActionUrl && (
+                        <Button
+                          size="sm"
+                          variant="link"
+                          className="h-auto p-0 text-xs"
+                          onClick={() => navigate(safeActionUrl)}
+                        >
+                          Open Details →
+                        </Button>
+                      )}
                     </div>
-                    <p className="text-xs text-muted-foreground">{n.message}</p>
-                  </div>
-                  {!n.is_read && (
-                    <Button size="sm" variant="ghost" onClick={() => ws.markNotificationRead.mutate(n.id)}>
-                      Mark Read
-                    </Button>
-                  )}
-                </Card>
-              ))}
-              {ws.notifications.length === 0 && (
+                    {!n.is_read && (
+                      <Button size="sm" variant="ghost" className="shrink-0" onClick={() => ws.markNotificationRead.mutate(n.id)}>
+                        Mark Read
+                      </Button>
+                    )}
+                  </Card>
+                );
+              })}
+              {visibleNotifications.length === 0 && (
                 <Card className="p-6 text-center text-sm text-muted-foreground">
                   You are all caught up — no unread notifications.
                 </Card>

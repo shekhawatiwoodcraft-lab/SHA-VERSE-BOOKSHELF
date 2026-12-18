@@ -14,7 +14,7 @@ export interface AccountDeletionRouteDeps {
 
 const STORAGE_BUCKETS = ["avatars", "books"] as const;
 
-async function cleanupUserStorageWithAdminKey(params: {
+export async function cleanupUserStorageWithAdminKey(params: {
   supabaseUrl: string;
   serviceKey: string;
   userId: string;
@@ -72,7 +72,7 @@ async function cleanupUserStorageWithAdminKey(params: {
   }
 }
 
-async function cleanupUserTablesWithAdminKey(params: {
+export async function cleanupUserTablesWithAdminKey(params: {
   supabaseUrl: string;
   serviceKey: string;
   userId: string;

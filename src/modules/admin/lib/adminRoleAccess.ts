@@ -1,6 +1,7 @@
 import { isOwnerEmail } from "@/modules/bookshelf/lib/uploadAccess";
 
 export type AppRole = "admin" | "moderator" | "user";
+export type AdminUserFilter = "all" | AppRole | "banned";
 
 export interface AdminManagedUser {
   user_id: string;
@@ -10,6 +11,9 @@ export interface AdminManagedUser {
   avatar_url: string | null;
   provider: string | null;
   is_deactivated: boolean;
+  is_banned?: boolean;
+  banned_at?: string | null;
+  ban_reason?: string | null;
   created_at: string;
   is_root_owner?: boolean;
   roles: string[];
@@ -99,6 +103,72 @@ export function canAssignRoleTransition(params: {
   return { allowed: true };
 }
 
+export function canBanOrUnbanUser(params: {
+  actorUserId?: string | null;
+  targetUserId?: string | null;
+  targetEmail?: string | null;
+  targetIsRootOwner?: boolean | null;
+  banned: boolean;
+}): RoleTransitionCheck {
+  if (!params.targetUserId) {
+    return { allowed: false, reason: "Target user ID is required." };
+  }
+
+  if (
+    params.banned &&
+    isRootOwnerAccount({
+      email: params.targetEmail,
+      isRootOwner: params.targetIsRootOwner,
+    })
+  ) {
+    return {
+      allowed: false,
+      reason: "Root App Owner account is permanently protected and cannot be banned.",
+    };
+  }
+
+  if (params.banned && params.actorUserId && params.actorUserId === params.targetUserId) {
+    return {
+      allowed: false,
+      reason: "You cannot ban your own active administrator account.",
+    };
+  }
+
+  return { allowed: true };
+}
+
+export function canDeleteUserAccountByAdmin(params: {
+  actorUserId?: string | null;
+  targetUserId?: string | null;
+  targetEmail?: string | null;
+  targetIsRootOwner?: boolean | null;
+}): RoleTransitionCheck {
+  if (!params.targetUserId) {
+    return { allowed: false, reason: "Target user ID is required." };
+  }
+
+  if (
+    isRootOwnerAccount({
+      email: params.targetEmail,
+      isRootOwner: params.targetIsRootOwner,
+    })
+  ) {
+    return {
+      allowed: false,
+      reason: "Root App Owner account cannot be deleted from Admin Panel.",
+    };
+  }
+
+  if (params.actorUserId && params.actorUserId === params.targetUserId) {
+    return {
+      allowed: false,
+      reason: "You cannot delete your own active session from Admin Panel. Use Settings to close your account.",
+    };
+  }
+
+  return { allowed: true };
+}
+
 export function getRoleDisplayLabel(params: {
   roles?: string[] | null;
   email?: string | null;
@@ -116,7 +186,7 @@ export function getRoleDisplayLabel(params: {
 export function filterAdminUsers(
   users: AdminManagedUser[],
   searchQuery: string,
-  roleFilter: "all" | AppRole = "all",
+  filter: AdminUserFilter = "all",
 ): AdminManagedUser[] {
   const q = searchQuery.trim().toLowerCase();
   return users.filter((user) => {
@@ -125,7 +195,9 @@ export function filterAdminUsers(
       email: user.email,
       isRootOwner: user.is_root_owner,
     });
-    if (roleFilter !== "all" && primaryRole !== roleFilter) {
+    if (filter === "banned") {
+      if (!user.is_banned) return false;
+    } else if (filter !== "all" && primaryRole !== filter) {
       return false;
     }
     if (!q) return true;
@@ -134,6 +206,8 @@ export function filterAdminUsers(
       user.username,
       user.email || "",
       user.user_id,
+      user.is_banned ? "banned" : "",
+      user.ban_reason || "",
       getRoleDisplayLabel({
         roles: user.roles,
         email: user.email,
@@ -149,12 +223,15 @@ export function summarizeRoleCounts(users: AdminManagedUser[]): {
   admins: number;
   moderators: number;
   standardUsers: number;
+  banned: number;
 } {
   let admins = 0;
   let moderators = 0;
   let standardUsers = 0;
+  let banned = 0;
 
   for (const user of users) {
+    if (user.is_banned) banned += 1;
     const role = resolvePrimaryRole({
       roles: user.roles,
       email: user.email,
@@ -170,5 +247,6 @@ export function summarizeRoleCounts(users: AdminManagedUser[]): {
     admins,
     moderators,
     standardUsers,
+    banned,
   };
 }

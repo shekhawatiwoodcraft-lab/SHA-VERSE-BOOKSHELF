@@ -87,9 +87,24 @@ const Auth = () => {
     if (user && authMethod !== "reset-password") navigate("/", { replace: true });
   }, [user, navigate, authMethod]);
 
-  // Surface any OAuth redirect errors (e.g. Google Consent Screen testing mode / DB trigger errors)
+  // Surface any OAuth redirect errors or real-time admin ban/deletion notice
   useEffect(() => {
     if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("banned") === "1") {
+      const msg = "Your account has been banned by a platform administrator. Contact support if you believe this is a mistake.";
+      setAuthErrorBanner(msg);
+      toast({ title: "Account Banned", description: msg, variant: "destructive" });
+      window.history.replaceState({}, document.title, window.location.pathname);
+      return;
+    }
+    if (params.get("deleted") === "1") {
+      const msg = "This account was permanently deleted by a platform administrator.";
+      setAuthErrorBanner(msg);
+      toast({ title: "Account Deleted", description: msg, variant: "destructive" });
+      window.history.replaceState({}, document.title, window.location.pathname);
+      return;
+    }
     const oauthErr = extractOAuthErrorFromLocation(window.location.search, window.location.hash);
     if (oauthErr) {
       setAuthErrorBanner(oauthErr);

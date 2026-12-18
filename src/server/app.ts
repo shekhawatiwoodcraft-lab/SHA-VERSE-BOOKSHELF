@@ -36,6 +36,7 @@ import { BookOptimizationManager } from "../lib/compression/optimizationManager"
 import { registerCompressionRoutes } from "../lib/compression/optimizationRoutes";
 import { registerAccountDeletionRoutes } from "../lib/account/deleteAccountServer";
 import { registerAdminRoutes } from "../lib/admin/adminRoutes";
+import { registerVerificationRoutes } from "../lib/verification/verificationRoutes";
 
 const PORT = Number(process.env.PORT || 3000);
 const SUPABASE_ENABLED = true;
@@ -613,7 +614,14 @@ function normalizeVoice(v?: string): GeminiPrebuiltVoiceId {
 
 export async function startServer() {
   const app = express();
-  app.use(express.json({ limit: "2mb" }));
+  app.use(
+    express.json({
+      limit: "2mb",
+      verify: (req, _res, buf) => {
+        (req as Request & { rawBody?: Buffer }).rawBody = buf;
+      },
+    }),
+  );
 
   // Explicit CORS allowlist for Capacitor WebView (https://localhost, capacitor://localhost)
   // and configured APP_URL / CORS_ALLOWED_ORIGINS — never uses wildcard * on API endpoints.
@@ -627,7 +635,7 @@ export async function startServer() {
     if (allowedOrigin) {
       res.setHeader("Access-Control-Allow-Origin", allowedOrigin);
       res.setHeader("Access-Control-Allow-Credentials", "true");
-      res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
       res.setHeader(
         "Access-Control-Allow-Headers",
         "Content-Type, Authorization, X-Requested-With, x-sv-device-token",
@@ -720,6 +728,20 @@ export async function startServer() {
     supabaseUrl: SUPABASE_URL,
     supabaseAnonKey: SUPABASE_ANON_KEY,
     supabaseSecretKey,
+  });
+
+  registerVerificationRoutes(app, {
+    verifyStrictAuth,
+    checkRateLimit,
+    getAllowedOrigins: () =>
+      getAllowedCorsOrigins(process.env.APP_URL, process.env.CORS_ALLOWED_ORIGINS),
+    supabaseUrl: SUPABASE_URL,
+    supabaseAnonKey: SUPABASE_ANON_KEY,
+    supabaseSecretKey,
+    razorpayKeyId: process.env.RAZORPAY_KEY_ID?.trim() || "",
+    razorpayKeySecret: process.env.RAZORPAY_KEY_SECRET?.trim() || "",
+    razorpayWebhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET?.trim() || "",
+    razorpayxAccountNumber: process.env.RAZORPAYX_ACCOUNT_NUMBER?.trim() || "",
   });
 
   // AI service health & capability advertisement (no secrets exposed)

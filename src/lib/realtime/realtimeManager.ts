@@ -332,6 +332,9 @@ class RealtimeSyncManager {
           "admin-platform-stats",
           "channel-analytics-raw",
           "book-analytics-raw",
+          "verification-portal",
+          "admin-verification-overview",
+          "verified-channels-directory",
         ].includes(key0);
       },
     });
@@ -426,6 +429,14 @@ class RealtimeSyncManager {
           () => {
             void this.queryClient?.invalidateQueries({ queryKey: ["bookshelf-header-ads"] });
             void this.queryClient?.invalidateQueries({ queryKey: ["admin-bookshelf-header-ads"] });
+          },
+        )
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "platform_payment_settings" },
+          () => {
+            void this.queryClient?.invalidateQueries({ queryKey: ["verification-portal"] });
+            void this.queryClient?.invalidateQueries({ queryKey: ["admin-verification-overview"] });
           },
         );
       return;
@@ -634,6 +645,73 @@ class RealtimeSyncManager {
           () => {
             void this.queryClient?.invalidateQueries({ queryKey: ["app-owner-check"] });
             void this.queryClient?.invalidateQueries({ queryKey: ["admin-users-roles"] });
+            void this.queryClient?.invalidateQueries({ queryKey: ["verified-channels-directory"] });
+            void this.queryClient?.invalidateQueries({ queryKey: ["verification-portal"] });
+          },
+        )
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "verification_requests", filter: `user_id=eq.${userId}` },
+          () => {
+            void this.queryClient?.invalidateQueries({ queryKey: ["verification-portal"] });
+            void this.queryClient?.invalidateQueries({ queryKey: ["verified-channels-directory"] });
+            void this.queryClient?.invalidateQueries({ queryKey: ["channels"] });
+            void this.queryClient?.invalidateQueries({ queryKey: ["author-channel"] });
+          },
+        )
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "logo_status_requests", filter: `user_id=eq.${userId}` },
+          () => {
+            void this.queryClient?.invalidateQueries({ queryKey: ["verification-portal"] });
+            void this.queryClient?.invalidateQueries({ queryKey: ["app-promotions"] });
+          },
+        )
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "verification_purchases", filter: `user_id=eq.${userId}` },
+          () => {
+            void this.queryClient?.invalidateQueries({ queryKey: ["verification-portal"] });
+            void this.queryClient?.invalidateQueries({ queryKey: ["verified-channels-directory"] });
+          },
+        )
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "verification_subscriptions", filter: `user_id=eq.${userId}` },
+          () => {
+            void this.queryClient?.invalidateQueries({ queryKey: ["verification-portal"] });
+            void this.queryClient?.invalidateQueries({ queryKey: ["verified-channels-directory"] });
+            void this.queryClient?.invalidateQueries({ queryKey: ["channels"] });
+            void this.queryClient?.invalidateQueries({ queryKey: ["author-channel"] });
+          },
+        )
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "verification_promotions", filter: `user_id=eq.${userId}` },
+          () => {
+            void this.queryClient?.invalidateQueries({ queryKey: ["verification-portal"] });
+            void this.queryClient?.invalidateQueries({ queryKey: ["app-promotions"] });
+          },
+        )
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "verification_promotion_queue" },
+          () => {
+            void this.queryClient?.invalidateQueries({ queryKey: ["verification-portal"] });
+          },
+        )
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "verification_usage_quotas", filter: `user_id=eq.${userId}` },
+          () => {
+            void this.queryClient?.invalidateQueries({ queryKey: ["verification-portal"] });
+          },
+        )
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "verification_refunds", filter: `user_id=eq.${userId}` },
+          () => {
+            void this.queryClient?.invalidateQueries({ queryKey: ["verification-portal"] });
           },
         )
         .on(
@@ -684,8 +762,97 @@ class RealtimeSyncManager {
         )
         .on(
           "postgres_changes",
+          { event: "*", schema: "public", table: "profiles" },
+          (payload) => {
+            if (payload.eventType === "INSERT" || payload.eventType === "DELETE") {
+              void this.queryClient?.invalidateQueries({ queryKey: ["admin-users-roles"] });
+              void this.queryClient?.invalidateQueries({ queryKey: ["admin-platform-stats"] });
+            } else {
+              this.handleProfileRealtime(payload as RealtimePostgresChangesPayload<Record<string, unknown>>);
+            }
+          },
+        )
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "user_sessions" },
+          () => {
+            void this.queryClient?.invalidateQueries({ queryKey: ["admin-platform-stats"] });
+          },
+        )
+        .on(
+          "postgres_changes",
           { event: "*", schema: "public", table: "app_promotion_views" },
           () => this.handlePromotionViewsRealtime(),
+        )
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "verification_requests" },
+          () => {
+            void this.queryClient?.invalidateQueries({ queryKey: ["admin-verification-overview"] });
+            void this.queryClient?.invalidateQueries({ queryKey: ["verified-channels-directory"] });
+          },
+        )
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "logo_status_requests" },
+          () => {
+            void this.queryClient?.invalidateQueries({ queryKey: ["admin-verification-overview"] });
+            void this.queryClient?.invalidateQueries({ queryKey: ["app-promotions"] });
+          },
+        )
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "platform_payment_settings" },
+          () => {
+            void this.queryClient?.invalidateQueries({ queryKey: ["admin-verification-overview"] });
+            void this.queryClient?.invalidateQueries({ queryKey: ["verification-portal"] });
+          },
+        )
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "verification_purchases" },
+          () => {
+            void this.queryClient?.invalidateQueries({ queryKey: ["admin-verification-overview"] });
+            void this.queryClient?.invalidateQueries({ queryKey: ["verified-channels-directory"] });
+          },
+        )
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "verification_subscriptions" },
+          () => {
+            void this.queryClient?.invalidateQueries({ queryKey: ["admin-verification-overview"] });
+            void this.queryClient?.invalidateQueries({ queryKey: ["verified-channels-directory"] });
+            void this.queryClient?.invalidateQueries({ queryKey: ["channels"] });
+          },
+        )
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "verification_promotions" },
+          () => {
+            void this.queryClient?.invalidateQueries({ queryKey: ["admin-verification-overview"] });
+            void this.queryClient?.invalidateQueries({ queryKey: ["app-promotions"] });
+          },
+        )
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "verification_promotion_queue" },
+          () => {
+            void this.queryClient?.invalidateQueries({ queryKey: ["admin-verification-overview"] });
+          },
+        )
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "verification_refunds" },
+          () => {
+            void this.queryClient?.invalidateQueries({ queryKey: ["admin-verification-overview"] });
+          },
+        )
+        .on(
+          "postgres_changes",
+          { event: "INSERT", schema: "public", table: "verification_audit_logs" },
+          () => {
+            void this.queryClient?.invalidateQueries({ queryKey: ["admin-verification-overview"] });
+          },
         );
     }
   }
@@ -947,6 +1114,8 @@ class RealtimeSyncManager {
     void qc.invalidateQueries({ queryKey: ["channelMetrics", raw.id] });
     void qc.invalidateQueries({ queryKey: ["channel-metrics", raw.id] });
     void qc.invalidateQueries({ queryKey: ["channel-analytics-raw", raw.id] });
+    void qc.invalidateQueries({ queryKey: ["verified-channels-directory"] });
+    void qc.invalidateQueries({ queryKey: ["verification-portal"] });
   }
 
   private handleProfileRealtime(payload: RealtimePostgresChangesPayload<Record<string, unknown>>) {
@@ -995,7 +1164,18 @@ class RealtimeSyncManager {
     });
 
     qc.setQueriesData<
-      { rows: Array<{ user_id: string; display_name?: string; avatar_url?: string | null; is_deactivated?: boolean }>; schemaMissing: boolean } | undefined
+      {
+        rows: Array<{
+          user_id: string;
+          display_name?: string;
+          avatar_url?: string | null;
+          is_deactivated?: boolean;
+          is_banned?: boolean;
+          banned_at?: string | null;
+          ban_reason?: string | null;
+        }>;
+        schemaMissing: boolean;
+      } | undefined
     >({ queryKey: ["admin-users-roles"] }, (prev) => {
       if (!prev?.rows) return prev;
       let changed = false;
@@ -1007,6 +1187,9 @@ class RealtimeSyncManager {
           ...(profile.display_name !== undefined ? { display_name: profile.display_name } : {}),
           ...(profile.avatar_url !== undefined ? { avatar_url: profile.avatar_url } : {}),
           ...(profile.is_deactivated !== undefined ? { is_deactivated: profile.is_deactivated } : {}),
+          ...(profile.is_banned !== undefined ? { is_banned: profile.is_banned } : {}),
+          ...(profile.banned_at !== undefined ? { banned_at: profile.banned_at } : {}),
+          ...(profile.ban_reason !== undefined ? { ban_reason: profile.ban_reason } : {}),
         };
       });
       return changed ? { ...prev, rows } : prev;

@@ -35,11 +35,17 @@ import CommentSection from "./CommentSection";
 import { BannerAd, RewardedAdButton, StickyBannerAd } from "@/components/ads";
 import { useRewardedAd } from "@/hooks/useRewardedAd";
 import { useSmartBack } from "@/lib/navigation";
+import { VerificationBadge } from "@/components/verification/VerificationBadge";
+import {
+  resolveChannelVerificationBadge,
+  useVerifiedChannelsDirectory,
+} from "@/hooks/useVerificationSystem";
 
 const BookDetailPage = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const handleBack = useSmartBack("/bookshelf");
+  const { directory: verificationDir } = useVerifiedChannelsDirectory();
   const [currentPage, setCurrentPage] = useState(1);
   const [totalPages, setTotalPages] = useState(0);
   const [isReading, setIsReading] = useState(false);
@@ -273,7 +279,19 @@ const BookDetailPage = () => {
                           </AvatarFallback>
                         </Avatar>
                         <div className="flex-1 min-w-0">
-                          <p className="font-medium">{book.channel.name}</p>
+                          <p className="font-medium flex items-center gap-1.5">
+                            <span className="truncate">{book.channel.name}</span>
+                            <VerificationBadge
+                              {...resolveChannelVerificationBadge(verificationDir, {
+                                channelId: book.channel.id,
+                                userId: book.channel.user_id,
+                                verificationTier: (book.channel as { verification_tier?: string | null }).verification_tier,
+                                verificationExpiresAt: (book.channel as { verification_expires_at?: string | null }).verification_expires_at,
+                                verificationIsAdmin: (book.channel as { verification_is_admin?: boolean | null }).verification_is_admin,
+                              })}
+                              size="sm"
+                            />
+                          </p>
                           <p className="text-sm text-muted-foreground">
                             {formatCount(book.channel.subscribers_count ?? 0)} subscribers
                           </p>

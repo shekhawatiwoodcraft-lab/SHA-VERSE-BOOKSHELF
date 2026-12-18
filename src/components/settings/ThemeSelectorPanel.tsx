@@ -11,7 +11,7 @@ import {
 } from "@/lib/theme/appThemes";
 import { cn } from "@/lib/utils";
 
-export function ThemeSelectorPanel() {
+export function ThemeSelectorPanel({ embedded = false }: { embedded?: boolean }) {
   const {
     themes,
     activeTheme,
@@ -53,9 +53,13 @@ export function ThemeSelectorPanel() {
   };
 
   const isSystemDefault = activeThemeId === SYSTEM_DEFAULT_THEME_ID;
+  const Wrapper = embedded ? "div" : Card;
 
   return (
-    <Card className="p-4 sm:p-6 space-y-5" data-testid="theme-selector-panel">
+    <Wrapper
+      className={embedded ? "space-y-5 pt-2" : "p-4 sm:p-6 space-y-5"}
+      data-testid="theme-selector-panel"
+    >
       {/* Header & Active Theme Summary */}
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
         <div className="space-y-1">
@@ -226,6 +230,6 @@ export function ThemeSelectorPanel() {
           );
         })}
       </div>
-    </Card>
+    </Wrapper>
   );
 }

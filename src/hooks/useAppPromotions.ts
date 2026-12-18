@@ -35,6 +35,11 @@ export interface AppPromotion {
   views_count: number;
   created_at: string;
   expires_at: string;
+  source_type?: 'admin' | 'verified_subscriber' | string | null;
+  source_channel_id?: string | null;
+  source_channel_name?: string | null;
+  source_verification_tier?: 'blue' | 'gold' | 'none' | string | null;
+  verification_promotion_id?: string | null;
 }
 
 export interface CreatePromotionBatchInput {

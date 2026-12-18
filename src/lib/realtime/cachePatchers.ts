@@ -11,6 +11,9 @@ export interface PublicProfilePatch {
   cover_url?: string | null;
   is_verified?: boolean;
   is_deactivated?: boolean;
+  is_banned?: boolean;
+  banned_at?: string | null;
+  ban_reason?: string | null;
   updated_at?: string | null;
 }
 
@@ -137,6 +140,9 @@ export function sanitizePublicProfile(
   if (raw.cover_url === null || typeof raw.cover_url === "string") patch.cover_url = raw.cover_url;
   if (typeof raw.is_verified === "boolean") patch.is_verified = raw.is_verified;
   if (typeof raw.is_deactivated === "boolean") patch.is_deactivated = raw.is_deactivated;
+  if (typeof raw.is_banned === "boolean") patch.is_banned = raw.is_banned;
+  if (raw.banned_at === null || typeof raw.banned_at === "string") patch.banned_at = raw.banned_at;
+  if (raw.ban_reason === null || typeof raw.ban_reason === "string") patch.ban_reason = raw.ban_reason;
   if (raw.updated_at === null || typeof raw.updated_at === "string") {
     patch.updated_at = raw.updated_at as string | null;
   }

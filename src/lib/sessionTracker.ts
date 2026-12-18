@@ -54,14 +54,23 @@ export async function registerCurrentSession(): Promise<void> {
       p_user_agent: ua.slice(0, 500),
     });
 
-    // Reactivate account if previously deactivated (logging in reactivates)
+    // Reactivate voluntarily deactivated account (never unban banned accounts)
     const { data: { user } } = await supabase.auth.getUser();
     if (user) {
-      await supabase
+      const { error: reactivateErr } = await supabase
         .from('profiles')
         .update({ is_deactivated: false, deactivated_at: null } as never)
         .eq('id', user.id)
-        .eq('is_deactivated', true);
+        .eq('is_deactivated', true)
+        .eq('is_banned', false);
+
+      if (reactivateErr && /is_banned/i.test(reactivateErr.message || '')) {
+        await supabase
+          .from('profiles')
+          .update({ is_deactivated: false, deactivated_at: null } as never)
+          .eq('id', user.id)
+          .eq('is_deactivated', true);
+      }
     }
   } catch (err) {
     console.warn('[sessionTracker] Failed to register session:', err);

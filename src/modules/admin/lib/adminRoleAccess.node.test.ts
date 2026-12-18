@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { APP_OWNER_EMAIL } from "../../bookshelf/lib/uploadAccess";
 import {
   canAssignRoleTransition,
+  canBanOrUnbanUser,
+  canDeleteUserAccountByAdmin,
   filterAdminUsers,
   getRoleDisplayLabel,
   isRootOwnerAccount,
@@ -22,6 +24,7 @@ const SAMPLE_USERS: AdminManagedUser[] = [
     avatar_url: null,
     provider: "google",
     is_deactivated: false,
+    is_banned: false,
     created_at: "2026-01-01T00:00:00Z",
     is_root_owner: true,
     roles: ["admin"],
@@ -34,6 +37,7 @@ const SAMPLE_USERS: AdminManagedUser[] = [
     avatar_url: null,
     provider: "email",
     is_deactivated: false,
+    is_banned: false,
     created_at: "2026-02-01T00:00:00Z",
     roles: ["admin"],
   },
@@ -45,6 +49,7 @@ const SAMPLE_USERS: AdminManagedUser[] = [
     avatar_url: null,
     provider: "google",
     is_deactivated: false,
+    is_banned: false,
     created_at: "2026-03-01T00:00:00Z",
     roles: ["moderator"],
   },
@@ -56,6 +61,8 @@ const SAMPLE_USERS: AdminManagedUser[] = [
     avatar_url: null,
     provider: "email",
     is_deactivated: false,
+    is_banned: true,
+    ban_reason: "Spam links",
     created_at: "2026-04-01T00:00:00Z",
     roles: ["user"],
   },
@@ -81,8 +88,7 @@ test("isRootOwnerAccount and resolvePrimaryRole always prioritize root owner and
   assert.equal(resolvePrimaryRole({ roles: [] }), "user");
 });
 
-test("canAssignRoleTransition protects root owner and blocks self-demotion while allowing delegating admin to anyone else", () => {
-  // Root owner cannot be demoted
+test("canAssignRoleTransition protects root owner and blocks self-demotion while allowing delegating admin/moderator to anyone else", () => {
   const demoteRoot = canAssignRoleTransition({
     actorUserId: "admin-2",
     targetUserId: "owner-1",
@@ -92,7 +98,6 @@ test("canAssignRoleTransition protects root owner and blocks self-demotion while
   });
   assert.equal(demoteRoot.allowed, false);
 
-  // Admin cannot demote themselves
   const selfDemote = canAssignRoleTransition({
     actorUserId: "admin-2",
     targetUserId: "admin-2",
@@ -101,39 +106,103 @@ test("canAssignRoleTransition protects root owner and blocks self-demotion while
   });
   assert.equal(selfDemote.allowed, false);
 
-  // Admin CAN promote any standard user to App Admin
-  const promoteUser = canAssignRoleTransition({
+  const promoteUserToAdmin = canAssignRoleTransition({
     actorUserId: "owner-1",
     targetUserId: "user-1",
     targetEmail: "rahul@example.com",
     nextRole: "admin",
   });
-  assert.equal(promoteUser.allowed, true);
+  assert.equal(promoteUserToAdmin.allowed, true);
 
-  // Delegated App Admin CAN promote another user or revoke a non-owner admin
-  const delegatedPromote = canAssignRoleTransition({
+  const promoteUserToModerator = canAssignRoleTransition({
     actorUserId: "admin-2",
     targetUserId: "user-1",
     targetEmail: "rahul@example.com",
-    nextRole: "admin",
+    nextRole: "moderator",
   });
-  assert.equal(delegatedPromote.allowed, true);
-
-  const revokeOtherAdmin = canAssignRoleTransition({
-    actorUserId: "owner-1",
-    targetUserId: "admin-2",
-    targetEmail: "arjun@example.com",
-    nextRole: "user",
-  });
-  assert.equal(revokeOtherAdmin.allowed, true);
+  assert.equal(promoteUserToModerator.allowed, true);
 });
 
-test("filterAdminUsers searches across email, display name, username, and role filter", () => {
+test("canBanOrUnbanUser protects root owner and self, allows banning and unbanning any other user", () => {
+  assert.equal(
+    canBanOrUnbanUser({
+      actorUserId: "admin-2",
+      targetUserId: "owner-1",
+      targetEmail: APP_OWNER_EMAIL,
+      targetIsRootOwner: true,
+      banned: true,
+    }).allowed,
+    false,
+  );
+
+  assert.equal(
+    canBanOrUnbanUser({
+      actorUserId: "admin-2",
+      targetUserId: "admin-2",
+      targetEmail: "arjun@example.com",
+      banned: true,
+    }).allowed,
+    false,
+  );
+
+  assert.equal(
+    canBanOrUnbanUser({
+      actorUserId: "owner-1",
+      targetUserId: "user-1",
+      targetEmail: "rahul@example.com",
+      banned: true,
+    }).allowed,
+    true,
+  );
+
+  assert.equal(
+    canBanOrUnbanUser({
+      actorUserId: "owner-1",
+      targetUserId: "user-1",
+      targetEmail: "rahul@example.com",
+      banned: false,
+    }).allowed,
+    true,
+  );
+});
+
+test("canDeleteUserAccountByAdmin protects root owner and self, allows deleting any other user", () => {
+  assert.equal(
+    canDeleteUserAccountByAdmin({
+      actorUserId: "admin-2",
+      targetUserId: "owner-1",
+      targetEmail: APP_OWNER_EMAIL,
+      targetIsRootOwner: true,
+    }).allowed,
+    false,
+  );
+
+  assert.equal(
+    canDeleteUserAccountByAdmin({
+      actorUserId: "admin-2",
+      targetUserId: "admin-2",
+      targetEmail: "arjun@example.com",
+    }).allowed,
+    false,
+  );
+
+  assert.equal(
+    canDeleteUserAccountByAdmin({
+      actorUserId: "owner-1",
+      targetUserId: "user-1",
+      targetEmail: "rahul@example.com",
+    }).allowed,
+    true,
+  );
+});
+
+test("filterAdminUsers searches across email, name, username, banned filter, and computes role counts", () => {
   assert.equal(filterAdminUsers(SAMPLE_USERS, "rahul@example.com").length, 1);
   assert.equal(filterAdminUsers(SAMPLE_USERS, "sana_mod").length, 1);
   assert.equal(filterAdminUsers(SAMPLE_USERS, "", "admin").length, 2);
   assert.equal(filterAdminUsers(SAMPLE_USERS, "", "moderator").length, 1);
   assert.equal(filterAdminUsers(SAMPLE_USERS, "", "user").length, 1);
+  assert.equal(filterAdminUsers(SAMPLE_USERS, "", "banned").length, 1);
 
   assert.equal(
     getRoleDisplayLabel({ roles: ["admin"], email: APP_OWNER_EMAIL }),
@@ -143,13 +212,12 @@ test("filterAdminUsers searches across email, display name, username, and role f
     getRoleDisplayLabel({ roles: ["admin"], email: "arjun@example.com" }),
     "App Admin",
   );
-});
 
-test("summarizeRoleCounts computes accurate role breakdown", () => {
   assert.deepEqual(summarizeRoleCounts(SAMPLE_USERS), {
     total: 4,
     admins: 2,
     moderators: 1,
     standardUsers: 1,
+    banned: 1,
   });
 });

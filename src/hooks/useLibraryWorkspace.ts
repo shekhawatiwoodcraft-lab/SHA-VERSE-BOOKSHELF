@@ -108,7 +108,10 @@ export interface NotificationRow {
     | "comment"
     | "reply"
     | "subscriber"
-    | "publication";
+    | "publication"
+    | "verification"
+    | "admin_verification"
+    | "logo_status";
   is_read: boolean;
   action_url: string | null;
   created_at: string;

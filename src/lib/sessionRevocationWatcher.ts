@@ -1,18 +1,19 @@
 /**
- * Watches for remote session revocation and account deactivation.
- * If THIS device's session row is deleted from `user_sessions`, OR
- * the user's profile is flipped to `is_deactivated = true`, we immediately
- * sign out and bounce to /auth so the spec
- * "Deactivate per click → all devices instantly logged out, access paused until re-login"
- * actually holds end-to-end.
+ * Watches for remote session revocation, account deactivation, admin ban, and account deletion.
+ * If THIS device's session row is deleted from `user_sessions`, OR the user's profile is
+ * flipped to `is_deactivated = true` / `is_banned = true`, OR the user's profile is deleted,
+ * we immediately sign out and redirect to /auth so enforcement is instant in real time.
  */
 import { supabase } from '@/integrations/supabase/client';
 import { getCurrentDeviceToken, clearDeviceToken } from '@/lib/sessionTracker';
 
 let activeChannel: ReturnType<typeof supabase.channel> | null = null;
 let activeUserId: string | null = null;
+let forcingOut = false;
 
-async function forceSignOut(reason: string) {
+async function forceSignOut(reason: string, queryFlag?: 'banned' | 'deleted') {
+  if (forcingOut) return;
+  forcingOut = true;
   try {
     console.warn('[sessionRevocation] forcing sign out:', reason);
     clearDeviceToken();
@@ -20,8 +21,10 @@ async function forceSignOut(reason: string) {
   } catch (e) {
     console.warn('[sessionRevocation] signOut failed', e);
   } finally {
+    forcingOut = false;
     if (typeof window !== 'undefined' && window.location.pathname !== '/auth') {
-      window.location.href = '/auth';
+      const suffix = queryFlag ? `?${queryFlag}=1` : '';
+      window.location.href = `/auth${suffix}`;
     }
   }
 }
@@ -35,7 +38,7 @@ export function startSessionRevocationWatcher(userId: string) {
 
   const channel = supabase
     .channel(`session-revocation-${userId}-${Date.now()}`)
-    // 1) Our own user_sessions row got deleted → another device kicked us
+    // 1) Our own user_sessions row got deleted → another device kicked us or admin banned/deleted us
     .on(
       'postgres_changes',
       {
@@ -46,14 +49,12 @@ export function startSessionRevocationWatcher(userId: string) {
       },
       (payload: { old?: { session_token?: string } }) => {
         const deletedToken = payload?.old?.session_token;
-        // If the deleted row belongs to THIS device, sign out immediately.
-        // (Deactivation deletes ALL rows, so this also catches that case.)
         if (!deletedToken || deletedToken === localToken) {
-          forceSignOut('session row deleted');
+          void forceSignOut('session row deleted');
         }
       }
     )
-    // 2) Profile flipped to deactivated → pause access on every device
+    // 2) Profile flipped to banned or deactivated → immediately sign out every active device
     .on(
       'postgres_changes',
       {
@@ -62,10 +63,27 @@ export function startSessionRevocationWatcher(userId: string) {
         table: 'profiles',
         filter: `id=eq.${userId}`,
       },
-      (payload: { new?: { is_deactivated?: boolean } }) => {
-        if (payload?.new?.is_deactivated === true) {
-          forceSignOut('account deactivated');
+      (payload: { new?: { is_deactivated?: boolean; is_banned?: boolean } }) => {
+        if (payload?.new?.is_banned === true) {
+          void forceSignOut('account banned by administrator', 'banned');
+          return;
         }
+        if (payload?.new?.is_deactivated === true) {
+          void forceSignOut('account deactivated');
+        }
+      }
+    )
+    // 3) Profile permanently deleted by admin → sign out immediately
+    .on(
+      'postgres_changes',
+      {
+        event: 'DELETE',
+        schema: 'public',
+        table: 'profiles',
+        filter: `id=eq.${userId}`,
+      },
+      () => {
+        void forceSignOut('account permanently deleted by administrator', 'deleted');
       }
     )
     .subscribe();

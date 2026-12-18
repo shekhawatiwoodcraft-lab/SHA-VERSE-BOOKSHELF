@@ -7,6 +7,8 @@ import { useRealtimeScope } from "@/hooks/useRealtimeScope";
 import { resolveClientApiUrl } from "@/lib/ai/apiBase";
 import {
   canAssignRoleTransition,
+  canBanOrUnbanUser,
+  canDeleteUserAccountByAdmin,
   isValidRoleAssignmentEmail,
   normalizeRoleEmail,
   type AdminManagedUser,
@@ -58,6 +60,13 @@ function isMissingFunctionError(err: unknown): boolean {
   return code === "PGRST202" || /could not find the function/i.test(msg);
 }
 
+interface UsersQueryData {
+  rows: AdminUserRow[];
+  schemaMissing: boolean;
+  emailDelegationMissing: boolean;
+  banSupported: boolean;
+}
+
 export function useAdminPanel() {
   const { user, session } = useAuth();
   const { isAppOwner, isLoading: ownerLoading } = useAppOwner();
@@ -82,7 +91,7 @@ export function useAdminPanel() {
     },
   });
 
-  const usersQuery = useQuery({
+  const usersQuery = useQuery<UsersQueryData>({
     queryKey: ["admin-users-roles"],
     enabled: isAppOwner,
     queryFn: async () => {
@@ -98,12 +107,14 @@ export function useAdminPanel() {
             const payload = (await resp.json()) as {
               users?: AdminUserRow[];
               emailSupported?: boolean;
+              banSupported?: boolean;
             };
             if (Array.isArray(payload.users)) {
               return {
                 rows: payload.users,
                 schemaMissing: false,
                 emailDelegationMissing: payload.emailSupported === false,
+                banSupported: payload.banSupported !== false,
               };
             }
           }
@@ -119,16 +130,19 @@ export function useAdminPanel() {
             rows: [] as AdminUserRow[],
             schemaMissing: true,
             emailDelegationMissing: true,
+            banSupported: false,
           };
         }
         throw error;
       }
       const rows = (data || []) as AdminUserRow[];
       const hasEmailCol = rows.length === 0 || Object.prototype.hasOwnProperty.call(rows[0], "email");
+      const hasBanCol = rows.length === 0 || Object.prototype.hasOwnProperty.call(rows[0], "is_banned");
       return {
         rows,
         schemaMissing: false,
         emailDelegationMissing: !hasEmailCol,
+        banSupported: hasBanCol,
       };
     },
   });
@@ -167,7 +181,7 @@ export function useAdminPanel() {
     },
   });
 
-  const invalidateAfterRoleChange = () => {
+  const invalidateAfterAdminMutation = () => {
     void queryClient.invalidateQueries({ queryKey: ["admin-users-roles"] });
     void queryClient.invalidateQueries({ queryKey: ["admin-audit-logs"] });
     void queryClient.invalidateQueries({ queryKey: ["admin-platform-stats"] });
@@ -202,9 +216,8 @@ export function useAdminPanel() {
         p_role: role,
       } as never);
 
-      if (!error) return;
+      if (!error) return { targetUserId, role };
 
-      // Fallback through backend route if available
       const token = session?.access_token;
       if (token) {
         const resp = await fetch(resolveClientApiUrl("/api/admin/roles"), {
@@ -216,14 +229,23 @@ export function useAdminPanel() {
           },
           body: JSON.stringify({ targetUserId, role }),
         });
-        if (resp.ok) return;
+        if (resp.ok) return { targetUserId, role };
         const body = (await resp.json().catch(() => null)) as { error?: string } | null;
         if (body?.error) throw new Error(body.error);
       }
 
       throw error;
     },
-    onSuccess: invalidateAfterRoleChange,
+    onSuccess: ({ targetUserId, role }) => {
+      queryClient.setQueryData<UsersQueryData>(["admin-users-roles"], (prev) => {
+        if (!prev?.rows) return prev;
+        return {
+          ...prev,
+          rows: prev.rows.map((u) => (u.user_id === targetUserId ? { ...u, roles: [role] } : u)),
+        };
+      });
+      invalidateAfterAdminMutation();
+    },
   });
 
   const setUserRoleByEmail = useMutation({
@@ -277,13 +299,185 @@ export function useAdminPanel() {
 
       if (isMissingFunctionError(error)) {
         throw new Error(
-          "Email-based promotion needs SQL migration 20261215000000_complete_app_admin_delegation.sql in Supabase (or select the user from the list below).",
+          "Email-based assignment needs SQL migration 20261216000000_admin_full_user_authority.sql in Supabase (or select the user from the list below).",
         );
       }
 
       throw error;
     },
-    onSuccess: invalidateAfterRoleChange,
+    onSuccess: invalidateAfterAdminMutation,
+  });
+
+  const banUser = useMutation({
+    mutationFn: async ({
+      targetUserId,
+      targetEmail,
+      targetIsRootOwner,
+      banned,
+      reason,
+    }: {
+      targetUserId: string;
+      targetEmail?: string | null;
+      targetIsRootOwner?: boolean | null;
+      banned: boolean;
+      reason?: string;
+    }) => {
+      const guard = canBanOrUnbanUser({
+        actorUserId: user?.id,
+        targetUserId,
+        targetEmail,
+        targetIsRootOwner,
+        banned,
+      });
+      if (!guard.allowed) {
+        throw new Error(guard.reason || "This ban action is not permitted.");
+      }
+
+      const cleanReason = reason?.trim() || null;
+
+      // Prefer backend endpoint when session token exists so Supabase Auth token revocation also runs immediately
+      const token = session?.access_token;
+      if (token) {
+        try {
+          const resp = await fetch(resolveClientApiUrl(`/api/admin/users/${encodeURIComponent(targetUserId)}/ban`), {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`,
+              "X-Requested-With": "XMLHttpRequest",
+            },
+            body: JSON.stringify({
+              banned,
+              reason: cleanReason,
+              targetEmail: targetEmail || undefined,
+            }),
+          });
+          if (resp.ok) {
+            return { targetUserId, banned, reason: cleanReason };
+          }
+          const body = (await resp.json().catch(() => null)) as { error?: string; code?: string } | null;
+          if (resp.status !== 404 && body?.code !== "MIGRATION_PENDING" && body?.error) {
+            throw new Error(body.error);
+          }
+        } catch (fetchErr) {
+          if (fetchErr instanceof Error && !/fetch|network/i.test(fetchErr.message)) {
+            throw fetchErr;
+          }
+        }
+      }
+
+      const { error } = await supabase.rpc("admin_set_user_ban" as never, {
+        p_target_user_id: targetUserId,
+        p_banned: banned,
+        p_reason: cleanReason,
+      } as never);
+
+      if (error) {
+        if (isMissingFunctionError(error)) {
+          throw new Error(
+            "Run SQL migration 20261216000000_admin_full_user_authority.sql in Supabase SQL Editor to activate instant user banning.",
+          );
+        }
+        throw error;
+      }
+
+      return { targetUserId, banned, reason: cleanReason };
+    },
+    onSuccess: ({ targetUserId, banned, reason }) => {
+      queryClient.setQueryData<UsersQueryData>(["admin-users-roles"], (prev) => {
+        if (!prev?.rows) return prev;
+        return {
+          ...prev,
+          rows: prev.rows.map((u) =>
+            u.user_id === targetUserId
+              ? {
+                  ...u,
+                  is_banned: banned,
+                  banned_at: banned ? new Date().toISOString() : null,
+                  ban_reason: banned ? reason : null,
+                }
+              : u,
+          ),
+        };
+      });
+      invalidateAfterAdminMutation();
+    },
+  });
+
+  const deleteUserAccount = useMutation({
+    mutationFn: async ({
+      targetUserId,
+      targetEmail,
+      targetIsRootOwner,
+    }: {
+      targetUserId: string;
+      targetEmail?: string | null;
+      targetIsRootOwner?: boolean | null;
+    }) => {
+      const guard = canDeleteUserAccountByAdmin({
+        actorUserId: user?.id,
+        targetUserId,
+        targetEmail,
+        targetIsRootOwner,
+      });
+      if (!guard.allowed) {
+        throw new Error(guard.reason || "Deleting this user account is not permitted.");
+      }
+
+      const token = session?.access_token;
+      if (token) {
+        try {
+          const resp = await fetch(
+            resolveClientApiUrl(`/api/admin/users/${encodeURIComponent(targetUserId)}/delete`),
+            {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${token}`,
+                "X-Requested-With": "XMLHttpRequest",
+              },
+              body: JSON.stringify({ targetEmail: targetEmail || undefined }),
+            },
+          );
+          if (resp.ok) {
+            return { targetUserId };
+          }
+          const body = (await resp.json().catch(() => null)) as { error?: string; code?: string } | null;
+          if (resp.status !== 404 && body?.code !== "MIGRATION_PENDING" && body?.error) {
+            throw new Error(body.error);
+          }
+        } catch (fetchErr) {
+          if (fetchErr instanceof Error && !/fetch|network/i.test(fetchErr.message)) {
+            throw fetchErr;
+          }
+        }
+      }
+
+      const { error } = await supabase.rpc("admin_delete_user_account" as never, {
+        p_target_user_id: targetUserId,
+      } as never);
+
+      if (error) {
+        if (isMissingFunctionError(error)) {
+          throw new Error(
+            "Run SQL migration 20261216000000_admin_full_user_authority.sql in Supabase SQL Editor to enable complete account deletion.",
+          );
+        }
+        throw error;
+      }
+
+      return { targetUserId };
+    },
+    onSuccess: ({ targetUserId }) => {
+      queryClient.setQueryData<UsersQueryData>(["admin-users-roles"], (prev) => {
+        if (!prev?.rows) return prev;
+        return {
+          ...prev,
+          rows: prev.rows.filter((u) => u.user_id !== targetUserId),
+        };
+      });
+      invalidateAfterAdminMutation();
+    },
   });
 
   const updateReportStatus = useMutation({
@@ -330,11 +524,14 @@ export function useAdminPanel() {
     auditLogs: auditLogsQuery.data?.rows ?? [],
     schemaMissing,
     emailDelegationMissing: Boolean(usersQuery.data?.emailDelegationMissing),
+    banSupported: usersQuery.data?.banSupported !== false,
     isLoading:
       ownerLoading ||
       (isAppOwner && (statsQuery.isLoading || usersQuery.isLoading || reportsQuery.isLoading)),
     setUserRole,
     setUserRoleByEmail,
+    banUser,
+    deleteUserAccount,
     updateReportStatus,
   };
 }

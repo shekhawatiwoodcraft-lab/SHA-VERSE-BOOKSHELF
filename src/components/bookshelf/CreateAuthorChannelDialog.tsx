@@ -13,6 +13,13 @@ import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { useChannels } from "@/hooks/useChannels";
+import { toast } from "sonner";
+import {
+  MAX_CHANNEL_NAME_LENGTH,
+  clampChannelNameInput,
+  getChannelNameLength,
+  validateChannelName,
+} from "@/modules/bookshelf/lib/channelNameRules";
 
 interface CreateAuthorChannelDialogProps {
   open: boolean;
@@ -40,10 +47,14 @@ const CreateAuthorChannelDialog = ({
   };
 
   const handleSubmit = async () => {
-    if (!name) return;
+    const check = validateChannelName(name);
+    if (!check.ok) {
+      toast.error(check.error);
+      return;
+    }
 
     await createChannel.mutateAsync({
-      name,
+      name: check.name,
       description,
       channelType: "books",
       avatarFile: avatarFile || undefined,
@@ -98,12 +109,18 @@ const CreateAuthorChannelDialog = ({
 
           {/* Channel Name */}
           <div>
-            <Label htmlFor="channelName">Channel Name *</Label>
+            <div className="flex items-center justify-between">
+              <Label htmlFor="channelName">Channel Name *</Label>
+              <span className="text-xs text-muted-foreground">
+                {getChannelNameLength(name)}/{MAX_CHANNEL_NAME_LENGTH}
+              </span>
+            </div>
             <Input
               id="channelName"
               value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Your author name or pen name"
+              maxLength={MAX_CHANNEL_NAME_LENGTH}
+              onChange={(e) => setName(clampChannelNameInput(e.target.value))}
+              placeholder={`Max ${MAX_CHANNEL_NAME_LENGTH} characters`}
               className="mt-1"
             />
           </div>

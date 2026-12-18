@@ -5,6 +5,11 @@ import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { useNavigate } from "react-router-dom";
 import { Book as BookType } from "@/hooks/useBooks";
 import { recordBookView } from "@/lib/analytics/tracking";
+import { VerificationBadge } from "@/components/verification/VerificationBadge";
+import {
+  resolveChannelVerificationBadge,
+  useVerifiedChannelsDirectory,
+} from "@/hooks/useVerificationSystem";
 
 interface BookCardProps {
   book: BookType;
@@ -20,6 +25,16 @@ const getRankBadgeStyle = (rank: number) => {
 
 const BookCardComponent = ({ book, rankBadge }: BookCardProps) => {
   const navigate = useNavigate();
+  const { directory } = useVerifiedChannelsDirectory();
+  const channelBadge = book.channel
+    ? resolveChannelVerificationBadge(directory, {
+        channelId: book.channel.id,
+        userId: book.channel.user_id,
+        verificationTier: (book.channel as { verification_tier?: string | null }).verification_tier,
+        verificationExpiresAt: (book.channel as { verification_expires_at?: string | null }).verification_expires_at,
+        verificationIsAdmin: (book.channel as { verification_is_admin?: boolean | null }).verification_is_admin,
+      })
+    : { tier: "none" as const, isPermanentAdmin: false };
 
   const handleBookOpen = () => {
     void recordBookView(book.id);
@@ -114,8 +129,15 @@ const BookCardComponent = ({ book, rankBadge }: BookCardProps) => {
                 {book.channel.name.charAt(0)}
               </AvatarFallback>
             </Avatar>
-            <span className="text-[10px] sm:text-xs text-muted-foreground truncate min-w-0 flex-1">
-              {book.channel.name}
+            <span className="inline-flex items-center gap-1 min-w-0 flex-1">
+              <span className="text-[10px] sm:text-xs text-muted-foreground truncate">
+                {book.channel.name}
+              </span>
+              <VerificationBadge
+                tier={channelBadge.tier}
+                isPermanentAdmin={channelBadge.isPermanentAdmin}
+                size="xs"
+              />
             </span>
           </button>
         )}
@@ -151,6 +173,7 @@ export default memo(BookCardComponent, (prevProps, nextProps) => {
     prevProps.book.cover_url === nextProps.book.cover_url &&
     prevProps.book.cover_thumbnail_url === nextProps.book.cover_thumbnail_url &&
     prevProps.book.channel?.id === nextProps.book.channel?.id &&
+    prevProps.book.channel?.user_id === nextProps.book.channel?.user_id &&
     prevProps.book.channel?.name === nextProps.book.channel?.name &&
     prevProps.book.channel?.avatar_url === nextProps.book.channel?.avatar_url
   );

@@ -90,6 +90,12 @@ import { BOOK_PUBLIC_COLUMNS } from "@/lib/constants/bookshelf";
 import { useRealtimeScope } from "@/hooks/useRealtimeScope";
 import { isSchemaMissingError } from "@/integrations/supabase/config";
 import type { NotificationRow } from "@/hooks/useLibraryWorkspace";
+import { AdminVerificationAlertBell } from "@/components/verification/AdminVerificationAlertBell";
+import { VerificationBadge } from "@/components/verification/VerificationBadge";
+import {
+  resolveChannelVerificationBadge,
+  useVerifiedChannelsDirectory,
+} from "@/hooks/useVerificationSystem";
 
 
 
@@ -99,6 +105,7 @@ const Bookshelf = () => {
 
   const { user, signOut } = useAuth();
   const { isAppOwner } = useAppOwner();
+  const { directory: verificationDir } = useVerifiedChannelsDirectory();
 
   useRealtimeScope([
     "global:books",
@@ -437,6 +444,7 @@ const Bookshelf = () => {
 
 
             <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+              <AdminVerificationAlertBell />
               {userChannel ? (
                 <Button
                   onClick={() => setShowUploadDialog(true)}
@@ -480,10 +488,20 @@ const Bookshelf = () => {
                     {userChannel && profileMenu.showYourChannel && (
                       <DropdownMenuItem
                         onSelect={() => navigate(`/bookshelf/channel/${userChannel.id}`)}
-                        className="cursor-pointer"
+                        className="cursor-pointer justify-between"
                       >
-                        <User className="w-4 h-4 mr-2" />
-                        Your Channel
+                        <span className="flex items-center">
+                          <User className="w-4 h-4 mr-2" />
+                          Your Channel
+                        </span>
+                        <VerificationBadge
+                          {...resolveChannelVerificationBadge(verificationDir, {
+                            channelId: userChannel.id,
+                            userId: userChannel.user_id,
+                            verificationIsAdmin: isAppOwner,
+                          })}
+                          size="xs"
+                        />
                       </DropdownMenuItem>
                     )}
                     {profileMenu.showCreateChannel && (
@@ -868,7 +886,19 @@ const Bookshelf = () => {
                       <AvatarImage src={channel.avatar_url || ""} />
                       <AvatarFallback>{channel.name.charAt(0)}</AvatarFallback>
                     </Avatar>
-                    <h3 className="font-semibold text-sm line-clamp-1">{channel.name}</h3>
+                    <div className="flex items-center justify-center gap-1 min-w-0">
+                      <h3 className="font-semibold text-sm truncate min-w-0">{channel.name}</h3>
+                      <VerificationBadge
+                        {...resolveChannelVerificationBadge(verificationDir, {
+                          channelId: channel.id,
+                          userId: channel.user_id,
+                          verificationTier: (channel as { verification_tier?: string | null }).verification_tier,
+                          verificationExpiresAt: (channel as { verification_expires_at?: string | null }).verification_expires_at,
+                          verificationIsAdmin: (channel as { verification_is_admin?: boolean | null }).verification_is_admin,
+                        })}
+                        size="xs"
+                      />
+                    </div>
                     <p className="text-xs text-muted-foreground">
                       {channel.subscribers_count || 0} subscribers
                     </p>
@@ -1021,7 +1051,19 @@ const Bookshelf = () => {
                         <AvatarImage src={channel.avatar_url || ""} />
                         <AvatarFallback>{channel.name.charAt(0)}</AvatarFallback>
                       </Avatar>
-                      <h3 className="font-semibold text-sm line-clamp-1">{channel.name}</h3>
+                      <div className="flex items-center justify-center gap-1 min-w-0">
+                        <h3 className="font-semibold text-sm truncate min-w-0">{channel.name}</h3>
+                        <VerificationBadge
+                          {...resolveChannelVerificationBadge(verificationDir, {
+                            channelId: channel.id,
+                            userId: channel.user_id,
+                            verificationTier: (channel as { verification_tier?: string | null }).verification_tier,
+                            verificationExpiresAt: (channel as { verification_expires_at?: string | null }).verification_expires_at,
+                            verificationIsAdmin: (channel as { verification_is_admin?: boolean | null }).verification_is_admin,
+                          })}
+                          size="xs"
+                        />
+                      </div>
                       <p className="text-xs text-muted-foreground">
                         {channel.subscribers_count || 0} subscribers
                       </p>
@@ -1087,6 +1129,16 @@ const Bookshelf = () => {
                           </AvatarFallback>
                         </Avatar>
                         <span className="truncate max-w-[140px]">{channel.name}</span>
+                        <VerificationBadge
+                          {...resolveChannelVerificationBadge(verificationDir, {
+                            channelId: channel.id,
+                            userId: channel.user_id,
+                            verificationTier: (channel as { verification_tier?: string | null }).verification_tier,
+                            verificationExpiresAt: (channel as { verification_expires_at?: string | null }).verification_expires_at,
+                            verificationIsAdmin: (channel as { verification_is_admin?: boolean | null }).verification_is_admin,
+                          })}
+                          size="xs"
+                        />
                       </button>
                     );
                   })}

@@ -16,6 +16,12 @@ import { ArrowLeft, Camera, Loader2, Save, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { useSmartBack } from "@/lib/navigation";
 import { isSchemaMissingError } from "@/integrations/supabase/config";
+import {
+  MAX_CHANNEL_NAME_LENGTH,
+  clampChannelNameInput,
+  getChannelNameLength,
+  validateChannelName,
+} from "@/modules/bookshelf/lib/channelNameRules";
 
 const EditAuthorChannel = () => {
     const { channelId } = useParams();
@@ -64,7 +70,7 @@ const EditAuthorChannel = () => {
                 navigate("/bookshelf");
                 return;
             }
-            setName(channel.name);
+            setName(clampChannelNameInput(channel.name));
             setDescription(channel.description || "");
             setAvatarPreview(channel.avatar_url);
             setBannerPreview(channel.banner_url);
@@ -109,6 +115,12 @@ const EditAuthorChannel = () => {
         e.preventDefault();
         if (!channelId || !user) return;
 
+        const nameCheck = validateChannelName(name);
+        if (!nameCheck.ok) {
+            toast.error(nameCheck.error);
+            return;
+        }
+
         try {
             setIsUploading(true);
             let newAvatarUrl = undefined;
@@ -126,7 +138,7 @@ const EditAuthorChannel = () => {
 
             await updateChannel.mutateAsync({
                 channelId,
-                name,
+                name: nameCheck.name,
                 description,
                 avatarUrl: newAvatarUrl,
                 bannerUrl: newBannerUrl,
@@ -233,12 +245,18 @@ const EditAuthorChannel = () => {
 
                             <div className="space-y-4">
                                 <div className="space-y-2">
-                                    <Label htmlFor="name">Channel Name</Label>
+                                    <div className="flex items-center justify-between">
+                                        <Label htmlFor="name">Channel Name</Label>
+                                        <span className="text-xs text-muted-foreground">
+                                            {getChannelNameLength(name)}/{MAX_CHANNEL_NAME_LENGTH}
+                                        </span>
+                                    </div>
                                     <Input
                                         id="name"
                                         value={name}
-                                        onChange={(e) => setName(e.target.value)}
-                                        placeholder="E.g. J.K. Rowling"
+                                        maxLength={MAX_CHANNEL_NAME_LENGTH}
+                                        onChange={(e) => setName(clampChannelNameInput(e.target.value))}
+                                        placeholder={`Max ${MAX_CHANNEL_NAME_LENGTH} characters`}
                                         required
                                     />
                                 </div>

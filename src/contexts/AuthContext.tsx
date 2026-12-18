@@ -29,19 +29,48 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   useEffect(() => {
-    // Set up auth state listener
+    let mounted = true;
+
+    const verifyNotBannedAndActivate = async (currentSession: Session | null) => {
+      const currentUser = currentSession?.user;
+      if (!currentUser) return;
+
+      try {
+        const { data, error } = await supabase
+          .from('profiles')
+          .select('id, is_banned')
+          .eq('id', currentUser.id)
+          .maybeSingle();
+
+        if (!error && (data as { is_banned?: boolean } | null)?.is_banned === true) {
+          stopSessionRevocationWatcher();
+          clearDeviceToken();
+          await supabase.auth.signOut().catch(() => undefined);
+          if (!mounted) return;
+          setSession(null);
+          setUser(null);
+          navigate('/auth?banned=1', { replace: true });
+          return;
+        }
+      } catch {
+        // Ignore gracefully if schema migration for is_banned is pending
+      }
+
+      if (!mounted) return;
+      registerCurrentSession();
+      startSessionRevocationWatcher(currentUser.id);
+    };
+
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      (event, session) => {
-        syncRealtimeAuth(session);
-        setSession(session);
-        setUser(session?.user ?? null);
+      (event, nextSession) => {
+        syncRealtimeAuth(nextSession);
+        setSession(nextSession);
+        setUser(nextSession?.user ?? null);
         setLoading(false);
 
-        // Register current device session whenever auth state changes to signed-in
-        if (session?.user && (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED')) {
+        if (nextSession?.user && (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED')) {
           setTimeout(() => {
-            registerCurrentSession();
-            startSessionRevocationWatcher(session.user.id);
+            void verifyNotBannedAndActivate(nextSession);
           }, 0);
         }
 
@@ -51,17 +80,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     );
 
-    // Check for existing session safely (network offline / stale refresh must not crash app)
     supabase.auth.getSession()
-      .then(({ data: { session } }) => {
-        syncRealtimeAuth(session);
-        setSession(session);
-        setUser(session?.user ?? null);
+      .then(({ data: { session: existingSession } }) => {
+        syncRealtimeAuth(existingSession);
+        setSession(existingSession);
+        setUser(existingSession?.user ?? null);
         setLoading(false);
-        if (session?.user) {
+        if (existingSession?.user) {
           setTimeout(() => {
-            registerCurrentSession();
-            startSessionRevocationWatcher(session.user.id);
+            void verifyNotBannedAndActivate(existingSession);
           }, 0);
         }
       })
@@ -71,10 +98,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
 
     return () => {
+      mounted = false;
       subscription.unsubscribe();
       stopSessionRevocationWatcher();
     };
-  }, []);
+  }, [navigate]);
 
   const signOut = async () => {
     stopSessionRevocationWatcher();

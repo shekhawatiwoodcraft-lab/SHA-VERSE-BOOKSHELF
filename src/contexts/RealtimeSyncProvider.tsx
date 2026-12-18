@@ -6,13 +6,14 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useMobile } from "@/contexts/MobileContext";
 import { realtimeManager } from "@/lib/realtime/realtimeManager";
 import { useRealtimeScope } from "@/hooks/useRealtimeScope";
+import { useAppOwner } from "@/hooks/useAppOwner";
 
 /**
  * Coordinates app-wide real-time synchronization lifecycle:
  * - Binds QueryClient & current authenticated user ID to the central realtimeManager
  * - Bridges network online/offline + Capacitor appStateChange + document visibilitychange
  *   into exponential-backoff reconnect & timestamp checkpoint reconciliation
- * - Maintains shared user-scoped & profile-update subscriptions without duplicate channels
+ * - Maintains shared user-scoped, profile-update, and admin subscriptions without duplicate channels
  */
 export const RealtimeSyncProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
@@ -20,6 +21,7 @@ export const RealtimeSyncProvider: React.FC<{ children: React.ReactNode }> = ({
   const queryClient = useQueryClient();
   const { user, session } = useAuth();
   const { isOnline } = useMobile();
+  const { isAppOwner } = useAppOwner();
 
   useEffect(() => {
     realtimeManager.bindQueryClient(queryClient);
@@ -80,8 +82,11 @@ export const RealtimeSyncProvider: React.FC<{ children: React.ReactNode }> = ({
     };
   }, []);
 
-  // Keep signed-in user notifications, saved books, reading progress, shelves, goals, notes, loans live
-  useRealtimeScope([user?.id ? `user:${user.id}` : null]);
+  // Keep signed-in user notifications, saved books, verification status, and admin alerts live
+  useRealtimeScope([
+    user?.id ? `user:${user.id}` : null,
+    user?.id && isAppOwner ? "admin" : null,
+  ]);
 
   return <>{children}</>;
 };

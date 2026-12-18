@@ -7,6 +7,7 @@ import { isSchemaMissingError, SCHEMA_SETUP_HINT } from '@/integrations/supabase
 import { useRealtimeScope } from '@/hooks/useRealtimeScope';
 import { realtimeManager } from '@/lib/realtime/realtimeManager';
 import { getSafeReplacedStoragePath, type ChannelPatch } from '@/lib/realtime/cachePatchers';
+import { validateChannelName } from '@/modules/bookshelf/lib/channelNameRules';
 
 export const useChannels = (channelType: 'books' = 'books') => {
   const { user } = useAuth();
@@ -44,6 +45,8 @@ export const useChannels = (channelType: 'books' = 'books') => {
       bannerFile?: File;
     }) => {
       if (!user) throw new Error('Not authenticated');
+      const nameCheck = validateChannelName(name);
+      if (!nameCheck.ok) throw new Error(nameCheck.error);
 
       let avatarUrl = null;
       let bannerUrl = null;
@@ -73,7 +76,7 @@ export const useChannels = (channelType: 'books' = 'books') => {
       const { data, error } = await supabase
         .from('channels')
         .insert({
-          name,
+          name: nameCheck.name,
           description,
           user_id: user.id,
           channel_type: type,
@@ -133,7 +136,11 @@ export const useUpdateChannel = () => {
       const oldBanner = previousBannerUrl !== undefined ? previousBannerUrl : cachedChannel?.banner_url;
 
       const updates: Record<string, unknown> = {};
-      if (name) updates.name = name;
+      if (name !== undefined) {
+        const nameCheck = validateChannelName(name);
+        if (!nameCheck.ok) throw new Error(nameCheck.error);
+        updates.name = nameCheck.name;
+      }
       if (description !== undefined) updates.description = description;
       if (avatarUrl) updates.avatar_url = avatarUrl;
       if (bannerUrl) updates.banner_url = bannerUrl;

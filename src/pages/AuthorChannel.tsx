@@ -23,6 +23,11 @@ import { ChannelAnalyticsPanel } from "@/components/bookshelf/analytics/ChannelA
 import { toast } from "sonner";
 import { useRegisterBackOverlay, useSmartBack } from "@/lib/navigation";
 import { isSchemaMissingError } from "@/integrations/supabase/config";
+import { VerificationBadge } from "@/components/verification/VerificationBadge";
+import {
+  resolveChannelVerificationBadge,
+  useVerifiedChannelsDirectory,
+} from "@/hooks/useVerificationSystem";
 
 const AuthorChannel = () => {
   const { channelId } = useParams();
@@ -168,6 +173,15 @@ const AuthorChannel = () => {
 
   // handleShare removed - using ShareDialog instead
 
+  const { directory } = useVerifiedChannelsDirectory();
+  const channelBadge = resolveChannelVerificationBadge(directory, {
+    channelId: channel?.id,
+    userId: channel?.user_id,
+    verificationTier: (channel as { verification_tier?: string } | null)?.verification_tier,
+    verificationExpiresAt: (channel as { verification_expires_at?: string | null } | null)?.verification_expires_at,
+    verificationIsAdmin: (channel as { verification_is_admin?: boolean } | null)?.verification_is_admin,
+  });
+
   const isOwner = channel?.user_id === user?.id;
   // Use real-time metrics instead of calculated values
   const totalViews = channelMetrics?.totalViews || 0;
@@ -208,7 +222,14 @@ const AuthorChannel = () => {
           <Button variant="ghost" size="icon" aria-label="Back" onClick={() => handleBack()}>
             <ArrowLeft className="w-5 h-5" />
           </Button>
-          <h1 className="font-semibold truncate flex-1">{channel.name}</h1>
+          <div className="flex items-center gap-1.5 flex-1 min-w-0">
+            <h1 className="font-semibold truncate">{channel.name}</h1>
+            <VerificationBadge
+              tier={channelBadge.tier}
+              isPermanentAdmin={channelBadge.isPermanentAdmin}
+              size="sm"
+            />
+          </div>
           {isOwner && (
             <Button variant="ghost" size="icon" onClick={() => navigate(`/bookshelf/channel/${channelId}/edit`)}>
               <Settings className="w-5 h-5" />
@@ -238,8 +259,13 @@ const AuthorChannel = () => {
           </Avatar>
 
           <div className="flex-1 text-center sm:text-left">
-            <div className="flex items-center justify-center sm:justify-start gap-2 mb-1">
+            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 mb-1">
               <h1 className="text-2xl font-bold">{channel.name}</h1>
+              <VerificationBadge
+                tier={channelBadge.tier}
+                isPermanentAdmin={channelBadge.isPermanentAdmin}
+                size="lg"
+              />
               <Badge variant="secondary">Author</Badge>
             </div>
             <p className="text-muted-foreground mb-2">

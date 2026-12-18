@@ -4,6 +4,7 @@ import { X, ChevronLeft, ChevronRight, Pause, Play, Volume2, VolumeX, Trash2, Ey
 import { formatDistanceToNow } from 'date-fns';
 import { Button } from '@/components/ui/button';
 import { useAppPromotions } from '@/hooks/useAppPromotions';
+import { VerificationBadge } from '@/components/verification/VerificationBadge';
 import { toast } from 'sonner';
 import { formatRemainingTime as formatRemaining } from '@/lib/promotions/statusDuration';
 
@@ -253,8 +254,23 @@ export default function AppPromotionViewer({
                   className="w-9 h-9 rounded-full object-contain bg-white p-0.5 border border-white/40 shrink-0"
                 />
                 <div className="min-w-0">
-                  <p className="text-sm sm:text-base font-semibold truncate">Sha-Verse</p>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <p className="text-sm sm:text-base font-semibold truncate">
+                      {activeItem.source_type === 'verified_subscriber' && activeItem.source_channel_name
+                        ? activeItem.source_channel_name
+                        : 'Sha-Verse'}
+                    </p>
+                    {activeItem.source_type === 'verified_subscriber' &&
+                      (activeItem.source_verification_tier === 'blue' ||
+                        activeItem.source_verification_tier === 'gold') && (
+                        <VerificationBadge
+                          tier={activeItem.source_verification_tier}
+                          size="sm"
+                        />
+                      )}
+                  </div>
                   <p className="text-[11px] sm:text-xs text-white/75 truncate">
+                    {activeItem.source_type === 'verified_subscriber' ? 'Featured Subscriber Status · ' : ''}
                     {formatDistanceToNow(new Date(activeItem.created_at), { addSuffix: true })} ·{' '}
                     {formatRemaining(activeItem.expires_at)}
                   </p>
