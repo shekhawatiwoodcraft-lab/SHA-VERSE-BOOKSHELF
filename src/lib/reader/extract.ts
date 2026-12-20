@@ -18,10 +18,17 @@ import type {
 } from "./types";
 
 import { FLOW_ALGORITHM_VERSION, REFLOW_MODEL_VERSION } from "./types";
-import { assessPageText, filterAndAssessOcrParagraphs, isBoilerplate, isGarbageLine } from "./quality";
+import {
+  assessPageText,
+  filterAndAssessOcrParagraphs,
+  isBoilerplate,
+  isComplexScriptText,
+  isGarbageLine,
+} from "./quality";
 import { normalizeReaderText } from "./sanitize";
 import { verifyAndRepairBookIntegrity } from "./integrity";
 import {
+  getAlternateOcrLanguages,
   inferBookOcrLanguage,
   isMostlyBlankPageRgba,
   shouldSkipExtractedPageImage,
@@ -379,6 +386,8 @@ export interface ExtractOptions {
   bookId: string;
   title?: string;
   author?: string;
+  /** Optional saved catalog language hint (e.g. "Hindi", "Urdu", "English"). */
+  metadataLanguage?: string;
   /** Run OCR on pages that contain no extractable text. Loaded lazily. */
   ocr?: boolean;
   ocrLanguage?: string;
@@ -482,6 +491,7 @@ export async function* extractReflowBook(
   let ocrUsed = false;
   let ocrWorker: OcrWorker | null = null;
   let resolvedOcrLang: string | null = null;
+  let fallbackProbeAttempts = 0;
   const seenTextSamples: string[] = [];
   const edgeTextCounts = new Map<string, number>();
   let pendingContinuation: ParagraphBlock | null = null;
@@ -599,33 +609,84 @@ export async function* extractReflowBook(
             quality.reason === "ocr-noise")
         ) {
           try {
+            const { createOcrWorker } = await import("./ocr");
             if (!ocrWorker) {
               if (!resolvedOcrLang) {
                 const samples = await sampleBookTexts(pdf, seenTextSamples);
                 resolvedOcrLang = inferBookOcrLanguage({
                   ocrLanguage: options.ocrLanguage,
-                  metadataLanguage: info.Language,
+                  metadataLanguage: info.Language || options.metadataLanguage,
                   title: meta.title,
                   author: meta.author,
                   sampleTexts: samples,
                 });
               }
-              const { createOcrWorker } = await import("./ocr");
               ocrWorker = await createOcrWorker(resolvedOcrLang);
             }
-            const ocrRes = await ocrWorker.recognizeDetailed(rendered.blob);
-            const normalizedParagraphs = ocrRes.paragraphs.map((p) => ({
+            let ocrRes = await ocrWorker.recognizeDetailed(rendered.blob);
+            let normalizedParagraphs = ocrRes.paragraphs.map((p) => ({
               ...p,
               text: normalizeReaderText(p.text),
             }));
-            const fidelity = filterAndAssessOcrParagraphs(normalizedParagraphs);
+            let fidelity = filterAndAssessOcrParagraphs(normalizedParagraphs);
+
+            // If an untagged scanned page failed OCR with the initial default language,
+            // probe alternate scripts (e.g. Urdu Nastaliq / Hindi / Arabic) on up to the
+            // first 2 scanned pages and promote the winning worker for the rest of the book.
+            const hasExplicitOcrLang = Boolean(
+              options.ocrLanguage && !/^(auto|und|unknown|default)$/i.test(options.ocrLanguage.trim()),
+            );
+            if (
+              (!fidelity.usable || fidelity.paragraphs.length === 0) &&
+              !hasExplicitOcrLang &&
+              fallbackProbeAttempts < 2 &&
+              resolvedOcrLang &&
+              quality.reason !== "ocr-noise"
+            ) {
+              fallbackProbeAttempts += 1;
+              const alternates = getAlternateOcrLanguages(resolvedOcrLang);
+              for (const altLang of alternates) {
+                let altWorker: OcrWorker | null = null;
+                try {
+                  altWorker = await createOcrWorker(altLang);
+                  const altRes = await altWorker.recognizeDetailed(rendered.blob);
+                  const altNorm = altRes.paragraphs.map((p) => ({
+                    ...p,
+                    text: normalizeReaderText(p.text),
+                  }));
+                  const altFidelity = filterAndAssessOcrParagraphs(altNorm);
+                  if (altFidelity.usable && altFidelity.paragraphs.length > 0) {
+                    const oldWorker = ocrWorker;
+                    ocrWorker = altWorker;
+                    altWorker = null;
+                    resolvedOcrLang = altLang;
+                    ocrRes = altRes;
+                    normalizedParagraphs = altNorm;
+                    fidelity = altFidelity;
+                    void oldWorker?.terminate?.().catch(() => {});
+                    break;
+                  }
+                } catch {
+                  /* skip unavailable language pack and continue */
+                } finally {
+                  if (altWorker?.terminate) {
+                    await altWorker.terminate().catch(() => {});
+                  }
+                }
+              }
+            }
 
             if (fidelity.usable && fidelity.paragraphs.length > 0) {
               ocrUsed = true;
               recognised = true;
               meta.ocrPages = (meta.ocrPages ?? 0) + 1;
               confidenceSum += fidelity.weightedConfidence;
-              if (fidelity.weightedConfidence < 0.78) lowConfidencePages.push(pageNumber);
+              const pageComplex = isComplexScriptText(
+                fidelity.paragraphs.map((p) => p.text).join(" "),
+              );
+              const pageLowConfCutoff = pageComplex ? 0.58 : 0.78;
+              const blockLowConfCutoff = pageComplex ? 0.55 : 0.72;
+              if (fidelity.weightedConfidence < pageLowConfCutoff) lowConfidencePages.push(pageNumber);
 
               for (const item of fidelity.paragraphs) {
                 book.blocks.push({
@@ -635,7 +696,7 @@ export async function* extractReflowBook(
                   text: item.text,
                   dir: isPredominantlyRtl(item.text) ? "rtl" : "ltr",
                   confidence: Number(item.confidence.toFixed(3)),
-                  lowConfidence: item.confidence < 0.72,
+                  lowConfidence: item.confidence < blockLowConfCutoff,
                   ocrEngine: ocrRes.ocrEngine,
                   sourceType: "ocr",
                   bbox: item.bbox,

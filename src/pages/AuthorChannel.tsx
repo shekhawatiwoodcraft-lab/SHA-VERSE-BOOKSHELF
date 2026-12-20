@@ -24,6 +24,8 @@ import { toast } from "sonner";
 import { useRegisterBackOverlay, useSmartBack } from "@/lib/navigation";
 import { isSchemaMissingError } from "@/integrations/supabase/config";
 import { VerificationBadge } from "@/components/verification/VerificationBadge";
+import { ProfileStatusAvatar } from "@/components/verification/ProfileStatusAvatar";
+import { ManageProfileStatusDialog } from "@/components/verification/ManageProfileStatusDialog";
 import {
   resolveChannelVerificationBadge,
   useVerifiedChannelsDirectory,
@@ -37,6 +39,7 @@ const AuthorChannel = () => {
   const queryClient = useQueryClient();
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [showShareDialog, setShowShareDialog] = useState(false);
+  const [showManageStatusDialog, setShowManageStatusDialog] = useState(false);
   useRegisterBackOverlay(showShareDialog, "author-channel-share", () => setShowShareDialog(false));
 
   const { data: channel, isLoading: channelLoading } = useQuery({
@@ -253,10 +256,12 @@ const AuthorChannel = () => {
       {/* Channel Info */}
       <div className="max-w-6xl mx-auto px-4">
         <div className="flex flex-col sm:flex-row items-center sm:items-end gap-4 -mt-12 sm:-mt-8 mb-6">
-          <Avatar className="w-24 h-24 sm:w-32 sm:h-32 border-4 border-background shadow-lg">
-            <AvatarImage key={channel.avatar_url || "empty"} src={channel.avatar_url || ""} />
-            <AvatarFallback className="text-3xl">{channel.name.charAt(0)}</AvatarFallback>
-          </Avatar>
+          <ProfileStatusAvatar userId={channel.user_id} channelId={channel.id} allowManage={Boolean(isOwner)}>
+            <Avatar className="w-24 h-24 sm:w-32 sm:h-32 border-4 border-background shadow-lg">
+              <AvatarImage key={channel.avatar_url || "empty"} src={channel.avatar_url || ""} />
+              <AvatarFallback className="text-3xl">{channel.name.charAt(0)}</AvatarFallback>
+            </Avatar>
+          </ProfileStatusAvatar>
 
           <div className="flex-1 text-center sm:text-left">
             <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 mb-1">
@@ -302,6 +307,11 @@ const AuthorChannel = () => {
             </Button>
             {isOwner && (
               <>
+                {(channelBadge.tier === "blue" || channelBadge.tier === "gold" || channelBadge.isPermanentAdmin) && (
+                  <Button variant="secondary" onClick={() => setShowManageStatusDialog(true)}>
+                    Manage Status
+                  </Button>
+                )}
                 <Button onClick={() => navigate(`/bookshelf/channel/${channelId}/analytics`)}>
                   <BarChart3 className="w-4 h-4 mr-2" />
                   Analytics
@@ -310,6 +320,10 @@ const AuthorChannel = () => {
                   <Edit className="w-4 h-4 mr-2" />
                   Edit
                 </Button>
+                <ManageProfileStatusDialog
+                  open={showManageStatusDialog}
+                  onOpenChange={setShowManageStatusDialog}
+                />
               </>
             )}
           </div>

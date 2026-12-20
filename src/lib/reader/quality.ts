@@ -163,12 +163,121 @@ export function glyphDamageRatio(raw: string): number {
   return (directDamaged + corruptMix * 2) / Math.max(1, mapped.length);
 }
 
+const INDIC_SCRIPT_CHAR_RE = /[\u0900-\u0DFF]/g;
+const ARABIC_URDU_SCRIPT_RE = /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/g;
+
+/** Detached Indic dependent vowel signs, viramas, anusvara, chandrabindu, visarga, or nukta after whitespace/punctuation. */
+const DETACHED_INDIC_MARK_RE =
+  /(?:^|[\s([{"'“‘,:;.!?।॥\-/])(?:[\u0900-\u0903\u093A-\u094F\u0955-\u0957\u0962-\u0963]|[\u0981-\u0983\u09BC\u09BE-\u09CD\u09D7]|[\u0A01-\u0A03\u0A3C\u0A3E-\u0A4D]|[\u0A81-\u0A83\u0ABC\u0ABE-\u0ACD]|[\u0B01-\u0B03\u0B3C\u0B3E-\u0B4D]|[\u0B82\u0BBE-\u0BCD\u0BD7]|[\u0C00-\u0C04\u0C3E-\u0C4D]|[\u0C81-\u0C83\u0CBE-\u0CCD]|[\u0D00-\u0D03\u0D3E-\u0D4D])/g;
+
+/** Impossible virama/halant immediately followed by whitespace and a dependent vowel sign or combining mark. */
+const HALANT_SPACE_MATRA_RE =
+  /[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D]\s+(?:[\u0900-\u0903\u093A-\u094F\u0955-\u0957\u0962-\u0963]|[\u0981-\u0983\u09BC\u09BE-\u09CD\u09D7]|[\u0A01-\u0A03\u0A3C\u0A3E-\u0A4D]|[\u0A81-\u0A83\u0ABC\u0ABE-\u0ACD]|[\u0B01-\u0B03\u0B3C\u0B3E-\u0B4D]|[\u0B82\u0BBE-\u0BCD\u0BD7]|[\u0C00-\u0C04\u0C3E-\u0C4D]|[\u0C81-\u0C83\u0CBE-\u0CCD]|[\u0D00-\u0D03\u0D3E-\u0D4D])/g;
+
+/** Trailing virama/halant at word boundary before whitespace (broken conjunct split like "प् ाथमिक", "स् तर", "राष् ट्रीय"). */
+const TRAILING_HALANT_RE =
+  /[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D](?=\s|$)/g;
+
+/** Impossible consecutive dependent vowel signs in Devanagari (e.g. "किोकाता"). */
+const IMPOSSIBLE_DEV_MATRA_SEQ_RE = /[\u093E-\u094C]{2,}/g;
+/** Impossible dependent vowel sign attached to an independent Devanagari vowel (e.g. "अा", "इे"). */
+const IND_VOWEL_WITH_MATRA_RE = /[\u0905-\u0914][\u093E-\u094C]/g;
+/** Repeated question-mark substitution placeholders inside Indic text (e.g. "उत्पादन:??", "तथा ????"). */
+const INDIC_QUESTION_RUN_RE = /\?{2,}/g;
+/** Devanagari word-initial chhoti-i matra followed by non-consonant (e.g. "िो", "ि े"). */
+const BROKEN_CHHOTI_I_RE = /(?<=^|[\s([{"'“‘,:;.!?।॥\-/])\u093F(?![\u0915-\u0939\u0958-\u095F])/g;
+
+export interface IndicCorruptionReport {
+  corrupted: boolean;
+  reasons: string[];
+  score: number;
+}
+
 /**
- * Devanagari text without any vowel signs over a long stretch means the
- * matras were dropped by the extractor — the text is unreadable Hindi.
+ * Detects broken PDF ToUnicode CMap / subset font corruption inside Devanagari and
+ * other Indic scripts — even when Unicode codepoints appear valid and `\uFFFD` count is zero.
+ * Never flags normal Hindi/Marathi/Sanskrit/Bengali/Gujarati/Tamil/Telugu prose.
+ */
+export function assessIndicScriptCorruption(text: string): IndicCorruptionReport {
+  const indicChars = text.match(INDIC_SCRIPT_CHAR_RE)?.length ?? 0;
+  if (indicChars < 6) {
+    return { corrupted: false, reasons: [], score: 0 };
+  }
+
+  const reasons: string[] = [];
+  let score = 0;
+
+  const dottedCircles = text.match(ORPHAN_MARK_RE)?.length ?? 0;
+  if (dottedCircles >= 1) {
+    reasons.push("orphan-dotted-circle");
+    score += dottedCircles * 3;
+  }
+
+  const halantSpaceMatra = text.match(HALANT_SPACE_MATRA_RE)?.length ?? 0;
+  if (halantSpaceMatra >= 1) {
+    reasons.push("halant-space-matra");
+    score += halantSpaceMatra * 3;
+  }
+
+  const detachedMarks = text.match(DETACHED_INDIC_MARK_RE)?.length ?? 0;
+  if (detachedMarks >= 1) {
+    // Allow 0 false positives on clean prose; even 1 detached combining mark on short text
+    // or >= 2 on longer prose proves broken CMap positioning/encoding.
+    if (detachedMarks >= 2 || indicChars <= 260) {
+      reasons.push("detached-combining-mark");
+      score += detachedMarks * 2;
+    }
+  }
+
+  const impossibleSeq =
+    (text.match(IMPOSSIBLE_DEV_MATRA_SEQ_RE)?.length ?? 0) +
+    (text.match(IND_VOWEL_WITH_MATRA_RE)?.length ?? 0) +
+    (text.match(BROKEN_CHHOTI_I_RE)?.length ?? 0);
+  if (impossibleSeq >= 1) {
+    reasons.push("impossible-matra-sequence");
+    score += impossibleSeq * 2;
+  }
+
+  const trailingHalants = text.match(TRAILING_HALANT_RE)?.length ?? 0;
+  const wordCount = Math.max(1, text.trim().split(/\s+/).filter(Boolean).length);
+  if (trailingHalants >= 2 && trailingHalants / wordCount >= 0.03) {
+    reasons.push("split-conjunct-halants");
+    score += trailingHalants;
+  }
+
+  const questionRuns = text.match(INDIC_QUESTION_RUN_RE)?.length ?? 0;
+  if (questionRuns >= 1) {
+    reasons.push("question-placeholder-run");
+    score += questionRuns * 2;
+  }
+
+  return {
+    corrupted: score >= 2,
+    reasons,
+    score,
+  };
+}
+
+/**
+ * Returns true when text is predominantly Arabic/Urdu or Devanagari/Indic script.
+ * Used to apply script-appropriate OCR confidence thresholds because Tesseract LSTM
+ * naturally scores lower on Urdu Nastaliq / Devanagari scans than clean Latin print.
+ */
+export function isComplexScriptText(text: string): boolean {
+  const nonWs = text.replace(/\s/g, "").length;
+  if (nonWs < 6) return false;
+  const indic = text.match(INDIC_SCRIPT_CHAR_RE)?.length ?? 0;
+  const rtl = text.match(ARABIC_URDU_SCRIPT_RE)?.length ?? 0;
+  return (indic + rtl) / nonWs >= 0.4;
+}
+
+/**
+ * Devanagari text without enough vowel signs OR with broken CMap spacing/matra
+ * sequences means the font mapping dropped/corrupted glyphs — unreadable Hindi.
  */
 export function devanagariLooksBroken(text: string): boolean {
   if (!DEVANAGARI_RE.test(text)) return false;
+  if (assessIndicScriptCorruption(text).corrupted) return true;
   const letters = text.match(/[\u0900-\u097F]/g)?.length ?? 0;
   if (letters < 40) return false;
   const marks = text.match(DEVANAGARI_MARK_RE)?.length ?? 0;
@@ -451,7 +560,7 @@ export function assessPageText(
     return { unusable: true, glyphDamage: Math.max(glyphDamage, replacementCount / Math.max(1, mapped.length)), garbageRatio: 0, reason: "glyph-damage" };
   }
 
-  if (devanagariLooksBroken(joined)) {
+  if (devanagariLooksBroken(joined) || assessIndicScriptCorruption(joined).corrupted) {
     return { unusable: true, glyphDamage, garbageRatio: 0, reason: "broken-script" };
   }
 
@@ -526,15 +635,21 @@ export function filterAndAssessOcrParagraphs<T extends OcrParagraphCandidate>(
     .filter((p) => p.text.length >= 2 && !isBoilerplate(p.text));
   const rawNonWsChars = rawNonEmpty.reduce((sum, p) => sum + p.text.replace(/\s/g, "").length, 0);
 
+  const rawCombinedText = rawNonEmpty.map((p) => p.text).join(" ");
+  const isComplexPage = isComplexScriptText(rawCombinedText);
+  const paraMinConfForShort = isComplexPage ? 0.45 : 0.6;
+  const paraMinConfForCorruptTok = isComplexPage ? 0.56 : 0.72;
+
   const kept: T[] = [];
   for (const para of rawNonEmpty) {
     if (isGarbageLine(para.text)) continue;
     // Reject low-confidence short/ornamental fragments (e.g. woodcut crests/borders read as gibberish)
-    if (para.confidence < 0.6 && para.text.length < 110) continue;
+    if (para.confidence < paraMinConfForShort && para.text.length < 110) continue;
     // Reject any single paragraph containing replacement glyphs or severe intra-word OCR corruption
     if (/[\uFFFD\u25CC]/.test(para.text)) continue;
+    if (assessIndicScriptCorruption(para.text).corrupted) continue;
     const tokStats = countOcrCorruptTokens(para.text);
-    if (para.confidence < 0.72 && tokStats.corrupt >= 1 && tokStats.total <= 12) continue;
+    if (para.confidence < paraMinConfForCorruptTok && tokStats.corrupt >= 1 && tokStats.total <= 12) continue;
     kept.push(para);
   }
 
@@ -548,6 +663,11 @@ export function filterAndAssessOcrParagraphs<T extends OcrParagraphCandidate>(
     return { usable: false, paragraphs: [], weightedConfidence: 0, reason: "too-short" };
   }
 
+  const complexSurviving = isComplexScriptText(keptJoined);
+  const lowConfCharCutoff = complexSurviving ? 0.52 : 0.68;
+  const minWeightedConfidence = complexSurviving ? 0.56 : 0.75;
+  const maxLowConfFraction = complexSurviving ? 0.35 : 0.2;
+
   // Weighted confidence across surviving prose
   let confWeightSum = 0;
   let weightTotal = 0;
@@ -556,12 +676,16 @@ export function filterAndAssessOcrParagraphs<T extends OcrParagraphCandidate>(
     const w = Math.max(1, p.text.length);
     confWeightSum += p.confidence * w;
     weightTotal += w;
-    if (p.confidence < 0.68) lowConfChars += p.text.length;
+    if (p.confidence < lowConfCharCutoff) lowConfChars += p.text.length;
   }
   const weightedConfidence = Number((confWeightSum / Math.max(1, weightTotal)).toFixed(3));
   const lowConfFraction = lowConfChars / Math.max(1, keptChars);
 
-  if (devanagariLooksBroken(keptJoined) || glyphDamageRatio(keptJoined) > 0.005) {
+  if (
+    devanagariLooksBroken(keptJoined) ||
+    assessIndicScriptCorruption(keptJoined).corrupted ||
+    glyphDamageRatio(keptJoined) > 0.005
+  ) {
     return { usable: false, paragraphs: [], weightedConfidence, reason: "broken-script" };
   }
 
@@ -572,14 +696,15 @@ export function filterAndAssessOcrParagraphs<T extends OcrParagraphCandidate>(
   const { corrupt, total } = countOcrCorruptTokens(keptJoined);
   const corruptRate = total > 0 ? corrupt / total : 0;
   const keptRatio = rawNonWsChars > 0 ? keptChars / rawNonWsChars : 1;
-  const highPuritySurvivingProse = weightedConfidence >= 0.86 && corrupt === 0 && lowConfFraction === 0;
+  const highPuritySurvivingProse =
+    weightedConfidence >= (complexSurviving ? 0.72 : 0.86) && corrupt === 0 && lowConfFraction === 0;
   const minKeptRatio = highPuritySurvivingProse ? 0.42 : 0.55;
 
   // Reject degraded scans where too much of the page had to be dropped or confidence/purity is uncertain,
   // so Flow Mode shows the crisp original scanned page rather than missing or corrupted words.
   if (
-    weightedConfidence < 0.75 ||
-    lowConfFraction > 0.2 ||
+    weightedConfidence < minWeightedConfidence ||
+    lowConfFraction > maxLowConfFraction ||
     (total >= 15 && (corruptRate > 0.035 || corrupt >= 3)) ||
     (rawNonWsChars >= 120 && keptRatio < minKeptRatio)
   ) {

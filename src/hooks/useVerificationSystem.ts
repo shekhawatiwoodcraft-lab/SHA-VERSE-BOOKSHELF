@@ -270,13 +270,18 @@ export interface VerificationAuditLogRecord {
 
 export interface VerificationAdminKpis {
   pending_verification: number;
+  pending_approvals?: number;
   paid_awaiting_approval: number;
   overdue_sla_15m: number;
+  verified_payments?: number;
   active_blue_subscriptions: number;
   active_gold_subscriptions: number;
+  expired_subscriptions?: number;
   active_logo_promotions: number;
   queued_logo_promotions: number;
   pending_logo_promotions: number;
+  active_user_statuses?: number;
+  expired_user_statuses?: number;
   total_revenue_inr: number;
   refunds_count: number;
   refunds_inr: number;
@@ -1061,9 +1066,28 @@ export function useUserVerificationPortal() {
   };
 }
 
+export interface AdminProfileStatusRow {
+  id: string;
+  user_id: string;
+  channel_id: string | null;
+  plan_slug: "blue" | "gold" | "admin";
+  media_type: "image" | "video" | "text";
+  media_url: string | null;
+  text_content: string | null;
+  caption: string | null;
+  status: "active" | "expired" | "removed" | "moderated";
+  started_at: string;
+  expires_at: string;
+  moderation_reason?: string | null;
+  channel_name?: string | null;
+  user_display_name?: string | null;
+  open_reports_count?: number;
+}
+
 export interface AdminVerificationOverviewData {
   migrationPending: boolean;
   v2MigrationPending?: boolean;
+  isOfficialAppAdmin?: boolean;
   payoutAvailability?: {
     razorpayInstantRefund: boolean;
     razorpayxImpsPayout: boolean;
@@ -1075,6 +1099,8 @@ export interface AdminVerificationOverviewData {
   queueEntries?: VerificationQueueEntryRecord[];
   refunds?: VerificationRefundRecord[];
   auditLogs?: VerificationAuditLogRecord[];
+  profileStatuses?: AdminProfileStatusRow[];
+  statusReports?: Array<{ id: string; status_id: string; reason: string; created_at: string }>;
   verificationRequests: VerificationRequestRecord[];
   logoStatusRequests: LogoStatusRequestRecord[];
 }
@@ -1532,6 +1558,40 @@ export function useAdminVerificationConsole() {
     },
   });
 
+  const moderateProfileStatus = useMutation({
+    mutationFn: async (params: { statusId: string; reason: string }) => {
+      if (!isAppOwner) throw new Error("Admin authorization required.");
+      if (token) {
+        const resp = await fetch(
+          resolveClientApiUrl(`/api/verification/admin/statuses/${encodeURIComponent(params.statusId)}/moderate`),
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ reason: params.reason }),
+          },
+        );
+        const payload = await parseApiJsonIfValid<unknown>(resp);
+        if (payload !== null) return payload;
+        const errInfo = await readApiErrorIfJson(resp);
+        if (errInfo.error) throw new Error(errInfo.error);
+      }
+      const { data, error } = await supabase.rpc("admin_moderate_profile_status" as never, {
+        p_status_id: params.statusId,
+        p_reason: params.reason,
+      } as never);
+      if (error) throw new Error(error.message || "Could not moderate status.");
+      return data;
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["admin-verification-overview"] });
+      void queryClient.invalidateQueries({ queryKey: ["profile-statuses-directory"] });
+      void queryClient.invalidateQueries({ queryKey: ["my-profile-status"] });
+    },
+  });
+
   return {
     overview: overviewQuery.data,
     isLoading: overviewQuery.isLoading,
@@ -1539,6 +1599,7 @@ export function useAdminVerificationConsole() {
     adminPurchaseAction,
     settleManualRefund,
     adminPromotionAction,
+    moderateProfileStatus,
     runSchedulerTick,
     reviewVerificationRequest,
     reviewLogoStatusRequest,

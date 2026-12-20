@@ -82,6 +82,11 @@ test("detectLanguage detects English, Hindi, Urdu, Arabic, Spanish, Japanese acc
     ),
     "English"
   );
+  // Scanned PDF with zero embedded text and transliterated Urdu filename/title
+  assert.equal(detectLanguage("", null, "TAKMEEL_UL_HAJAH_VOL_01"), "Urdu");
+  assert.equal(detectLanguage("", "en", "Faizan-e-Sunnat"), "Urdu");
+  assert.equal(detectLanguage("", null, "Suno Kahani"), "Hindi");
+  assert.equal(detectLanguage("", null, "Tafsir Ibn Kathir"), "Arabic");
 });
 
 test("detectCategory classifies books accurately across categories", () => {
@@ -134,6 +139,24 @@ test("buildAutoDescription skips TOC/copyright boilerplate and extracts clean pa
   assert.ok(desc.includes("Modern software teams succeed"));
   assert.ok(!desc.includes("All rights reserved"));
   assert.ok(!desc.includes("....."));
+});
+
+test("buildAutoDescription rejects broken Devanagari CMap text and uses clean fallback metadata", () => {
+  const brokenSample = [
+    "सुनो कहानी उच्च प् ाथमिक स् तर के म िए मह ं दी की पूरक पुस्तक",
+    "प् थ मि संस ् क रण ISBN 978-93-5007-315-5 जून 2015 ज् वे ष ् ठ 1937 सर ा वा म धकार",
+  ].join("\n\n");
+
+  const desc = buildAutoDescription({
+    title: "सुनो कहानी",
+    author: "NCERT",
+    sampleText: brokenSample,
+    pages: 57,
+    language: "Hindi",
+    category: "Fiction",
+  });
+
+  assert.equal(desc, "सुनो कहानी by NCERT (Fiction • Hindi • 57 pages).");
 });
 
 test("validateBulkFileSelection enforces max 20 books, file size, PDF-only format, and dedupe", () => {

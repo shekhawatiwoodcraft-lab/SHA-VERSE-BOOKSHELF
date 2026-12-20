@@ -18,6 +18,15 @@ export default defineConfig(({ mode }) => {
   },
   build: {
     sourcemap: false,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          "vendor-react": ["react", "react-dom", "react-router-dom"],
+          "vendor-supabase": ["@supabase/supabase-js"],
+          "vendor-query": ["@tanstack/react-query"],
+        },
+      },
+    },
   },
   plugins: [
     react(),
@@ -31,9 +40,19 @@ export default defineConfig(({ mode }) => {
       devOptions: { enabled: false },
       filename: "sw.js",
       workbox: {
-        // Precache only immutable, versioned build assets + static icons.
+        // Precache only lightweight app-shell assets; heavy reader/admin/chart
+        // chunks are cached on demand via runtimeCaching below.
         globDirectory: "dist",
         globPatterns: ["**/*.{js,css,woff,woff2}", "icons/*.png", "favicon.ico"],
+        globIgnores: [
+          "**/epub-*.js",
+          "**/BarChart-*.js",
+          "**/AdminPanel-*.js",
+          "**/BookReader-*.js",
+          "**/pdf.worker*.js",
+          "**/tesseract*.js",
+          "**/recharts*.js",
+        ],
         navigateFallback: null,
         cleanupOutdatedCaches: true,
         clientsClaim: true,

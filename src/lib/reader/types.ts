@@ -271,6 +271,6 @@ export interface Highlight {
   createdAt: number;
 }
 
-export const REFLOW_MODEL_VERSION = 11;
+export const REFLOW_MODEL_VERSION = 12;
 export const SEMANTIC_SCHEMA_VERSION = 1;
-export const FLOW_ALGORITHM_VERSION = "flow-v2.1.0";
+export const FLOW_ALGORITHM_VERSION = "flow-v2.2.0";

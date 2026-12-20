@@ -26,6 +26,7 @@ interface Options {
   url?: string;
   title?: string;
   author?: string;
+  metadataLanguage?: string;
   enabled: boolean;
   ocr?: boolean;
   ocrLanguage?: string;
@@ -103,7 +104,16 @@ function manifestToReflowBook(
   };
 }
 
-export function useReflowBook({ bookId, url, title, author, enabled, ocr, ocrLanguage }: Options) {
+export function useReflowBook({
+  bookId,
+  url,
+  title,
+  author,
+  metadataLanguage,
+  enabled,
+  ocr,
+  ocrLanguage,
+}: Options) {
   const [state, setState] = useState<State>(INITIAL);
   const abortRef = useRef<AbortController | null>(null);
   const runIdRef = useRef(0);
@@ -218,6 +228,7 @@ export function useReflowBook({ bookId, url, title, author, enabled, ocr, ocrLan
           bookId,
           title,
           author,
+          metadataLanguage,
           ocr,
           ocrLanguage,
           signal: controller.signal,
@@ -266,7 +277,7 @@ export function useReflowBook({ bookId, url, title, author, enabled, ocr, ocrLan
         }));
       }
     },
-    [bookId, url, title, author, enabled, ocr, ocrLanguage],
+    [bookId, url, title, author, metadataLanguage, enabled, ocr, ocrLanguage],
   );
 
   useEffect(() => {

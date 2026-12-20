@@ -41,6 +41,7 @@ import { useToast } from "@/components/ui/use-toast";
 import {
   lookupIfscDetails,
   useAdminVerificationConsole,
+  type AdminProfileStatusRow,
   type LogoStatusRequestRecord,
   type VerificationPromotionRecord,
   type VerificationPurchaseRecord,
@@ -48,6 +49,7 @@ import {
   type VerificationRequestRecord,
 } from "@/hooks/useVerificationSystem";
 import { VerificationBadge } from "@/components/verification/VerificationBadge";
+import { APP_LOGO_EXCLUSIVE_NOTICE } from "@/modules/verification/lib/dailyStatusRules";
 import {
   isPurchaseOverdueSla,
   validateAdminReviewDecision,
@@ -68,7 +70,8 @@ type ActionReasonTarget =
   | { kind: "promo_reject"; promo: VerificationPromotionRecord }
   | { kind: "promo_cancel"; promo: VerificationPromotionRecord }
   | { kind: "legacy_verification"; req: VerificationRequestRecord }
-  | { kind: "legacy_logo"; req: LogoStatusRequestRecord };
+  | { kind: "legacy_logo"; req: LogoStatusRequestRecord }
+  | { kind: "status_moderate"; statusRow: AdminProfileStatusRow };
 
 type FilterTab = "pending" | "overdue" | "approved" | "rejected" | "all";
 
@@ -81,6 +84,7 @@ export function AdminVerificationPanel() {
     adminPurchaseAction,
     settleManualRefund,
     adminPromotionAction,
+    moderateProfileStatus,
     runSchedulerTick,
     reviewVerificationRequest,
     reviewLogoStatusRequest,
@@ -172,7 +176,7 @@ export function AdminVerificationPanel() {
       });
       toast({
         title: "Receiving Bank Account Saved",
-        description: "Users purchasing Blue (₹1) or Golden (₹2) ticks now see these details live.",
+        description: "Users purchasing Blue (₹750/mo) or Golden (₹950/mo) ticks now see these details live.",
       });
     } catch (err) {
       toast({
@@ -307,6 +311,19 @@ export function AdminVerificationPanel() {
             action === "reject"
               ? "Quota preserved (not deducted); user notified via email."
               : "Removed from live/queue slot cleanly.",
+        });
+      } else if (reasonTarget.kind === "status_moderate") {
+        if (reasonInput.trim().length < 5) {
+          toast({ title: "Reason Required", description: "Enter at least 5 characters.", variant: "destructive" });
+          return;
+        }
+        await moderateProfileStatus.mutateAsync({
+          statusId: reasonTarget.statusRow.id,
+          reason: reasonInput.trim(),
+        });
+        toast({
+          title: "User Status Removed",
+          description: "The violating status has been moderated and logged in the audit trail.",
         });
       } else if (reasonTarget.kind === "legacy_verification") {
         const check = validateAdminReviewDecision({ decision: "reject", rejectionReason: reasonInput });
@@ -543,7 +560,7 @@ export function AdminVerificationPanel() {
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <h2 className="text-base font-semibold">Live Verification &amp; Promotion Metrics</h2>
+            <h2 className="text-base font-semibold">Verification &amp; Subscription Management</h2>
             <VerificationBadge tier="gold" isPermanentAdmin size="md" showLabel />
           </div>
           <Button
@@ -556,8 +573,13 @@ export function AdminVerificationPanel() {
             data-testid="admin-run-scheduler-btn"
           >
             <RefreshCw className={cn("w-3.5 h-3.5", runSchedulerTick.isPending && "animate-spin")} />
-            Run Queue &amp; Expiry Tick
+            Run Daily Quota &amp; Expiry Tick
           </Button>
+        </div>
+
+        <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs flex items-start gap-2">
+          <ShieldCheck className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+          <span>{APP_LOGO_EXCLUSIVE_NOTICE}</span>
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
@@ -599,6 +621,7 @@ export function AdminVerificationPanel() {
             </div>
             <div className="text-[11px] text-muted-foreground">
               Active Subs ({kpis?.active_blue_subscriptions ?? 0}B / {kpis?.active_gold_subscriptions ?? 0}G)
+              {kpis?.expired_subscriptions ? ` · ${kpis.expired_subscriptions} exp` : ""}
             </div>
           </Card>
 
@@ -606,10 +629,10 @@ export function AdminVerificationPanel() {
             <Sparkles className="w-4 h-4 text-amber-500 mb-1" />
             <div className="text-xl font-bold">
               {kpis
-                ? `${kpis.active_logo_promotions}/${kpis.queued_logo_promotions}`
-                : `0/${scheduledPromos.length}`}
+                ? `${kpis.active_user_statuses ?? 0}/${kpis.expired_user_statuses ?? 0}`
+                : `${(overview?.profileStatuses ?? []).filter((s) => s.status === "active").length}/0`}
             </div>
-            <div className="text-[11px] text-muted-foreground">Live / Queued Promos</div>
+            <div className="text-[11px] text-muted-foreground">Active / Ended User Statuses</div>
           </Card>
 
           <Card className="p-3.5">
@@ -641,7 +664,7 @@ export function AdminVerificationPanel() {
             Official App Admin Receiving Bank Account
           </h2>
           <p className="text-xs text-muted-foreground mt-0.5">
-            Users choosing Manual Bank Transfer inside Settings see these details for ₹1 (Blue Tick) and ₹2 (Golden Tick).
+            Users choosing Manual Bank Transfer inside Settings see these details for ₹750/mo (Blue Tick · 6h/day IST) and ₹950/mo (Golden Tick · 12h/day IST).
           </p>
         </div>
 
@@ -716,7 +739,7 @@ export function AdminVerificationPanel() {
               id="admin-bank-instructions"
               value={instructions}
               onChange={(e) => setInstructions(e.target.value)}
-              placeholder="Transfer exact ₹1 or ₹2 and enter UTR reference..."
+              placeholder="Transfer exact ₹750 or ₹950 and enter UTR reference..."
             />
           </div>
           <div className="sm:col-span-2 lg:col-span-3">
@@ -991,11 +1014,76 @@ export function AdminVerificationPanel() {
         </section>
       )}
 
-      {/* 3. App Logo Status Promotion & FIFO Queue Manager */}
+      {/* 3. Active User Profile & Channel Statuses Moderation */}
+      <section className="space-y-3" data-testid="admin-profile-statuses-section">
+        <h3 className="text-sm sm:text-base font-semibold flex items-center gap-2">
+          <Sparkles className="w-4 h-4 text-sky-500" />
+          User Profile &amp; Channel Statuses ({(overview?.profileStatuses ?? []).length})
+        </h3>
+        {(overview?.profileStatuses ?? []).length === 0 ? (
+          <Card className="p-6 text-center text-xs sm:text-sm text-muted-foreground">
+            No user or channel statuses posted yet.
+          </Card>
+        ) : (
+          <div className="space-y-2.5">
+            {(overview?.profileStatuses ?? []).slice(0, 30).map((st) => (
+              <Card key={st.id} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1 min-w-0 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <VerificationBadge
+                      tier={st.plan_slug === "admin" ? "gold" : st.plan_slug}
+                      isPermanentAdmin={st.plan_slug === "admin"}
+                      size="sm"
+                    />
+                    <span className="font-semibold">{st.channel_name || st.user_display_name || "Creator"}</span>
+                    <Badge variant="outline" className="capitalize text-[10px]">
+                      {st.media_type}
+                    </Badge>
+                    <Badge
+                      variant={st.status === "active" ? "default" : st.status === "moderated" ? "destructive" : "secondary"}
+                      className="capitalize text-[10px]"
+                    >
+                      {st.status}
+                    </Badge>
+                    {(st.open_reports_count ?? 0) > 0 && (
+                      <Badge variant="destructive" className="text-[10px]">
+                        {st.open_reports_count} Report{(st.open_reports_count ?? 0) > 1 ? "s" : ""}
+                      </Badge>
+                    )}
+                  </div>
+                  <p className="text-foreground/90 break-words">
+                    {st.text_content || st.caption || st.media_url || "Status media"}
+                  </p>
+                  {st.moderation_reason && (
+                    <p className="text-destructive">Moderation Reason: {st.moderation_reason}</p>
+                  )}
+                </div>
+                {st.status === "active" && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="destructive"
+                    className="h-8 text-xs shrink-0 gap-1"
+                    onClick={() => {
+                      setReasonTarget({ kind: "status_moderate", statusRow: st });
+                      setReasonInput("");
+                    }}
+                  >
+                    <XCircle className="w-3.5 h-3.5" />
+                    Remove &amp; Log
+                  </Button>
+                )}
+              </Card>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* 3A. Historical App Logo Status Archive (Locked: Official App Admin Only) */}
       <section className="space-y-3">
         <h3 className="text-sm sm:text-base font-semibold flex items-center gap-2">
           <Sparkles className="w-4 h-4 text-amber-500" />
-          App Logo Status Promotions &amp; FIFO Queue ({useV2Tables ? filteredPromotions.length : legacyLogoRequests.length})
+          App Logo Status (Official App Admin Only) · Legacy Queue ({useV2Tables ? filteredPromotions.length : legacyLogoRequests.length})
         </h3>
 
         {useV2Tables ? (

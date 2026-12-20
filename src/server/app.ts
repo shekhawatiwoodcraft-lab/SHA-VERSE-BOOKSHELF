@@ -37,6 +37,8 @@ import { registerCompressionRoutes } from "../lib/compression/optimizationRoutes
 import { registerAccountDeletionRoutes } from "../lib/account/deleteAccountServer";
 import { registerAdminRoutes } from "../lib/admin/adminRoutes";
 import { registerVerificationRoutes } from "../lib/verification/verificationRoutes";
+import { R2StorageClient, readR2ConfigFromEnv } from "../lib/storage/r2Client";
+import { registerR2StorageRoutes } from "../lib/storage/r2Routes";
 
 const PORT = Number(process.env.PORT || 3000);
 const SUPABASE_ENABLED = true;
@@ -695,10 +697,13 @@ export async function startServer() {
     authorizer: bookAuthorizer,
   });
 
+  const r2StorageClient = new R2StorageClient(readR2ConfigFromEnv(process.env));
+
   const bookOptimizationManager = new BookOptimizationManager({
     supabaseUrl: SUPABASE_URL,
     supabaseAnonKey: SUPABASE_ANON_KEY,
     supabaseSecretKey,
+    r2Client: r2StorageClient,
   });
 
   registerCompressionRoutes(app, {
@@ -708,6 +713,17 @@ export async function startServer() {
     getAllowedOrigins: () =>
       getAllowedCorsOrigins(process.env.APP_URL, process.env.CORS_ALLOWED_ORIGINS),
     authorizer: bookAuthorizer,
+  });
+
+  registerR2StorageRoutes(app, {
+    r2: r2StorageClient,
+    verifyStrictAuth,
+    checkRateLimit,
+    getAllowedOrigins: () =>
+      getAllowedCorsOrigins(process.env.APP_URL, process.env.CORS_ALLOWED_ORIGINS),
+    supabaseUrl: SUPABASE_URL,
+    supabaseAnonKey: SUPABASE_ANON_KEY,
+    supabaseSecretKey,
   });
 
   registerAccountDeletionRoutes(app, {

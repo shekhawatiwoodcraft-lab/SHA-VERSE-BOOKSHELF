@@ -10,6 +10,7 @@ import { extractStorageObjectPath } from "@/modules/bookshelf/lib/bookDeletion";
 import { useRealtimeScope } from "@/hooks/useRealtimeScope";
 import { realtimeManager } from "@/lib/realtime/realtimeManager";
 import type { BookPatch } from "@/lib/realtime/cachePatchers";
+import { resolveClientApiUrl } from "@/lib/ai/apiBase";
 
 export interface BookRating {
   id: string;
@@ -449,6 +450,28 @@ export const useBookInteractions = (bookId?: string) => {
           await supabase.storage.from("books").remove(pathsToRemove);
         } catch (storageErr) {
           console.warn("[useBookInteractions] Storage cleanup skipped:", storageErr);
+        }
+      }
+
+      // Best-effort cleanup if the PDF was stored on Cloudflare R2
+      const supabaseBookPath = extractStorageObjectPath(bookRow?.book_url, "books");
+      if (bookRow?.book_url && !supabaseBookPath && /^https?:\/\//i.test(bookRow.book_url)) {
+        try {
+          const { data: sess } = await supabase.auth.getSession();
+          const token = sess.session?.access_token;
+          if (token) {
+            await fetch(resolveClientApiUrl("/api/storage/r2/delete"), {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-Requested-With": "XMLHttpRequest",
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({ publicUrl: bookRow.book_url }),
+            });
+          }
+        } catch {
+          /* non-blocking cleanup */
         }
       }
     },

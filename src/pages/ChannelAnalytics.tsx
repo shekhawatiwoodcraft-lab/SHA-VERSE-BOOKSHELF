@@ -8,6 +8,7 @@ import { useChannelAnalytics } from "@/hooks/useChannelAnalytics";
 import { ChannelAnalyticsPanel } from "@/components/bookshelf/analytics/ChannelAnalyticsPanel";
 import { useSmartBack } from "@/lib/navigation";
 import { VerificationBadge } from "@/components/verification/VerificationBadge";
+import { ProfileStatusAvatar } from "@/components/verification/ProfileStatusAvatar";
 import {
   resolveChannelVerificationBadge,
   useVerifiedChannelsDirectory,
@@ -61,10 +62,12 @@ const ChannelAnalytics = () => {
             >
               <ArrowLeft className="w-5 h-5" />
             </Button>
-            <Avatar className="w-9 h-9 border border-border shrink-0">
-              <AvatarImage src={channel.avatar_url || ""} />
-              <AvatarFallback>{channel.name?.charAt(0) || "C"}</AvatarFallback>
-            </Avatar>
+            <ProfileStatusAvatar userId={channel.user_id} channelId={channel.id}>
+              <Avatar className="w-9 h-9 border border-border shrink-0">
+                <AvatarImage src={channel.avatar_url || ""} />
+                <AvatarFallback>{channel.name?.charAt(0) || "C"}</AvatarFallback>
+              </Avatar>
+            </ProfileStatusAvatar>
             <div className="min-w-0">
               <h1 className="font-semibold text-base truncate flex items-center gap-1.5">
                 <BarChart3 className="w-4 h-4 text-primary shrink-0" />

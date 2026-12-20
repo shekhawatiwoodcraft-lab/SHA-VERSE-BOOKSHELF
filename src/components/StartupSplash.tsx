@@ -8,8 +8,8 @@ import logo from "@/assets/sha-verse-bookshelf-logo.png";
  * Shows once per browser session (sessionStorage).
  */
 const SESSION_KEY = "__sv_splash_shown__";
-const TOTAL_MS = 3000;
-const FADE_OUT_MS = 420;
+const TOTAL_MS = 420;
+const FADE_OUT_MS = 220;
 
 export const StartupSplash = () => {
   const [visible, setVisible] = useState(() => {
@@ -32,8 +32,8 @@ export const StartupSplash = () => {
 
     const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
-    const fadeAt = reduce ? 500 : TOTAL_MS - FADE_OUT_MS;
-    const unmountAt = reduce ? 500 + FADE_OUT_MS : TOTAL_MS;
+    const fadeAt = reduce ? 0 : TOTAL_MS - FADE_OUT_MS;
+    const unmountAt = reduce ? FADE_OUT_MS : TOTAL_MS;
 
     const t1 = window.setTimeout(() => setLeaving(true), fadeAt);
     const t2 = window.setTimeout(() => setVisible(false), unmountAt);
@@ -61,7 +61,7 @@ export const StartupSplash = () => {
         overflow: "hidden",
         opacity: leaving ? 0 : 1,
         transition: `opacity ${FADE_OUT_MS}ms cubic-bezier(0.22,1,0.36,1)`,
-        pointerEvents: leaving ? "none" : "auto",
+        pointerEvents: "none",
         paddingTop: "env(safe-area-inset-top)",
         paddingBottom: "env(safe-area-inset-bottom)",
       }}

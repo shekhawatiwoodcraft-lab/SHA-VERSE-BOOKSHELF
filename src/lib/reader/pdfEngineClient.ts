@@ -71,19 +71,34 @@ export interface PdfRemoteSearchHit {
   matchIndex: number;
 }
 
+const STATUS_TIMEOUT_MS = 1800;
+
 export async function fetchPdfDocumentStatus(
   documentId: string,
   signal?: AbortSignal,
 ): Promise<PdfDocumentStatusDto | null> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), STATUS_TIMEOUT_MS);
+  const onAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) {
+      clearTimeout(timeoutId);
+      return null;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
   try {
     const res = await fetch(
       pdfApiUrl(`/api/pdf/documents/${encodeURIComponent(documentId)}/status`),
-      { headers: await pdfHeaders(), signal },
+      { headers: await pdfHeaders(), signal: controller.signal },
     );
     if (!res.ok) return null;
     return (await res.json()) as PdfDocumentStatusDto;
   } catch {
     return null;
+  } finally {
+    clearTimeout(timeoutId);
+    signal?.removeEventListener("abort", onAbort);
   }
 }
 

@@ -709,6 +709,21 @@ class RealtimeSyncManager {
         )
         .on(
           "postgres_changes",
+          { event: "*", schema: "public", table: "profile_statuses" },
+          () => {
+            void this.queryClient?.invalidateQueries({ queryKey: ["profile-statuses-directory"] });
+            void this.queryClient?.invalidateQueries({ queryKey: ["my-profile-status"] });
+          },
+        )
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "verification_daily_usage", filter: `user_id=eq.${userId}` },
+          () => {
+            void this.queryClient?.invalidateQueries({ queryKey: ["my-profile-status"] });
+          },
+        )
+        .on(
+          "postgres_changes",
           { event: "*", schema: "public", table: "verification_refunds", filter: `user_id=eq.${userId}` },
           () => {
             void this.queryClient?.invalidateQueries({ queryKey: ["verification-portal"] });
@@ -838,6 +853,14 @@ class RealtimeSyncManager {
           { event: "*", schema: "public", table: "verification_promotion_queue" },
           () => {
             void this.queryClient?.invalidateQueries({ queryKey: ["admin-verification-overview"] });
+          },
+        )
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "profile_statuses" },
+          () => {
+            void this.queryClient?.invalidateQueries({ queryKey: ["admin-verification-overview"] });
+            void this.queryClient?.invalidateQueries({ queryKey: ["profile-statuses-directory"] });
           },
         )
         .on(

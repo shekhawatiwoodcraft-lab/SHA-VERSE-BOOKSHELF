@@ -95,6 +95,10 @@ const PDFViewer = ({
   const renderIdRef = useRef(0);
   const renderTaskRef = useRef<pdfjsLib.RenderTask | null>(null);
   const touchRef = useRef<{ x: number; y: number; time: number } | null>(null);
+  const onTotalPagesChangeRef = useRef(onTotalPagesChange);
+  const onOutlineExtractedRef = useRef(onOutlineExtracted);
+  onTotalPagesChangeRef.current = onTotalPagesChange;
+  onOutlineExtractedRef.current = onOutlineExtracted;
 
   // Update container width & height on resize using ResizeObserver for reliability
   useEffect(() => {
@@ -145,6 +149,8 @@ const PDFViewer = ({
   // Load PDF document
   useEffect(() => {
     let isMounted = true;
+    let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
+    let loadedPdf: pdfjsLib.PDFDocumentProxy | null = null;
 
     const loadPDF = async () => {
       try {
@@ -160,7 +166,7 @@ const PDFViewer = ({
         // Use PDF.js native URL loading so the worker streams the file in
         // small HTTP-range chunks instead of buffering the whole file in memory.
         // This prevents WebView freezes on large (>50MB) PDFs on mobile.
-        const loadingTask = pdfjsLib.getDocument({
+        loadingTask = pdfjsLib.getDocument({
           url,
           cMapUrl: `https://cdn.jsdelivr.net/npm/pdfjs-dist@${pdfjsLib.version}/cmaps/`,
           cMapPacked: true,
@@ -173,23 +179,31 @@ const PDFViewer = ({
 
         const pdf = await loadingTask.promise;
 
-        if (!isMounted) return;
-
-        setPdfDoc(pdf);
-        onTotalPagesChange(pdf.numPages);
-
-        // Extract outline/TOC
-        try {
-          const outline = await pdf.getOutline();
-          if (outline && onOutlineExtracted) {
-            const processedOutline = await processOutline(pdf, outline);
-            onOutlineExtracted(processedOutline);
-          }
-        } catch (outlineError) {
-          console.warn("Could not extract PDF outline:", outlineError);
+        if (!isMounted) {
+          void pdf.destroy();
+          return;
         }
 
+        loadedPdf = pdf;
+        setPdfDoc(pdf);
+        onTotalPagesChangeRef.current(pdf.numPages);
+        // Unblock page 1 rendering immediately; extract TOC/outline in background.
         setIsLoading(false);
+
+        if (onOutlineExtractedRef.current) {
+          void (async () => {
+            try {
+              const outline = await pdf.getOutline();
+              if (!isMounted || !outline || !onOutlineExtractedRef.current) return;
+              const processedOutline = await processOutline(pdf, outline);
+              if (isMounted) {
+                onOutlineExtractedRef.current(processedOutline);
+              }
+            } catch (outlineError) {
+              console.warn("Could not extract PDF outline:", outlineError);
+            }
+          })();
+        }
       } catch (err) {
         if (!isMounted) return;
         console.error("[PDFViewer] Error loading PDF:", err);
@@ -203,8 +217,13 @@ const PDFViewer = ({
     return () => {
       isMounted = false;
       renderTaskRef.current?.cancel();
+      if (loadedPdf) {
+        void loadedPdf.destroy();
+      } else if (loadingTask) {
+        void loadingTask.destroy();
+      }
     };
-  }, [url, onTotalPagesChange, onOutlineExtracted]);
+  }, [url]);
 
   // Process PDF outline to extract page numbers
   const processOutline = async (

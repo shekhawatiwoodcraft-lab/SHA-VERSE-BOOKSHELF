@@ -37,6 +37,7 @@ import { useRegisterBackOverlay, useSmartBack } from "@/lib/navigation";
 import { isSchemaMissingError } from "@/integrations/supabase/config";
 import { useRealtimeScope } from "@/hooks/useRealtimeScope";
 import { VerificationBadge } from "@/components/verification/VerificationBadge";
+import { ProfileStatusAvatar } from "@/components/verification/ProfileStatusAvatar";
 import {
   resolveChannelVerificationBadge,
   useVerifiedChannelsDirectory,
@@ -182,11 +183,7 @@ const BookDetail = () => {
           if (counted) {
             queryClient.invalidateQueries({ queryKey: ["book", bookId] });
             queryClient.invalidateQueries({ queryKey: ["channelMetrics"] });
-            queryClient.invalidateQueries({ queryKey: ["channel-analytics-raw"] });
             queryClient.invalidateQueries({ queryKey: ["book-analytics-raw", bookId] });
-            queryClient.invalidateQueries({ queryKey: ["books", "feed"] });
-            queryClient.invalidateQueries({ queryKey: ["books", "trending"] });
-            queryClient.invalidateQueries({ queryKey: ["books", "detail", bookId] });
           }
         } catch (e) {
           console.error("Failed to track view:", e);
@@ -390,10 +387,12 @@ const BookDetail = () => {
                   className="p-3 mb-4 inline-flex items-center gap-3 cursor-pointer hover:bg-accent/50 transition-colors"
                   onClick={() => navigate(`/bookshelf/channel/${book.channel.id}`)}
                 >
-                  <Avatar className="w-10 h-10">
-                    <AvatarImage key={book.channel.avatar_url || "empty"} src={book.channel.avatar_url || ""} />
-                    <AvatarFallback>{book.channel.name.charAt(0)}</AvatarFallback>
-                  </Avatar>
+                  <ProfileStatusAvatar userId={book.channel.user_id} channelId={book.channel.id}>
+                    <Avatar className="w-10 h-10">
+                      <AvatarImage key={book.channel.avatar_url || "empty"} src={book.channel.avatar_url || ""} />
+                      <AvatarFallback>{book.channel.name.charAt(0)}</AvatarFallback>
+                    </Avatar>
+                  </ProfileStatusAvatar>
                   <div>
                     <p className="font-medium text-sm flex items-center gap-1.5">
                       <span>{book.channel.name}</span>
@@ -490,6 +489,12 @@ const BookDetail = () => {
             <div className="flex flex-wrap justify-center sm:justify-start gap-2">
               <Button
                 onClick={handleStartReading}
+                onMouseEnter={() => {
+                  void import("./BookReader");
+                }}
+                onPointerDown={() => {
+                  void import("./BookReader");
+                }}
                 className="gap-2"
                 title="Start reading this book"
               >

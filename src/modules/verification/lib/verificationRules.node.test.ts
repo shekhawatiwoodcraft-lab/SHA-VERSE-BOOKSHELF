@@ -23,14 +23,16 @@ import {
   detectBankFromIfscPrefix,
 } from "./bankDetection";
 
-test("verification plan pricing and App Logo quotas match ₹1 (6h once) and ₹2 (12h once)", () => {
-  assert.equal(VERIFICATION_PLANS.blue.priceInr, 1);
-  assert.equal(VERIFICATION_PLANS.blue.logoStatusDurationHours, 6);
-  assert.equal(VERIFICATION_PLANS.blue.logoStatusMonthlyQuota, 1);
+test("verification plan pricing and daily IST status quotas match ₹750 (6h/day) and ₹950 (12h/day)", () => {
+  assert.equal(VERIFICATION_PLANS.blue.priceInr, 750);
+  assert.equal(VERIFICATION_PLANS.blue.dailyStatusHours, 6);
+  assert.equal(VERIFICATION_PLANS.blue.dailyStatusSeconds, 21600);
+  assert.equal(VERIFICATION_PLANS.blue.logoStatusMonthlyQuota, 0);
 
-  assert.equal(VERIFICATION_PLANS.gold.priceInr, 2);
-  assert.equal(VERIFICATION_PLANS.gold.logoStatusDurationHours, 12);
-  assert.equal(VERIFICATION_PLANS.gold.logoStatusMonthlyQuota, 1);
+  assert.equal(VERIFICATION_PLANS.gold.priceInr, 950);
+  assert.equal(VERIFICATION_PLANS.gold.dailyStatusHours, 12);
+  assert.equal(VERIFICATION_PLANS.gold.dailyStatusSeconds, 43200);
+  assert.equal(VERIFICATION_PLANS.gold.logoStatusMonthlyQuota, 0);
 
   assert.ok(VERIFICATION_GUIDELINES_AND_TERMS.length >= 5);
   assert.ok(VERIFICATION_PLAN_COMPARISON_ROWS.length >= 6);
@@ -67,28 +69,48 @@ test("App Admin always resolves to permanent gold tier while paid ticks auto-exp
   assert.equal(formatVerificationRemainingLabel("2026-12-15T12:00:00Z", now), "Expired");
 });
 
-test("once-per-month App Logo status quota locks after 1 request in active billing cycle", () => {
+test("paid subscribers get own Profile/Channel status privileges ONLY and NEVER App Logo Status authority", () => {
   const blueAvailable = getVerificationPrivileges({
     effectiveTier: "blue",
-    cycleUsedCount: 0,
+    dailyRemainingSeconds: 3600,
   });
-  assert.equal(blueAvailable.canRequestLogoStatus, true);
-  assert.equal(blueAvailable.logoStatusHours, 6);
-  assert.equal(blueAvailable.remainingThisCycle, 1);
+  assert.equal(blueAvailable.canManageOwnProfileStatus, true);
+  assert.equal(blueAvailable.canManageAppLogoStatus, false);
+  assert.equal(blueAvailable.canRequestLogoStatus, false);
+  assert.equal(blueAvailable.dailyStatusHours, 6);
+  assert.equal(blueAvailable.dailyStatusSeconds, 21600);
 
-  const blueUsed = getVerificationPrivileges({
+  const blueExhausted = getVerificationPrivileges({
     effectiveTier: "blue",
-    cycleUsedCount: 1,
+    dailyRemainingSeconds: 0,
   });
-  assert.equal(blueUsed.canRequestLogoStatus, false);
-  assert.equal(blueUsed.remainingThisCycle, 0);
+  assert.equal(blueExhausted.canManageOwnProfileStatus, false);
+  assert.equal(blueExhausted.canManageAppLogoStatus, false);
 
   const goldAvailable = getVerificationPrivileges({
     effectiveTier: "gold",
-    cycleUsedCount: 0,
+    dailyRemainingSeconds: 43200,
   });
-  assert.equal(goldAvailable.canRequestLogoStatus, true);
-  assert.equal(goldAvailable.logoStatusHours, 12);
+  assert.equal(goldAvailable.canManageOwnProfileStatus, true);
+  assert.equal(goldAvailable.canManageAppLogoStatus, false);
+  assert.equal(goldAvailable.canRequestLogoStatus, false);
+  assert.equal(goldAvailable.dailyStatusHours, 12);
+
+  const officialAdmin = getVerificationPrivileges({
+    effectiveTier: "gold",
+    isPermanentAdmin: true,
+    isOfficialAppAdmin: true,
+  });
+  assert.equal(officialAdmin.canManageAppLogoStatus, true);
+  assert.equal(officialAdmin.canRequestLogoStatus, true);
+
+  const ordinaryAdmin = getVerificationPrivileges({
+    effectiveTier: "gold",
+    isPermanentAdmin: true,
+    isOfficialAppAdmin: false,
+  });
+  assert.equal(ordinaryAdmin.canManageAppLogoStatus, false);
+  assert.equal(ordinaryAdmin.canRequestLogoStatus, false);
 });
 
 test("bank account & IFSC auto-detection fills fields accurately from saved profiles, patterns, and IFSC prefix", () => {
@@ -149,7 +171,7 @@ test("bank payment & Razorpay v2 validators enforce checkboxes, authoritative IN
     termsAccepted: true,
   });
   assert.equal(validGold.ok, true);
-  assert.equal(validGold.data?.amountInr, 2);
+  assert.equal(validGold.data?.amountInr, 950);
   assert.equal(validGold.data?.logoStatusHours, 12);
   assert.equal(validGold.data?.payerIfscCode, "HDFC0001234");
   assert.equal((validGold.data as { transferDate?: string })?.transferDate, "2026-12-18");
@@ -168,8 +190,8 @@ test("bank payment & Razorpay v2 validators enforce checkboxes, authoritative IN
     payerEmail: "creator@example.com",
   });
   assert.equal(rzpValid.ok, true);
-  assert.equal(rzpValid.data?.amountInr, 2);
-  assert.equal(rzpValid.data?.amountPaise, 200);
+  assert.equal(rzpValid.data?.amountInr, 950);
+  assert.equal(rzpValid.data?.amountPaise, 95000);
 });
 
 test("admin purchase/promotion validators, SLA >15m overdue check, and URL sanitizer enforce safety rules", () => {

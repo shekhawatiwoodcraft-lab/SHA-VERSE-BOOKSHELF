@@ -3,6 +3,7 @@ import { Book, Eye, ThumbsUp, Star } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { useNavigate } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
 import { Book as BookType } from "@/hooks/useBooks";
 import { recordBookView } from "@/lib/analytics/tracking";
 import { VerificationBadge } from "@/components/verification/VerificationBadge";
@@ -25,6 +26,7 @@ const getRankBadgeStyle = (rank: number) => {
 
 const BookCardComponent = ({ book, rankBadge }: BookCardProps) => {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { directory } = useVerifiedChannelsDirectory();
   const channelBadge = book.channel
     ? resolveChannelVerificationBadge(directory, {
@@ -37,6 +39,7 @@ const BookCardComponent = ({ book, rankBadge }: BookCardProps) => {
     : { tier: "none" as const, isPermanentAdmin: false };
 
   const handleBookOpen = () => {
+    queryClient.setQueryData(["book", book.id], (existing: unknown) => existing ?? book);
     void recordBookView(book.id);
     navigate(`/bookshelf/book/${book.id}`, { state: { countedView: true } });
   };
@@ -76,6 +79,7 @@ const BookCardComponent = ({ book, rankBadge }: BookCardProps) => {
             src={book.cover_thumbnail_url || book.cover_url || ""}
             alt={book.title}
             loading="lazy"
+            decoding="async"
             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
           />
         ) : (

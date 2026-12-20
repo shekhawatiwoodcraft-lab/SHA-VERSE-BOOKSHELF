@@ -51,7 +51,7 @@ export function AdminVerificationAlertBell() {
     if (prevPendingRef.current !== null && totalPending > prevPendingRef.current) {
       toast({
         title: "New Verification Request Received",
-        description: `${totalPending} verification / promotion request(s) awaiting your Admin review.`,
+        description: `${totalPending} verification request(s) awaiting your Admin review.`,
       });
     }
     prevPendingRef.current = totalPending;
@@ -66,7 +66,7 @@ export function AdminVerificationAlertBell() {
       size="sm"
       onClick={() => navigate("/admin?tab=verification")}
       aria-label={`Admin verification notifications (${totalPending} pending${overdueCount > 0 ? `, ${overdueCount} overdue` : ""})`}
-      title="Admin Tick Verification & Promotion Queue"
+      title="Admin Tick Verification Queue"
       data-testid="admin-verification-alert-bell"
       className="relative h-9 px-2.5 gap-1.5 rounded-full shrink-0"
     >

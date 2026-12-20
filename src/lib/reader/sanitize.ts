@@ -105,13 +105,26 @@ function repairMojibake(input: string): string {
   }
 }
 
-/** Fix visual-order Devanagari pre-base chhoti i-matra (`ि` placed before consonant cluster). */
+/** Fix visual-order Indic pre-base i-matras (`ि`, Bengali `ি`, Gurmukhi `ਿ`, Gujarati `િ`) placed before a consonant cluster. */
 export function repairVisualOrderDevanagari(input: string): string {
-  if (!input || !input.includes("\u093F")) return input;
-  return input.replace(
+  if (!input || !/[\u093F\u09BF\u0A3F\u0ABF]/.test(input)) return input;
+  let out = input.replace(
     /(^|[\s(["'“‘\-।॥,;:.!?])\u093F([\u0915-\u0939\u0958-\u095F](?:\u094D[\u0915-\u0939\u0958-\u095F])*)/g,
     "$1$2\u093F",
   );
+  out = out.replace(
+    /(^|[\s(["'“‘\-।॥,;:.!?])\u09BF([\u0995-\u09B9\u09DC-\u09DF](?:\u09CD[\u0995-\u09B9\u09DC-\u09DF])*)/g,
+    "$1$2\u09BF",
+  );
+  out = out.replace(
+    /(^|[\s(["'“‘\-।॥,;:.!?])\u0A3F([\u0A15-\u0A39\u0A59-\u0A5E](?:\u0A4D[\u0A15-\u0A39\u0A59-\u0A5E])*)/g,
+    "$1$2\u0A3F",
+  );
+  out = out.replace(
+    /(^|[\s(["'“‘\-।॥,;:.!?])\u0ABF([\u0A95-\u0AB9](?:\u0ACD[\u0A95-\u0AB9])*)/g,
+    "$1$2\u0ABF",
+  );
+  return out;
 }
 
 /** Normalize isolated/contextual Arabic & Urdu Presentation Forms back to canonical joining letters. */

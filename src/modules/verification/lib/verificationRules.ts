@@ -1,4 +1,4 @@
-export const VERIFICATION_TERMS_VERSION = "2026-12-v2";
+export const VERIFICATION_TERMS_VERSION = "2026-12-v3";
 
 export type VerificationTier = "none" | "blue" | "gold";
 export type PaidVerificationTier = Exclude<VerificationTier, "none">;
@@ -35,6 +35,8 @@ export interface VerificationPlanDefinition {
   priceInr: number;
   priceLabel: string;
   billingCycleDays: number;
+  dailyStatusHours: number;
+  dailyStatusSeconds: number;
   logoStatusDurationHours: number;
   logoStatusMonthlyQuota: number;
   slaMinutesMin: number;
@@ -47,40 +49,46 @@ export const VERIFICATION_PLANS: Record<PaidVerificationTier, VerificationPlanDe
   blue: {
     tier: "blue",
     name: "Blue Verified Tick",
-    priceInr: 1,
-    priceLabel: "₹1 / month",
+    priceInr: 750,
+    priceLabel: "₹750 / month",
     billingCycleDays: 30,
+    dailyStatusHours: 6,
+    dailyStatusSeconds: 6 * 60 * 60,
     logoStatusDurationHours: 6,
-    logoStatusMonthlyQuota: 1,
+    logoStatusMonthlyQuota: 0,
     slaMinutesMin: 10,
     slaMinutesMax: 15,
     shortDescription:
-      "Official Meta-style Blue Verified badge on your Author Channel for 1 full calendar month.",
+      "Official Blue Tick on your channel plus up to 6 hours/day (IST) status on your own Profile & Channel Icons.",
     perks: [
-      "Meta-style Blue Verified Tick displayed next to your Author Channel for 1 calendar month",
-      "1 App Logo Status Promotion opportunity per billing cycle (runs for 6 hours)",
-      "Promotion quota consumed ONLY when your promotion goes live on the App Logo",
-      "Queued automatically in FIFO order if another promotion is currently live",
+      "Meta-style Blue Tick displayed next to your eligible channel name for 1 calendar month",
+      "Publish, update & replace status on your own Profile Icon and Channel Profile Icon",
+      "Up to 6 hours cumulative status display per India calendar day (resets midnight IST)",
+      "Replacing a status or switching devices never resets today's cumulative usage",
+      "Badge stays visible all month even if today's 6h status allowance finishes; auto-revoked on expiry",
       "10–15 minute Admin review target with real-time status & email notifications",
     ],
   },
   gold: {
     tier: "gold",
     name: "Golden Verified Tick",
-    priceInr: 2,
-    priceLabel: "₹2 / month",
+    priceInr: 950,
+    priceLabel: "₹950 / month",
     billingCycleDays: 30,
+    dailyStatusHours: 12,
+    dailyStatusSeconds: 12 * 60 * 60,
     logoStatusDurationHours: 12,
-    logoStatusMonthlyQuota: 1,
+    logoStatusMonthlyQuota: 0,
     slaMinutesMin: 10,
     slaMinutesMax: 15,
     shortDescription:
-      "Premium Meta-style Golden Verified badge on your Author Channel with 12-hour App Logo spotlight.",
+      "Premium Golden Tick on your channel plus up to 12 hours/day (IST) status on your own Profile & Channel Icons.",
     perks: [
-      "Meta-style Golden Verified Tick displayed next to your Author Channel for 1 calendar month",
-      "1 App Logo Status Promotion opportunity per billing cycle (runs for 12 hours)",
-      "Promotion quota consumed ONLY when your promotion goes live on the App Logo",
-      "Queued automatically in FIFO order if another promotion is currently live",
+      "Meta-style Golden Tick displayed next to your eligible channel name for 1 calendar month",
+      "Publish, update & replace status on your own Profile Icon and Channel Profile Icon",
+      "Up to 12 hours cumulative status display per India calendar day (resets midnight IST)",
+      "Replacing a status or switching devices never resets today's cumulative usage",
+      "Badge stays visible all month even if today's 12h status allowance finishes; auto-revoked on expiry",
       "10–15 minute Admin review target with real-time status & email notifications",
     ],
   },
@@ -97,31 +105,31 @@ export const VERIFICATION_GUIDELINES_AND_TERMS: VerificationGuidelineItem[] = [
     id: "authentic-identity",
     title: "1. Authentic Author & Content Policy",
     description:
-      "Your channel must belong to a real creator or legitimate publisher and all promoted content must obey Sha-Verse copyright and community rules.",
+      "Your channel must belong to a real creator or legitimate publisher and all profile or channel status content must obey Sha-Verse copyright and community rules.",
   },
   {
     id: "monthly-cycle",
     title: "2. 1-Calendar-Month Subscription & Auto-Expiry",
     description:
-      "Blue Tick (₹1/mo) and Golden Tick (₹2/mo) stay active on your channel for 1 full calendar month from activation and auto-remove upon expiry.",
+      "Blue Tick (₹750/mo) and Golden Tick (₹950/mo) remain active for 1 calendar month from activation (timezone-safe month-end handling). Both the badge and paid status access revoke automatically on expiry, cancellation, or refund.",
   },
   {
-    id: "logo-status-once",
-    title: "3. App Logo Promotion Quota (Strictly 1x Per Cycle)",
+    id: "daily-status-quota",
+    title: "3. Cumulative Daily Status Allowance (Asia/Kolkata IST)",
     description:
-      "Each active billing cycle includes 1 App Logo Status Promotion (6h for Blue, 12h for Gold). Quota is marked used ONLY when it starts live; your Tick remains active after the promotion finishes.",
+      "Blue Tick includes up to 6 hours/day (21,600s) and Golden Tick includes up to 12 hours/day (43,200s) on your own Profile Icon and Channel Profile Icon. Replacing a status, refreshing, logging out, or switching devices never resets daily usage.",
   },
   {
-    id: "fifo-queue",
-    title: "4. Single Active Slot & FIFO Promotion Queue",
+    id: "app-logo-exclusive",
+    title: "4. Exclusive App Logo Status Authority",
     description:
-      "Only one verified-subscriber promotion runs on the App Logo at a time. Approved submissions during a live slot enter a scheduled FIFO queue with visible estimated windows.",
+      "Paid verification allows you to manage status only on your own Profile Icon and Channel Profile Icon. App Logo Status is exclusively controlled by the official App Admin.",
   },
   {
     id: "payment-sla-refunds",
     title: "5. Payment Verification (10–15 Min Target) & Refunds",
     description:
-      "Both Razorpay and manual bank transfers require Admin review. Requests exceeding 15 minutes stay safely in the pending queue with overdue Admin alerts (never auto-approved). Eligible rejections receive an email reason & Admin-recorded refund.",
+      "All subscription payments require Admin review before activation. Requests exceeding 15 minutes stay safely in the pending queue with overdue Admin alerts (never auto-approved). Eligible rejections receive an email reason and refund.",
   },
 ];
 
@@ -201,6 +209,10 @@ export function resolveEffectiveVerificationTier(params: {
 
 export interface VerificationPrivileges {
   canRequestLogoStatus: boolean;
+  canManageOwnProfileStatus: boolean;
+  canManageAppLogoStatus: boolean;
+  dailyStatusHours: number;
+  dailyStatusSeconds: number;
   logoStatusHours: number;
   monthlyQuota: number;
   usedThisCycle: number;
@@ -210,22 +222,35 @@ export interface VerificationPrivileges {
 export function getVerificationPrivileges(params: {
   effectiveTier: VerificationTier;
   isPermanentAdmin?: boolean;
+  isOfficialAppAdmin?: boolean;
+  dailyRemainingSeconds?: number;
   cycleUsedCount?: number;
 }): VerificationPrivileges {
   const used = Math.max(0, Math.floor(params.cycleUsedCount ?? 0));
+  const isOfficial = Boolean(params.isOfficialAppAdmin ?? params.isPermanentAdmin);
+
   if (params.isPermanentAdmin) {
     return {
-      canRequestLogoStatus: true,
-      logoStatusHours: 24,
-      monthlyQuota: 999,
+      // ONLY Official App Admin may ever manage App Logo Status
+      canRequestLogoStatus: isOfficial,
+      canManageOwnProfileStatus: true,
+      canManageAppLogoStatus: isOfficial,
+      dailyStatusHours: 12,
+      dailyStatusSeconds: 12 * 60 * 60,
+      logoStatusHours: isOfficial ? 24 : 0,
+      monthlyQuota: 0,
       usedThisCycle: used,
-      remainingThisCycle: 999,
+      remainingThisCycle: isOfficial ? 999 : 0,
     };
   }
 
   if (params.effectiveTier !== "blue" && params.effectiveTier !== "gold") {
     return {
       canRequestLogoStatus: false,
+      canManageOwnProfileStatus: false,
+      canManageAppLogoStatus: false,
+      dailyStatusHours: 0,
+      dailyStatusSeconds: 0,
       logoStatusHours: 0,
       monthlyQuota: 0,
       usedThisCycle: used,
@@ -234,13 +259,19 @@ export function getVerificationPrivileges(params: {
   }
 
   const plan = VERIFICATION_PLANS[params.effectiveTier];
-  const remaining = Math.max(0, plan.logoStatusMonthlyQuota - used);
+  const hasDailyQuota =
+    params.dailyRemainingSeconds === undefined ? true : params.dailyRemainingSeconds > 0;
   return {
-    canRequestLogoStatus: remaining > 0,
-    logoStatusHours: plan.logoStatusDurationHours,
-    monthlyQuota: plan.logoStatusMonthlyQuota,
+    // CRITICAL: Paid subscribers NEVER receive App Logo Status authority
+    canRequestLogoStatus: false,
+    canManageOwnProfileStatus: hasDailyQuota,
+    canManageAppLogoStatus: false,
+    dailyStatusHours: plan.dailyStatusHours,
+    dailyStatusSeconds: plan.dailyStatusSeconds,
+    logoStatusHours: 0,
+    monthlyQuota: 0,
     usedThisCycle: used,
-    remainingThisCycle: remaining,
+    remainingThisCycle: 0,
   };
 }
 
@@ -293,7 +324,7 @@ export function validateBankPaymentSubmission(
 }> {
   const tierRaw = String(input.requestedTier || "").trim().toLowerCase();
   if (tierRaw !== "blue" && tierRaw !== "gold") {
-    return { ok: false, error: "Please select Blue Tick (₹1) or Golden Tick (₹2)." };
+    return { ok: false, error: "Please select Blue Tick (₹750) or Golden Tick (₹950)." };
   }
   const tier = tierRaw as PaidVerificationTier;
   const plan = VERIFICATION_PLANS[tier];
@@ -481,14 +512,16 @@ export interface PlanComparisonRow {
 }
 
 export const VERIFICATION_PLAN_COMPARISON_ROWS: PlanComparisonRow[] = [
-  { feature: "Monthly Price", blue: "₹1 / month", gold: "₹2 / month" },
+  { feature: "Monthly Price", blue: "₹750 / month", gold: "₹950 / month" },
   { feature: "Badge Appearance", blue: "Meta-style Blue Tick", gold: "Meta-style Golden Tick" },
-  { feature: "Billing Duration", blue: "1 Calendar Month", gold: "1 Calendar Month" },
-  { feature: "App Logo Promotion Quota", blue: "1x per cycle", gold: "1x per cycle" },
-  { feature: "App Logo Live Duration", blue: "6 Hours", gold: "12 Hours" },
-  { feature: "Quota Deduction Rule", blue: "Only on Live Activation", gold: "Only on Live Activation" },
+  { feature: "Subscription Duration", blue: "1 Calendar Month", gold: "1 Calendar Month" },
+  { feature: "Own Profile & Channel Status", blue: "Included (Your Icons Only)", gold: "Included (Your Icons Only)" },
+  { feature: "Daily Status Allowance (IST)", blue: "6 Hours / Day (21,600s)", gold: "12 Hours / Day (43,200s)" },
+  { feature: "App Logo Status Access", blue: "Not Included (Admin Only)", gold: "Not Included (Admin Only)" },
+  { feature: "Daily Reset Time", blue: "Midnight IST (Cumulative)", gold: "Midnight IST (Cumulative)" },
+  { feature: "When Daily Quota Ends", blue: "Badge Stays Active", gold: "Badge Stays Active" },
   { feature: "Review Target", blue: "10–15 Minutes", gold: "10–15 Minutes" },
-  { feature: "Expiry Behavior", blue: "Auto-removed at cycle end", gold: "Auto-removed at cycle end" },
+  { feature: "Expiry Behavior", blue: "Badge & Status Auto-Revoked", gold: "Badge & Status Auto-Revoked" },
 ];
 
 export interface RazorpayOrderCreateInput {
@@ -511,7 +544,7 @@ export function validateRazorpayOrderInput(
 }> {
   const slug = String(input.planSlug || "").trim().toLowerCase();
   if (slug !== "blue" && slug !== "gold") {
-    return { ok: false, error: "Select Blue Tick (₹1) or Golden Tick (₹2)." };
+    return { ok: false, error: "Select Blue Tick (₹750) or Golden Tick (₹950)." };
   }
   if (!input.guidelinesAccepted || !input.termsAccepted) {
     return {

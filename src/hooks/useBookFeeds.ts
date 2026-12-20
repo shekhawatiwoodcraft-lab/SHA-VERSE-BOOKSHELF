@@ -151,7 +151,7 @@ export const useTrendingBooks = (category: string = "All") => {
         `)
                 .order("views_count", { ascending: false })
                 .order("likes_count", { ascending: false })
-                .limit(60);
+                .limit(30);
 
             // Hide demo/seed books (non-destructive, reversible)
             query = excludeSeedBooks(query);
@@ -180,7 +180,7 @@ export const useTrendingBooks = (category: string = "All") => {
                     .in("book_id", bookIds)
                     .gte("created_at", weekWindow.weekStartIso)
                     .lt("created_at", weekWindow.weekEndIso)
-                    .limit(2000);
+                    .limit(500);
 
                 if (!evErr && Array.isArray(evRows)) {
                     for (const ev of evRows) {
@@ -213,9 +213,10 @@ export const useSubscribedBooks = (options: {
     channelId?: string | null;
     page?: number;
     limit?: number;
+    enabled?: boolean;
 } = {}) => {
     const { user } = useAuth();
-    const { search = "", category = "All", channelId = null, page = 0, limit = 20 } = options;
+    const { search = "", category = "All", channelId = null, page = 0, limit = 20, enabled = true } = options;
 
     useRealtimeScope([user?.id ? `user:${user.id}` : null]);
 
@@ -264,13 +265,13 @@ export const useSubscribedBooks = (options: {
             }
             return (books || []) as Book[];
         },
-        enabled: !!user?.id,
+        enabled: !!user?.id && enabled,
     });
 };
 
-export const useSavedBooks = (options: { search?: string; category?: string; page?: number; limit?: number } = {}) => {
+export const useSavedBooks = (options: { search?: string; category?: string; page?: number; limit?: number; enabled?: boolean } = {}) => {
     const { user } = useAuth();
-    const { search = "", category = "All", page = 0, limit = 20 } = options;
+    const { search = "", category = "All", page = 0, limit = 20, enabled = true } = options;
 
     useRealtimeScope([user?.id ? `user:${user.id}` : null]);
 
@@ -314,7 +315,7 @@ export const useSavedBooks = (options: { search?: string; category?: string; pag
             // Hide demo/seed books (non-destructive, reversible)
             return filterSeedBooks(savedBooks);
         },
-        enabled: !!user?.id,
+        enabled: !!user?.id && enabled,
     });
 };
 
@@ -366,8 +367,9 @@ export interface SubscribedBookChannel {
  * Returns the list of book-type channels the current user is subscribed to.
  * Realtime: handled via shared user scope.
  */
-export const useSubscribedBookChannels = () => {
+export const useSubscribedBookChannels = (options: { enabled?: boolean } = {}) => {
     const { user } = useAuth();
+    const { enabled = true } = options;
 
     useRealtimeScope([user?.id ? `user:${user.id}` : null]);
 
@@ -402,6 +404,6 @@ export const useSubscribedBookChannels = () => {
                 .map((row) => row.channels)
                 .filter((ch): ch is SubscribedBookChannel => Boolean(ch));
         },
-        enabled: !!user?.id,
+        enabled: !!user?.id && enabled,
     });
 };

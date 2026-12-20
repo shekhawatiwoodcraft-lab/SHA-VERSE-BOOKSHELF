@@ -19,6 +19,12 @@ import {
   validateRazorpayOrderInput,
 } from "../../modules/verification/lib/verificationRules";
 import {
+  APP_LOGO_EXCLUSIVE_NOTICE,
+  getIstDateKey,
+  getNextIstMidnightIso,
+  validateProfileStatusInput,
+} from "../../modules/verification/lib/dailyStatusRules";
+import {
   detectBankFromIfscPrefix,
   normalizeAccountNumber,
   normalizeIfscCode,
@@ -143,6 +149,24 @@ export function registerVerificationRoutes(app: Express, deps: VerificationRoute
     razorpayxAccountNumber,
   });
 
+  // Authoritatively fetch authenticated user's email from Supabase Auth (never trust client headers)
+  const resolveCallerEmail = async (userToken: string): Promise<string> => {
+    if (!userToken || !baseUrl || !supabaseAnonKey) return "";
+    try {
+      const resp = await fetchImpl(`${baseUrl}/auth/v1/user`, {
+        headers: {
+          apikey: supabaseAnonKey,
+          Authorization: `Bearer ${userToken}`,
+        },
+      });
+      if (!resp.ok) return "";
+      const payload = (await parseJsonSafe(resp)) as { email?: unknown } | null;
+      return typeof payload?.email === "string" ? normalizeRoleEmail(payload.email) : "";
+    } catch {
+      return "";
+    }
+  };
+
   const resolvePayerBankAccountForPurchase = async (
     purchase: Record<string, unknown>,
     adminHeaders: Record<string, string>,
@@ -213,6 +237,17 @@ export function registerVerificationRoutes(app: Express, deps: VerificationRoute
 
   // 0. Public authoritative plans catalog + payment gateway readiness
   app.get("/api/verification/plans", async (_req: Request, res: Response) => {
+    const fallbackPlans = [VERIFICATION_PLANS.blue, VERIFICATION_PLANS.gold];
+    const basePayload = {
+      termsVersion: VERIFICATION_TERMS_VERSION,
+      appLogoAuthority: "official_app_admin_only",
+      appLogoNotice: APP_LOGO_EXCLUSIVE_NOTICE,
+      quotaTimezone: "Asia/Kolkata",
+      gatewayAvailability: {
+        razorpay: razorpayConfigured,
+        bankTransfer: true,
+      },
+    };
     try {
       const resp = await fetchImpl(`${baseUrl}/rest/v1/verification_plans?select=*&is_active=eq.true&order=price_inr.asc`, {
         headers: { apikey: supabaseAnonKey },
@@ -222,21 +257,13 @@ export function registerVerificationRoutes(app: Express, deps: VerificationRoute
         plans:
           Array.isArray(dbPlans) && dbPlans.length > 0
             ? dbPlans
-            : [VERIFICATION_PLANS.blue, VERIFICATION_PLANS.gold],
-        termsVersion: VERIFICATION_TERMS_VERSION,
-        gatewayAvailability: {
-          razorpay: razorpayConfigured,
-          bankTransfer: true,
-        },
+            : fallbackPlans,
+        ...basePayload,
       });
     } catch {
       return res.json({
-        plans: [VERIFICATION_PLANS.blue, VERIFICATION_PLANS.gold],
-        termsVersion: VERIFICATION_TERMS_VERSION,
-        gatewayAvailability: {
-          razorpay: razorpayConfigured,
-          bankTransfer: true,
-        },
+        plans: fallbackPlans,
+        ...basePayload,
       });
     }
   });
@@ -956,7 +983,7 @@ export function registerVerificationRoutes(app: Express, deps: VerificationRoute
     return res.json({ ok: true });
   });
 
-  // 3D. Submit Bank Payment Verification Request v2 (Blue ₹1 or Golden ₹2)
+  // 3D. Submit Bank Payment Verification Request v2 (Blue ₹750/mo or Golden ₹950/mo)
   app.post("/api/verification/requests", async (req: Request, res: Response) => {
     if (!isSameOriginMutationAllowed(req, getAllowedOrigins())) {
       return res.status(403).json({ error: "Untrusted request origin.", code: "CSRF_REJECTED" });
@@ -1151,99 +1178,378 @@ export function registerVerificationRoutes(app: Express, deps: VerificationRoute
     return res.json({ success: true, subscription: payload });
   });
 
-  // 4. Submit App Logo Status Promotion (v2 with FIFO Queue + Quota Preserved Until Live Activation)
+  // 4. STRICT LOCKDOWN: Paid subscribers & ordinary admins can NEVER create or modify App Logo Status
   app.post("/api/verification/logo-status", async (req: Request, res: Response) => {
     if (!isSameOriginMutationAllowed(req, getAllowedOrigins())) {
       return res.status(403).json({ error: "Untrusted request origin.", code: "CSRF_REJECTED" });
     }
-
     const auth = await verifyStrictAuth(req);
     if (!auth.authenticated || !auth.userId || !auth.token) {
       return res.status(401).json({ error: auth.error || "Authentication required.", code: "UNAUTHORIZED" });
     }
-    if (!checkRateLimit(`logo_status_submit:${auth.userId}`, 20)) {
-      return res.status(429).json({ error: "Too many status requests.", code: "RATE_LIMITED" });
-    }
+    return res.status(403).json({
+      error: APP_LOGO_EXCLUSIVE_NOTICE,
+      code: "APP_LOGO_ADMIN_ONLY",
+    });
+  });
 
-    const body = (req.body || {}) as Record<string, unknown>;
-    const title = String(body.title || "").trim();
-    const textContent = String(body.textContent || "").trim();
-    const mediaUrl = String(body.mediaUrl || "").trim();
-    const backgroundColor =
-      String(body.backgroundColor || "").trim() || "linear-gradient(135deg, #2563eb 0%, #7c3aed 100%)";
-    const linkUrl = sanitizeLogoStatusLinkUrl(typeof body.linkUrl === "string" ? body.linkUrl : "");
-
-    if (title.length < 2 || title.length > 100) {
-      return res.status(400).json({ error: "Status headline must be between 2 and 100 characters.", code: "VALIDATION_ERROR" });
-    }
-    if (!textContent && !mediaUrl) {
-      return res.status(400).json({ error: "Provide a status message or valid media URL.", code: "VALIDATION_ERROR" });
-    }
-    if (body.linkUrl && !linkUrl) {
-      return res.status(400).json({ error: "Optional destination link must begin with http:// or https://.", code: "INVALID_URL" });
-    }
-
+  // 4A. Public directory of active Profile Icon & Channel Profile Icon statuses
+  app.get("/api/verification/statuses/directory", async (_req: Request, res: Response) => {
+    const readHeaders = supabaseSecretKey
+      ? { apikey: supabaseSecretKey, Authorization: `Bearer ${supabaseSecretKey}` }
+      : { apikey: supabaseAnonKey };
     try {
-      const v2Resp = await fetchImpl(`${baseUrl}/rest/v1/rpc/submit_verification_promotion_v2`, {
+      const rpcResp = await fetchImpl(`${baseUrl}/rest/v1/rpc/get_active_profile_statuses_directory`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          apikey: supabaseAnonKey,
-          Authorization: `Bearer ${auth.token}`,
-        },
-        body: JSON.stringify({
-          p_title: title,
-          p_text_content: textContent || title,
-          p_background_color: backgroundColor,
-          p_media_url: mediaUrl,
-          p_link_url: linkUrl,
-        }),
+        headers: { ...readHeaders, "Content-Type": "application/json" },
+        body: "{}",
       });
-      const v2Payload = await parseJsonSafe(v2Resp);
-      if (v2Resp.ok) {
-        triggerEmailQueueWorkerBestEffort({ baseUrl, supabaseSecretKey, fetchImpl });
-        return res.status(201).json({ success: true, promotion: v2Payload, request: v2Payload });
+      const payload = await parseJsonSafe(rpcResp);
+      if (rpcResp.ok && Array.isArray(payload)) {
+        return res.json({ statuses: payload, serverTime: new Date().toISOString() });
       }
-      if (!isMissingSchemaOrRpc(v2Resp.status, v2Payload)) {
-        return res.status(v2Resp.status >= 400 ? v2Resp.status : 400).json({
-          error: extractPgErrorMessage(v2Payload, "Could not submit App Logo promotion."),
-          code: "LOGO_STATUS_FAILED",
-        });
+      if (isMissingSchemaOrRpc(rpcResp.status, payload)) {
+        return res.json({ statuses: [], migrationPending: true, serverTime: new Date().toISOString() });
       }
+      return res.json({ statuses: [], serverTime: new Date().toISOString() });
+    } catch {
+      return res.json({ statuses: [], serverTime: new Date().toISOString() });
+    }
+  });
 
-      const rpcResp = await fetchImpl(`${baseUrl}/rest/v1/rpc/submit_logo_status_request`, {
+  // 4A-2. Per-user viewed profile/channel status IDs (strictly isolated to authenticated caller)
+  app.get("/api/verification/statuses/viewed", async (req: Request, res: Response) => {
+    const auth = await verifyStrictAuth(req);
+    if (!auth.authenticated || !auth.userId || !auth.token) {
+      return res.status(401).json({ error: auth.error || "Authentication required.", code: "UNAUTHORIZED" });
+    }
+    try {
+      const rpcResp = await fetchImpl(`${baseUrl}/rest/v1/rpc/get_my_viewed_profile_status_ids`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           apikey: supabaseAnonKey,
           Authorization: `Bearer ${auth.token}`,
         },
-        body: JSON.stringify({
-          p_title: title,
-          p_text_content: textContent || title,
-          p_background_color: backgroundColor,
-          p_media_url: mediaUrl,
-          p_link_url: linkUrl,
-        }),
+        body: "{}",
+      });
+      const payload = await parseJsonSafe(rpcResp);
+      if (rpcResp.ok && Array.isArray(payload)) {
+        const ids = payload.filter((v): v is string => typeof v === "string");
+        return res.json({ viewerUserId: auth.userId, viewedIds: ids });
+      }
+      if (isMissingSchemaOrRpc(rpcResp.status, payload)) {
+        return res.json({ viewerUserId: auth.userId, viewedIds: [], migrationPending: true });
+      }
+      return res.status(rpcResp.status >= 400 ? rpcResp.status : 400).json({
+        error: extractPgErrorMessage(payload, "Could not load viewed statuses."),
+        code: "STATUS_VIEWED_READ_FAILED",
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : "Failed to load viewed statuses.",
+        code: "STATUS_VIEWED_READ_ERROR",
+      });
+    }
+  });
+
+  // 4A-3. Record a profile/channel status as seen strictly for the authenticated caller
+  app.post("/api/verification/statuses/:statusId/view", async (req: Request, res: Response) => {
+    if (!isSameOriginMutationAllowed(req, getAllowedOrigins())) {
+      return res.status(403).json({ error: "Untrusted request origin.", code: "CSRF_REJECTED" });
+    }
+    const auth = await verifyStrictAuth(req);
+    if (!auth.authenticated || !auth.userId || !auth.token) {
+      return res.status(401).json({ error: auth.error || "Authentication required.", code: "UNAUTHORIZED" });
+    }
+    const statusId = String(req.params.statusId || "").trim();
+    if (!UUID_REGEX.test(statusId)) {
+      return res.status(400).json({ error: "Invalid status ID.", code: "INVALID_ID" });
+    }
+    if (!checkRateLimit(`profile_status_view:${auth.userId}`, 120)) {
+      return res.status(429).json({ error: "Too many view requests.", code: "RATE_LIMITED" });
+    }
+    try {
+      const rpcResp = await fetchImpl(`${baseUrl}/rest/v1/rpc/record_profile_status_view`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          apikey: supabaseAnonKey,
+          Authorization: `Bearer ${auth.token}`,
+        },
+        body: JSON.stringify({ p_status_id: statusId }),
       });
       const payload = await parseJsonSafe(rpcResp);
       if (rpcResp.ok) {
-        return res.status(201).json({ success: true, request: payload });
+        return res.json({ success: true, viewerUserId: auth.userId, statusId, result: payload });
       }
       if (isMissingSchemaOrRpc(rpcResp.status, payload)) {
         return res.status(503).json({
-          error: "Verification SQL migrations are pending in Supabase Dashboard.",
+          error: "Run 20261219010000_profile_status_per_viewer_seen.sql in Supabase SQL Editor first.",
           code: "MIGRATION_PENDING",
         });
       }
       return res.status(rpcResp.status >= 400 ? rpcResp.status : 400).json({
-        error: extractPgErrorMessage(payload, "Could not submit App Logo Status request."),
-        code: "LOGO_STATUS_FAILED",
+        error: extractPgErrorMessage(payload, "Could not record status view."),
+        code: "STATUS_VIEW_RECORD_FAILED",
       });
     } catch (err) {
       return res.status(500).json({
-        error: err instanceof Error ? err.message : "Failed to submit App Logo Status request.",
-        code: "LOGO_STATUS_ERROR",
+        error: err instanceof Error ? err.message : "Failed to record status view.",
+        code: "STATUS_VIEW_RECORD_ERROR",
+      });
+    }
+  });
+
+  // 4B. Current user's authoritative IST daily usage summary + active status + history
+  app.get("/api/verification/statuses/me", async (req: Request, res: Response) => {
+    const auth = await verifyStrictAuth(req);
+    if (!auth.authenticated || !auth.userId || !auth.token) {
+      return res.status(401).json({ error: auth.error || "Authentication required.", code: "UNAUTHORIZED" });
+    }
+    const userHeaders = { apikey: supabaseAnonKey, Authorization: `Bearer ${auth.token}` };
+    try {
+      const [summaryResp, historyResp] = await Promise.all([
+        fetchImpl(`${baseUrl}/rest/v1/rpc/get_my_daily_status_summary`, {
+          method: "POST",
+          headers: { ...userHeaders, "Content-Type": "application/json" },
+          body: "{}",
+        }),
+        fetchImpl(
+          `${baseUrl}/rest/v1/profile_statuses?select=*&user_id=eq.${encodeURIComponent(auth.userId)}&order=created_at.desc&limit=25`,
+          { headers: userHeaders },
+        ),
+      ]);
+      const summaryPayload = await parseJsonSafe(summaryResp);
+      if (!summaryResp.ok && isMissingSchemaOrRpc(summaryResp.status, summaryPayload)) {
+        const callerEmail = await resolveCallerEmail(auth.token);
+        return res.json({
+          migrationPending: true,
+          eligible: false,
+          is_official_app_admin: callerEmail === normalizeRoleEmail(APP_OWNER_EMAIL),
+          plan_slug: "none",
+          usage_date_ist: getIstDateKey(),
+          allowance_seconds: 0,
+          used_seconds: 0,
+          remaining_seconds: 0,
+          is_running: false,
+          next_reset_at: getNextIstMidnightIso(),
+          active_status: null,
+          history: [],
+          server_time: new Date().toISOString(),
+        });
+      }
+      const historyRows = historyResp.ok ? await parseJsonSafe(historyResp) : [];
+      return res.json({
+        migrationPending: false,
+        ...(summaryPayload && typeof summaryPayload === "object" ? (summaryPayload as Record<string, unknown>) : {}),
+        history: Array.isArray(historyRows) ? historyRows : [],
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : "Failed to load daily status usage.",
+        code: "STATUS_ME_ERROR",
+      });
+    }
+  });
+
+  // 4C. Publish or replace subscriber's own Profile Icon & Channel Profile Icon status
+  app.post("/api/verification/statuses", async (req: Request, res: Response) => {
+    if (!isSameOriginMutationAllowed(req, getAllowedOrigins())) {
+      return res.status(403).json({ error: "Untrusted request origin.", code: "CSRF_REJECTED" });
+    }
+    const auth = await verifyStrictAuth(req);
+    if (!auth.authenticated || !auth.userId || !auth.token) {
+      return res.status(401).json({ error: auth.error || "Authentication required.", code: "UNAUTHORIZED" });
+    }
+    if (!checkRateLimit(`profile_status_publish:${auth.userId}`, 30)) {
+      return res.status(429).json({ error: "Too many status updates.", code: "RATE_LIMITED" });
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const validation = validateProfileStatusInput({
+      mediaType: String(body.mediaType || "text"),
+      mediaUrl: typeof body.mediaUrl === "string" ? body.mediaUrl : null,
+      textContent: typeof body.textContent === "string" ? body.textContent : null,
+      backgroundColor: typeof body.backgroundColor === "string" ? body.backgroundColor : null,
+      caption: typeof body.caption === "string" ? body.caption : null,
+      linkUrl: typeof body.linkUrl === "string" ? body.linkUrl : null,
+    });
+    if (!validation.ok) {
+      return res.status(400).json({ error: validation.error, code: "VALIDATION_ERROR" });
+    }
+    const d = validation.data;
+    try {
+      const rpcResp = await fetchImpl(`${baseUrl}/rest/v1/rpc/publish_profile_status`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          apikey: supabaseAnonKey,
+          Authorization: `Bearer ${auth.token}`,
+        },
+        body: JSON.stringify({
+          p_media_type: d.mediaType,
+          p_media_url: d.mediaUrl,
+          p_text_content: d.textContent,
+          p_background_color: d.backgroundColor,
+          p_caption: d.caption,
+          p_link_url: d.linkUrl,
+        }),
+      });
+      const payload = await parseJsonSafe(rpcResp);
+      if (rpcResp.ok) {
+        return res.status(201).json({ success: true, result: payload });
+      }
+      if (isMissingSchemaOrRpc(rpcResp.status, payload)) {
+        return res.status(503).json({
+          error: "Run 20261219000000_profile_channel_status_daily_quota_and_app_logo_lockdown.sql in Supabase SQL Editor first.",
+          code: "MIGRATION_PENDING",
+        });
+      }
+      return res.status(rpcResp.status >= 400 ? rpcResp.status : 400).json({
+        error: extractPgErrorMessage(payload, "Could not publish status."),
+        code: "STATUS_PUBLISH_FAILED",
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : "Failed to publish status.",
+        code: "STATUS_PUBLISH_ERROR",
+      });
+    }
+  });
+
+  // 4D. Remove own active Profile/Channel status (accumulates elapsed seconds; NEVER resets quota)
+  app.delete("/api/verification/statuses/:statusId", async (req: Request, res: Response) => {
+    if (!isSameOriginMutationAllowed(req, getAllowedOrigins())) {
+      return res.status(403).json({ error: "Untrusted request origin.", code: "CSRF_REJECTED" });
+    }
+    const auth = await verifyStrictAuth(req);
+    if (!auth.authenticated || !auth.userId || !auth.token) {
+      return res.status(401).json({ error: auth.error || "Authentication required.", code: "UNAUTHORIZED" });
+    }
+    const statusId = String(req.params.statusId || "").trim();
+    if (!UUID_REGEX.test(statusId)) {
+      return res.status(400).json({ error: "Invalid status ID.", code: "INVALID_ID" });
+    }
+    try {
+      const rpcResp = await fetchImpl(`${baseUrl}/rest/v1/rpc/remove_own_profile_status`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          apikey: supabaseAnonKey,
+          Authorization: `Bearer ${auth.token}`,
+        },
+        body: JSON.stringify({ p_status_id: statusId }),
+      });
+      const payload = await parseJsonSafe(rpcResp);
+      if (rpcResp.ok) {
+        return res.json({ success: true, result: payload });
+      }
+      return res.status(rpcResp.status >= 400 ? rpcResp.status : 400).json({
+        error: extractPgErrorMessage(payload, "Could not remove status."),
+        code: "STATUS_REMOVE_FAILED",
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : "Failed to remove status.",
+        code: "STATUS_REMOVE_ERROR",
+      });
+    }
+  });
+
+  // 4E. Report violating user/channel status
+  app.post("/api/verification/statuses/:statusId/report", async (req: Request, res: Response) => {
+    if (!isSameOriginMutationAllowed(req, getAllowedOrigins())) {
+      return res.status(403).json({ error: "Untrusted request origin.", code: "CSRF_REJECTED" });
+    }
+    const auth = await verifyStrictAuth(req);
+    if (!auth.authenticated || !auth.userId || !auth.token) {
+      return res.status(401).json({ error: auth.error || "Authentication required.", code: "UNAUTHORIZED" });
+    }
+    const statusId = String(req.params.statusId || "").trim();
+    if (!UUID_REGEX.test(statusId)) {
+      return res.status(400).json({ error: "Invalid status ID.", code: "INVALID_ID" });
+    }
+    const reason = String((req.body as { reason?: string } | undefined)?.reason || "").trim();
+    if (reason.length < 5 || reason.length > 400) {
+      return res.status(400).json({ error: "Provide a report reason (5–400 characters).", code: "VALIDATION_ERROR" });
+    }
+    try {
+      const rpcResp = await fetchImpl(`${baseUrl}/rest/v1/rpc/report_profile_status`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          apikey: supabaseAnonKey,
+          Authorization: `Bearer ${auth.token}`,
+        },
+        body: JSON.stringify({ p_status_id: statusId, p_reason: reason }),
+      });
+      const payload = await parseJsonSafe(rpcResp);
+      if (rpcResp.ok) {
+        return res.status(201).json({ success: true });
+      }
+      return res.status(rpcResp.status >= 400 ? rpcResp.status : 400).json({
+        error: extractPgErrorMessage(payload, "Could not submit report."),
+        code: "STATUS_REPORT_FAILED",
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : "Failed to submit report.",
+        code: "STATUS_REPORT_ERROR",
+      });
+    }
+  });
+
+  // 4F. Admin Moderation: Remove violating user/channel status + audit log
+  app.post("/api/verification/admin/statuses/:statusId/moderate", async (req: Request, res: Response) => {
+    if (!isSameOriginMutationAllowed(req, getAllowedOrigins())) {
+      return res.status(403).json({ error: "Untrusted request origin.", code: "CSRF_REJECTED" });
+    }
+    const auth = await verifyStrictAuth(req);
+    if (!auth.authenticated || !auth.userId || !auth.token) {
+      return res.status(401).json({ error: auth.error || "Authentication required.", code: "UNAUTHORIZED" });
+    }
+    const isAdmin = await isCallerAdminServer({
+      supabaseUrl: baseUrl,
+      supabaseAnonKey,
+      supabaseSecretKey,
+      userToken: auth.token,
+      userId: auth.userId,
+      fetchImpl,
+    });
+    if (!isAdmin) {
+      return res.status(403).json({ error: "Admin authorization required.", code: "FORBIDDEN" });
+    }
+    const statusId = String(req.params.statusId || "").trim();
+    if (!UUID_REGEX.test(statusId)) {
+      return res.status(400).json({ error: "Invalid status ID.", code: "INVALID_ID" });
+    }
+    const reason = String((req.body as { reason?: string } | undefined)?.reason || "").trim();
+    if (reason.length < 5 || reason.length > 400) {
+      return res.status(400).json({ error: "Provide a moderation reason (at least 5 characters).", code: "VALIDATION_ERROR" });
+    }
+    try {
+      const rpcResp = await fetchImpl(`${baseUrl}/rest/v1/rpc/admin_moderate_profile_status`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          apikey: supabaseAnonKey,
+          Authorization: `Bearer ${auth.token}`,
+        },
+        body: JSON.stringify({ p_status_id: statusId, p_reason: reason }),
+      });
+      const payload = await parseJsonSafe(rpcResp);
+      if (rpcResp.ok) {
+        return res.json({ success: true, result: payload });
+      }
+      return res.status(rpcResp.status >= 400 ? rpcResp.status : 400).json({
+        error: extractPgErrorMessage(payload, "Could not moderate status."),
+        code: "STATUS_MODERATE_FAILED",
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : "Failed to moderate status.",
+        code: "STATUS_MODERATE_ERROR",
       });
     }
   });
@@ -1288,6 +1594,8 @@ export function registerVerificationRoutes(app: Express, deps: VerificationRoute
         auditResp,
         kpisResp,
         payoutAcctsResp,
+        profileStatusesResp,
+        statusReportsResp,
       ] = await Promise.all([
         fetchImpl(`${baseUrl}/rest/v1/platform_payment_settings?select=*&id=eq.1&limit=1`, { headers: adminHeaders }),
         fetchImpl(`${baseUrl}/rest/v1/verification_requests?select=*&order=created_at.desc&limit=200`, { headers: adminHeaders }),
@@ -1305,6 +1613,8 @@ export function registerVerificationRoutes(app: Express, deps: VerificationRoute
           body: "{}",
         }),
         fetchImpl(`${baseUrl}/rest/v1/verification_payout_accounts?select=*&limit=200`, { headers: adminHeaders }),
+        fetchImpl(`${baseUrl}/rest/v1/profile_statuses?select=*&order=created_at.desc&limit=150`, { headers: adminHeaders }),
+        fetchImpl(`${baseUrl}/rest/v1/profile_status_reports?select=*&state=eq.open&order=created_at.desc&limit=100`, { headers: adminHeaders }),
       ]);
 
       const settingsPayload = await parseJsonSafe(settingsResp);
@@ -1323,6 +1633,8 @@ export function registerVerificationRoutes(app: Express, deps: VerificationRoute
           queueEntries: [],
           refunds: [],
           auditLogs: [],
+          profileStatuses: [],
+          statusReports: [],
           verificationRequests: [],
           logoStatusRequests: [],
         });
@@ -1342,6 +1654,12 @@ export function registerVerificationRoutes(app: Express, deps: VerificationRoute
       const rawKpis = kpisResp.ok ? ((await parseJsonSafe(kpisResp)) as Record<string, unknown> | null) : null;
       const payoutAcctRows = payoutAcctsResp.ok
         ? ((await parseJsonSafe(payoutAcctsResp)) as Record<string, unknown>[])
+        : [];
+      const profileStatusRows = profileStatusesResp.ok
+        ? ((await parseJsonSafe(profileStatusesResp)) as Record<string, unknown>[])
+        : [];
+      const statusReportRows = statusReportsResp.ok
+        ? ((await parseJsonSafe(statusReportsResp)) as Record<string, unknown>[])
         : [];
       const v2MigrationPending = !purchasesResp.ok && isMissingSchemaOrRpc(purchasesResp.status, await parseJsonSafe(purchasesResp.clone()));
 
@@ -1463,8 +1781,27 @@ export function registerVerificationRoutes(app: Express, deps: VerificationRoute
                 enrichedRefunds.filter((r) => (r as { status?: string }).status === "requested").length,
             ),
             pending_refunds_inr: Number(rawKpis.pending_refunds_inr ?? 0),
+            pending_approvals: Number(rawKpis.pending_approvals ?? rawKpis.pending_verification ?? 0),
+            verified_payments: Number(rawKpis.verified_payments ?? 0),
+            expired_subscriptions: Number(rawKpis.expired_subscriptions ?? 0),
+            active_user_statuses: Number(rawKpis.active_user_statuses ?? 0),
+            expired_user_statuses: Number(rawKpis.expired_user_statuses ?? 0),
           }
         : null;
+
+      const enrichedProfileStatuses = (Array.isArray(profileStatusRows) ? profileStatusRows : []).map((st) => {
+        const ch = (st.channel_id ? channelById.get(String(st.channel_id)) : undefined) || channelByUser.get(String(st.user_id));
+        const prof = profileByUser.get(String(st.user_id));
+        const openReports = (Array.isArray(statusReportRows) ? statusReportRows : []).filter(
+          (r) => String(r.status_id) === String(st.id),
+        ).length;
+        return {
+          ...st,
+          channel_name: ch?.name || prof?.display_name || prof?.username || "Creator",
+          user_display_name: prof?.display_name || prof?.username || null,
+          open_reports_count: openReports,
+        };
+      });
 
       return res.json({
         migrationPending: false,
@@ -1480,9 +1817,12 @@ export function registerVerificationRoutes(app: Express, deps: VerificationRoute
         queueEntries: Array.isArray(queueRows) ? queueRows : [],
         refunds: enrichedRefunds,
         auditLogs: Array.isArray(auditRows) ? auditRows : [],
+        profileStatuses: enrichedProfileStatuses,
+        statusReports: Array.isArray(statusReportRows) ? statusReportRows : [],
         verificationRequests: (Array.isArray(reqRows) ? reqRows : []).map(enrich),
         logoStatusRequests: (Array.isArray(logoRows) ? logoRows : []).map(enrich),
         rootOwnerEmail: normalizeRoleEmail(APP_OWNER_EMAIL),
+        isOfficialAppAdmin: (await resolveCallerEmail(auth.token)) === normalizeRoleEmail(APP_OWNER_EMAIL),
       });
     } catch (err) {
       return res.status(500).json({
@@ -1900,8 +2240,12 @@ export function registerVerificationRoutes(app: Express, deps: VerificationRoute
       userId: auth.userId,
       fetchImpl,
     });
-    if (!isAdmin) {
-      return res.status(403).json({ error: "Admin authorization required.", code: "FORBIDDEN" });
+    const callerEmail = isAdmin ? await resolveCallerEmail(auth.token) : "";
+    if (!isAdmin || callerEmail !== normalizeRoleEmail(APP_OWNER_EMAIL)) {
+      return res.status(403).json({
+        error: APP_LOGO_EXCLUSIVE_NOTICE,
+        code: "APP_LOGO_ADMIN_ONLY",
+      });
     }
 
     const promoId = String(req.params.promotionId || "").trim();
@@ -2087,8 +2431,12 @@ export function registerVerificationRoutes(app: Express, deps: VerificationRoute
       userId: auth.userId,
       fetchImpl,
     });
-    if (!isAdmin) {
-      return res.status(403).json({ error: "Admin authorization required.", code: "FORBIDDEN" });
+    const callerEmail = isAdmin ? await resolveCallerEmail(auth.token) : "";
+    if (!isAdmin || callerEmail !== normalizeRoleEmail(APP_OWNER_EMAIL)) {
+      return res.status(403).json({
+        error: APP_LOGO_EXCLUSIVE_NOTICE,
+        code: "APP_LOGO_ADMIN_ONLY",
+      });
     }
 
     const rawId = Array.isArray(req.params.requestId) ? req.params.requestId[0] : req.params.requestId;

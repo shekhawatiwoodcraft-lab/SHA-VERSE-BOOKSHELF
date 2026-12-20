@@ -75,7 +75,7 @@ export function renderVerificationEmail(
   const user = data.userName || data.channelName || "Creator";
   const channel = data.channelName || "Your Channel";
   const plan = data.planName || "Blue Verified Tick";
-  const amount = data.amountInr ?? 1;
+  const amount = data.amountInr ?? 750;
   const receipt = data.receiptNumber || "SV-PENDING";
   const ref = data.paymentReference || receipt;
   const duration = data.durationHours ?? 6;
@@ -123,11 +123,12 @@ export function renderVerificationEmail(
         `<p>Hello ${esc(user)},</p>
          <p>Your payment (Receipt <strong>${esc(receipt)}</strong>) has been approved by App Admin. Your <strong>${esc(plan)}</strong> badge is now visible next to <strong>${esc(channel)}</strong>.</p>
          <p><strong>Active Until:</strong> ${esc(exp)}<br/>
-         <strong>App Logo Promotion Benefit:</strong> 1x ${esc(duration)}-hour promotion included this billing cycle</p>`,
+         <strong>Daily Profile &amp; Channel Status:</strong> Up to ${esc(duration)} hours/day (cumulative IST, resets midnight IST)</p>
+         <p style="font-size:12px;color:#475569;">Note: Paid verification allows status only on your own Profile Icon and Channel Profile Icon. App Logo Status is exclusively controlled by the official App Admin.</p>`,
         data.actionUrl,
-        "Open Settings & Promotion Slot",
+        "Manage Your Status in Settings",
       );
-      const text = `${plan} activated on ${channel} (Receipt ${receipt}). Active until ${exp}. Includes 1x ${duration}h App Logo promotion this cycle.`;
+      const text = `${plan} activated on ${channel} (Receipt ${receipt}). Active until ${exp}. Includes up to ${duration}h/day IST status on your own Profile & Channel Icons. App Logo Status is exclusively controlled by the official App Admin.`;
       return { templateKey, subject, html, text };
     }
 

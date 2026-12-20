@@ -19,6 +19,38 @@ vi.mock("@/hooks/useAppOwner", () => ({
   useAppOwner: () => ({ isAppOwner: false, isLoading: false }),
 }));
 
+vi.mock("@/hooks/useProfileStatuses", () => ({
+  useMyProfileStatus: () => ({
+    isLoading: false,
+    summary: {
+      migrationPending: false,
+      eligible: false,
+      is_official_app_admin: false,
+      plan_slug: "none",
+      usage_date_ist: "2026-12-19",
+      allowance_seconds: 0,
+      used_seconds: 0,
+      remaining_seconds: 0,
+      is_running: false,
+      next_reset_at: "2026-12-19T18:30:00.000Z",
+      active_status: null,
+      history: [],
+      server_time: "2026-12-19T05:00:00.000Z",
+    },
+    publishStatus: { isPending: false, mutateAsync: vi.fn() },
+    removeStatus: { isPending: false, mutateAsync: vi.fn() },
+    reportStatus: { isPending: false, mutateAsync: vi.fn() },
+    refetch: vi.fn(),
+  }),
+  useProfileStatusesDirectory: () => ({
+    statuses: [],
+    getStatusFor: () => null,
+    isViewed: () => false,
+    markViewed: vi.fn(),
+    refetch: vi.fn(),
+  }),
+}));
+
 vi.mock("@/hooks/useVerificationSystem", () => ({
   lookupIfscDetails: vi.fn(async (code: string) => ({
     valid: true,
@@ -45,6 +77,10 @@ vi.mock("@/hooks/useVerificationSystem", () => ({
       },
       privileges: {
         canRequestLogoStatus: false,
+        canManageOwnProfileStatus: false,
+        canManageAppLogoStatus: false,
+        dailyStatusHours: 0,
+        dailyStatusSeconds: 0,
         logoStatusHours: 0,
         monthlyQuota: 0,
         usedThisCycle: 0,
@@ -229,10 +265,13 @@ describe("Verification & Single-Open Collapsible Settings UI", () => {
     });
     expect(checkoutToggle.getAttribute("aria-expanded")).toBe("true");
 
-    expect(container.textContent).toContain("₹1 / month");
-    expect(container.textContent).toContain("₹2 / month");
+    expect(container.textContent).toContain("₹750 / month");
+    expect(container.textContent).toContain("₹950 / month");
     expect(container.textContent).toContain("6 hours");
     expect(container.textContent).toContain("12 hours");
+    expect(container.textContent).toContain(
+      "App Logo Status is exclusively controlled by the official App Admin.",
+    );
 
     const submitBtn = container.querySelector(
       '[data-testid="submit-verification-payment-btn"]',

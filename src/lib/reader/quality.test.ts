@@ -3,6 +3,7 @@ import {
   isGarbageLine,
   isBoilerplate,
   assessPageText,
+  assessIndicScriptCorruption,
   devanagariLooksBroken,
   filterAndAssessOcrParagraphs,
 } from "@/lib/reader/quality";
@@ -82,5 +83,65 @@ describe("reader quality", () => {
       { text: "According to SQme accounts from ISlamic history.", confidence: 0.64 },
     ]);
     expect(degradedScan.usable).toBe(false);
+  });
+
+  it("detects broken Hindi/Indic CMap text while preserving clean Hindi prose", () => {
+    const brokenDesc = "सुनो कहानी उच्च प् ाथमिक स् तर के म िए मह ं दी की पूरक पुस्तक";
+    expect(assessIndicScriptCorruption(brokenDesc).corrupted).toBe(true);
+    expect(devanagariLooksBroken(brokenDesc)).toBe(true);
+    expect(assessPageText([brokenDesc]).unusable).toBe(true);
+    expect(assessPageText([brokenDesc]).reason).toBe("broken-script");
+
+    const brokenMatraSeq = "नरी मदल्ली 110 016 फोन : 011-26562708 किोकाता 700 114 सहायक उत्पादन:??";
+    expect(assessIndicScriptCorruption(brokenMatraSeq).corrupted).toBe(true);
+    expect(assessPageText([brokenMatraSeq]).unusable).toBe(true);
+
+    const brokenDottedCircle = "संपादक: रवेखा अग्\u25CCाल काशन प्र भाग";
+    expect(assessIndicScriptCorruption(brokenDottedCircle).corrupted).toBe(true);
+
+    const cleanHindi = "सुनो कहानी उच्च प्राथमिक स्तर के लिए हिन्दी की पूरक पुस्तक है।";
+    expect(assessIndicScriptCorruption(cleanHindi).corrupted).toBe(false);
+    expect(devanagariLooksBroken(cleanHindi)).toBe(false);
+    expect(assessPageText([cleanHindi]).unusable).toBe(false);
+  });
+
+  it("accepts clean Urdu Nastaliq, Arabic, and Hindi OCR at realistic LSTM confidence while keeping English strict", () => {
+    const urduOcr = filterAndAssessOcrParagraphs([
+      {
+        text: "یہ کتاب اردو ادب اور اسلامی تاریخ کے اہم موضوعات پر مشتمل ہے اور ہر باب میں تفصیل بیان کی گئی ہے۔",
+        confidence: 0.62,
+      },
+      {
+        text: "پڑھنے والوں کے لیے اس میں آسان زبان اور واضح مثالیں شامل کی گئی ہیں۔",
+        confidence: 0.59,
+      },
+    ]);
+    expect(urduOcr.usable).toBe(true);
+    expect(urduOcr.paragraphs.length).toBe(2);
+
+    const hindiOcr = filterAndAssessOcrParagraphs([
+      {
+        text: "राष्ट्रीय शैक्षिक अनुसंधान और प्रशिक्षण परिषद की यह पूरक पुस्तक बच्चों के लिए बनाई गई है।",
+        confidence: 0.63,
+      },
+    ]);
+    expect(hindiOcr.usable).toBe(true);
+
+    const arabicOcr = filterAndAssessOcrParagraphs([
+      {
+        text: "الحمد لله رب العالمين والصلاة والسلام على أشرف الأنبياء والمرسلين سيدنا محمد.",
+        confidence: 0.61,
+      },
+    ]);
+    expect(arabicOcr.usable).toBe(true);
+
+    // Clean English at 0.62 must STILL be rejected under the strict 0.75 Latin threshold
+    const lowConfEnglish = filterAndAssessOcrParagraphs([
+      {
+        text: "This English paragraph is below the strict Latin OCR confidence threshold.",
+        confidence: 0.62,
+      },
+    ]);
+    expect(lowConfEnglish.usable).toBe(false);
   });
 });

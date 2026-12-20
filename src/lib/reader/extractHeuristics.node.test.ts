@@ -23,6 +23,31 @@ test("inferBookOcrLanguage picks eng for Latin/English books instead of hallucin
   assert.equal(inferBookOcrLanguage({ title: "गोदान", author: "प्रेमचंद" }), "hin+eng");
   assert.equal(inferBookOcrLanguage({ sampleTexts: ["یہ ایک اردو کتاب کا صفحہ ہے۔"] }), "urd+eng");
   assert.equal(inferBookOcrLanguage({ ocrLanguage: "hin+eng", title: "English Title" }), "hin+eng");
+  // Scanned Urdu PDF with Latin filename and generic DB default "English" metadata
+  assert.equal(
+    inferBookOcrLanguage({
+      metadataLanguage: "English",
+      title: "TAKMEEL_UL_HAJAH_VOL_01",
+      sampleTexts: [],
+    }),
+    "urd+eng",
+  );
+  assert.equal(
+    inferBookOcrLanguage({
+      metadataLanguage: "en",
+      title: "Suno Kahani",
+      sampleTexts: [],
+    }),
+    "hin+eng",
+  );
+  assert.equal(
+    inferBookOcrLanguage({
+      metadataLanguage: "English",
+      title: "Tafsir Ibn Kathir",
+      sampleTexts: [],
+    }),
+    "ara+eng",
+  );
 });
 
 test("shouldSkipExtractedPageImage drops background scans on OCR/text pages while keeping small textbook diagrams", () => {

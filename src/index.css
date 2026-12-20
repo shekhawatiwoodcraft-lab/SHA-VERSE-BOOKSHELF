@@ -119,7 +119,7 @@ All colors MUST be HSL.
 
   body {
     @apply bg-background text-foreground antialiased;
-    font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, 'Noto Sans Devanagari', 'Noto Naskh Arabic', 'Noto Nastaliq Urdu', sans-serif;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     overscroll-behavior-y: contain;
@@ -531,4 +531,13 @@ All colors MUST be HSL.
   html:not(.light) {
     color-scheme: dark;
   }
+}
+
+/* Multilingual Flowing Reader shaping: ensure Indic matras and Urdu/Arabic RTL diacritics never clip */
+.pf-content [dir="rtl"],
+.pf-content[dir="rtl"] {
+  font-family: "Noto Nastaliq Urdu", "Noto Naskh Arabic", "Noto Sans Arabic", serif;
+  line-height: 2;
+  text-align: right;
+  unicode-bidi: plaintext;
 }

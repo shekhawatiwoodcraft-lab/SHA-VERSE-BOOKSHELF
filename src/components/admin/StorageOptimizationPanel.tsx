@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/use-toast";
 import { supabase } from "@/integrations/supabase/client";
 import { resolveClientApiUrl } from "@/lib/ai/apiBase";
+import CloudflareR2StorageCard from "@/components/admin/CloudflareR2StorageCard";
 import {
   CheckCircle2,
   Copy,
@@ -298,6 +299,9 @@ export default function StorageOptimizationPanel() {
           </div>
         )}
       </Card>
+
+      {/* Cloudflare R2 Hybrid Zero-Egress PDF Storage */}
+      <CloudflareR2StorageCard />
 
       {/* Aggregate Savings KPIs */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">

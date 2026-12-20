@@ -6,10 +6,12 @@ import { APP_OWNER_EMAIL } from "../../modules/bookshelf/lib/uploadAccess";
 import { registerVerificationRoutes } from "./verificationRoutes";
 
 const OWNER_UUID = "11111111-1111-4111-8111-111111111111";
+const ORDINARY_ADMIN_UUID = "99999999-9999-4999-8999-999999999999";
 const READER_UUID = "22222222-2222-4222-8222-222222222222";
 const REQ_UUID = "33333333-3333-4333-8333-333333333333";
 const PURCHASE_UUID = "44444444-4444-4444-8444-444444444444";
 const PROMO_UUID = "55555555-5555-4555-8555-555555555555";
+const STATUS_UUID = "88888888-8888-4888-8888-888888888888";
 
 async function startTestApp(
   fetchImpl: typeof fetch,
@@ -35,6 +37,9 @@ async function startTestApp(
       if (auth === "Bearer admin-token") {
         return { authenticated: true, userId: OWNER_UUID, token: "admin-token" };
       }
+      if (auth === "Bearer ordinary-admin-token") {
+        return { authenticated: true, userId: ORDINARY_ADMIN_UUID, token: "ordinary-admin-token" };
+      }
       if (auth === "Bearer reader-token") {
         return { authenticated: true, userId: READER_UUID, token: "reader-token" };
       }
@@ -53,14 +58,20 @@ async function startTestApp(
       const u = String(url);
       if (u.endsWith("/auth/v1/user")) {
         const hdr = (init?.headers as Record<string, string>)?.Authorization || "";
-        if (hdr.includes("admin-token")) {
+        if (hdr.includes("admin-token") && !hdr.includes("ordinary-admin-token")) {
           return new Response(JSON.stringify({ id: OWNER_UUID, email: APP_OWNER_EMAIL }), { status: 200 });
+        }
+        if (hdr.includes("ordinary-admin-token")) {
+          return new Response(JSON.stringify({ id: ORDINARY_ADMIN_UUID, email: "delegated@example.com" }), { status: 200 });
         }
         return new Response(JSON.stringify({ id: READER_UUID, email: "reader@example.com" }), { status: 200 });
       }
       if (u.endsWith("/rest/v1/rpc/is_admin")) {
         const body = JSON.parse(String(init?.body || "{}")) as { _user_id?: string };
-        return new Response(JSON.stringify(body._user_id === OWNER_UUID), { status: 200 });
+        return new Response(
+          JSON.stringify(body._user_id === OWNER_UUID || body._user_id === ORDINARY_ADMIN_UUID),
+          { status: 200 },
+        );
       }
       return fetchImpl(url, init);
     },
@@ -75,7 +86,7 @@ async function startTestApp(
   };
 }
 
-test("GET /api/verification/plans returns Blue ₹1 & Golden ₹2 and honest gateway readiness", async () => {
+test("GET /api/verification/plans returns Blue ₹750 & Golden ₹950, IST daily quota, and Official App Admin authority notice", async () => {
   const appSrv = await startTestApp(async () => new Response("[]", { status: 200 }));
   try {
     const resp = await fetch(`${appSrv.baseUrl}/api/verification/plans`);
@@ -83,12 +94,16 @@ test("GET /api/verification/plans returns Blue ₹1 & Golden ₹2 and honest gat
     const body = (await resp.json()) as {
       plans: Array<{ tier?: string; slug?: string; priceInr?: number; price_inr?: number }>;
       gatewayAvailability: { razorpay: boolean; bankTransfer: boolean };
+      appLogoAuthority?: string;
+      quotaTimezone?: string;
     };
     assert.equal(body.plans.length, 2);
-    assert.equal(body.plans[0].priceInr ?? body.plans[0].price_inr, 1);
-    assert.equal(body.plans[1].priceInr ?? body.plans[1].price_inr, 2);
+    assert.equal(body.plans[0].priceInr ?? body.plans[0].price_inr, 750);
+    assert.equal(body.plans[1].priceInr ?? body.plans[1].price_inr, 950);
     assert.equal(body.gatewayAvailability.razorpay, false);
     assert.equal(body.gatewayAvailability.bankTransfer, true);
+    assert.equal(body.appLogoAuthority, "official_app_admin_only");
+    assert.equal(body.quotaTimezone, "Asia/Kolkata");
   } finally {
     await appSrv.close();
   }
@@ -332,6 +347,39 @@ test("Admin v2 purchase/promotion routes and legacy routes enforce admin auth an
     assert.equal(validPurchaseApprove.status, 200);
     assert.equal(lastAction, "approve");
 
+    // Paid subscriber cannot submit App Logo Status
+    const readerLogoAttempt = await fetch(`${appSrv.baseUrl}/api/verification/logo-status`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer reader-token" },
+      body: JSON.stringify({ title: "Hijack", textContent: "Trying to hijack app logo" }),
+    });
+    assert.equal(readerLogoAttempt.status, 403);
+    assert.equal(((await readerLogoAttempt.json()) as { code: string }).code, "APP_LOGO_ADMIN_ONLY");
+
+    // Ordinary delegated admin CANNOT modify App Logo Status promotions or legacy logo reviews
+    const ordinaryAdminPromoAttempt = await fetch(
+      `${appSrv.baseUrl}/api/verification/admin/promotions/${PROMO_UUID}/action`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer ordinary-admin-token" },
+        body: JSON.stringify({ action: "reorder", newPosition: 1 }),
+      },
+    );
+    assert.equal(ordinaryAdminPromoAttempt.status, 403);
+    assert.equal(((await ordinaryAdminPromoAttempt.json()) as { code: string }).code, "APP_LOGO_ADMIN_ONLY");
+
+    const ordinaryAdminLegacyLogoAttempt = await fetch(
+      `${appSrv.baseUrl}/api/verification/admin/logo-status/${REQ_UUID}/review`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer ordinary-admin-token" },
+        body: JSON.stringify({ decision: "approve" }),
+      },
+    );
+    assert.equal(ordinaryAdminLegacyLogoAttempt.status, 403);
+    assert.equal(((await ordinaryAdminLegacyLogoAttempt.json()) as { code: string }).code, "APP_LOGO_ADMIN_ONLY");
+
+    // Official App Admin retains access
     const validPromoReorder = await fetch(
       `${appSrv.baseUrl}/api/verification/admin/promotions/${PROMO_UUID}/action`,
       {
@@ -477,7 +525,7 @@ test("POST /api/verification/admin/purchases/:id/action refund handles honest ma
         headers: { "Content-Type": "application/json", Authorization: "Bearer admin-token" },
         body: JSON.stringify({
           action: "refund",
-          reason: "Returned ₹1 via IMPS.",
+          reason: "Returned purchase amount via IMPS.",
           refundUtr: "imps77889900",
         }),
       },
@@ -676,6 +724,223 @@ test("POST /api/verification/admin/refunds/:id/settle settles pending refund via
     assert.equal(impsCalled, true);
     assert.equal((settlePayload as { p_refund_utr?: string } | null)?.p_refund_utr, "pout_SETTLE99");
     assert.equal((settlePayload as { p_payout_mode?: string } | null)?.p_payout_mode, "razorpayx_imps");
+  } finally {
+    await appSrv.close();
+  }
+});
+
+test("Profile & Channel Status routes enforce validation, auth, report, and admin moderation", async () => {
+  let publishedPayload: Record<string, unknown> | null = null;
+  let removedId: string | null = null;
+  let reportedReason: string | null = null;
+  let moderatedReason: string | null = null;
+
+  const appSrv = await startTestApp(async (url, init) => {
+    const s = String(url);
+    if (s.endsWith("/rest/v1/rpc/get_active_profile_statuses_directory")) {
+      return new Response(
+        JSON.stringify([
+          { id: STATUS_UUID, user_id: READER_UUID, media_type: "text", text_content: "New chapter out!", plan_slug: "blue" },
+        ]),
+        { status: 200 },
+      );
+    }
+    if (s.endsWith("/rest/v1/rpc/get_my_daily_status_summary")) {
+      return new Response(
+        JSON.stringify({
+          eligible: true,
+          plan_slug: "blue",
+          allowance_seconds: 21600,
+          used_seconds: 1800,
+          remaining_seconds: 19800,
+          is_running: false,
+        }),
+        { status: 200 },
+      );
+    }
+    if (s.includes("/rest/v1/profile_statuses?")) {
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+    if (s.endsWith("/rest/v1/rpc/publish_profile_status")) {
+      publishedPayload = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
+      return new Response(JSON.stringify({ status: { id: STATUS_UUID }, remaining_seconds: 19800 }), { status: 200 });
+    }
+    if (s.endsWith("/rest/v1/rpc/remove_own_profile_status")) {
+      const b = JSON.parse(String(init?.body || "{}")) as { p_status_id?: string };
+      removedId = b.p_status_id ?? null;
+      return new Response(JSON.stringify({ success: true }), { status: 200 });
+    }
+    if (s.endsWith("/rest/v1/rpc/report_profile_status")) {
+      const b = JSON.parse(String(init?.body || "{}")) as { p_reason?: string };
+      reportedReason = b.p_reason ?? null;
+      return new Response(JSON.stringify({ success: true }), { status: 200 });
+    }
+    if (s.endsWith("/rest/v1/rpc/admin_moderate_profile_status")) {
+      const b = JSON.parse(String(init?.body || "{}")) as { p_reason?: string };
+      moderatedReason = b.p_reason ?? null;
+      return new Response(JSON.stringify({ success: true }), { status: 200 });
+    }
+    return new Response("[]", { status: 200 });
+  });
+
+  try {
+    // Public directory
+    const dirRes = await fetch(`${appSrv.baseUrl}/api/verification/statuses/directory`);
+    assert.equal(dirRes.status, 200);
+    const dirJson = (await dirRes.json()) as { statuses: Array<{ id: string }> };
+    assert.equal(dirJson.statuses.length, 1);
+
+    // Unauthenticated /me rejected
+    const unauthMe = await fetch(`${appSrv.baseUrl}/api/verification/statuses/me`);
+    assert.equal(unauthMe.status, 401);
+
+    // Authenticated /me returns IST quota summary
+    const meRes = await fetch(`${appSrv.baseUrl}/api/verification/statuses/me`, {
+      headers: { Authorization: "Bearer reader-token" },
+    });
+    assert.equal(meRes.status, 200);
+    const meJson = (await meRes.json()) as { allowance_seconds: number; remaining_seconds: number };
+    assert.equal(meJson.allowance_seconds, 21600);
+    assert.equal(meJson.remaining_seconds, 19800);
+
+    // Unsafe javascript: URL rejected
+    const badUrlRes = await fetch(`${appSrv.baseUrl}/api/verification/statuses`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer reader-token" },
+      body: JSON.stringify({
+        mediaType: "text",
+        textContent: "Check this out",
+        linkUrl: "javascript:alert(1)",
+      }),
+    });
+    assert.equal(badUrlRes.status, 400);
+
+    // Valid text status published
+    const pubRes = await fetch(`${appSrv.baseUrl}/api/verification/statuses`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer reader-token" },
+      body: JSON.stringify({
+        mediaType: "text",
+        textContent: "New poetry chapter live now!",
+        linkUrl: "https://sha-verse.com/books/1",
+      }),
+    });
+    assert.equal(pubRes.status, 201);
+    assert.equal((publishedPayload as { p_media_type?: string } | null)?.p_media_type, "text");
+
+    // Delete own status
+    const delRes = await fetch(`${appSrv.baseUrl}/api/verification/statuses/${STATUS_UUID}`, {
+      method: "DELETE",
+      headers: { Authorization: "Bearer reader-token" },
+    });
+    assert.equal(delRes.status, 200);
+    assert.equal(removedId, STATUS_UUID);
+
+    // Report status
+    const repRes = await fetch(`${appSrv.baseUrl}/api/verification/statuses/${STATUS_UUID}/report`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer reader-token" },
+      body: JSON.stringify({ reason: "Unauthorized copyright material" }),
+    });
+    assert.equal(repRes.status, 201);
+    assert.equal(reportedReason, "Unauthorized copyright material");
+
+    // Reader cannot moderate
+    const readerMod = await fetch(`${appSrv.baseUrl}/api/verification/admin/statuses/${STATUS_UUID}/moderate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer reader-token" },
+      body: JSON.stringify({ reason: "Attempting unauthorized moderation" }),
+    });
+    assert.equal(readerMod.status, 403);
+
+    // Admin moderation requires >= 5 char reason
+    const shortReasonMod = await fetch(`${appSrv.baseUrl}/api/verification/admin/statuses/${STATUS_UUID}/moderate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer ordinary-admin-token" },
+      body: JSON.stringify({ reason: "bad" }),
+    });
+    assert.equal(shortReasonMod.status, 400);
+
+    // Admin moderation succeeds with valid reason (both ordinary & official admin may moderate user statuses)
+    const okMod = await fetch(`${appSrv.baseUrl}/api/verification/admin/statuses/${STATUS_UUID}/moderate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer ordinary-admin-token" },
+      body: JSON.stringify({ reason: "Removed for violating community guidelines" }),
+    });
+    assert.equal(okMod.status, 200);
+    assert.equal(moderatedReason, "Removed for violating community guidelines");
+  } finally {
+    await appSrv.close();
+  }
+});
+
+test("Per-viewer profile status seen routes strictly isolate seen state per user ID", async () => {
+  const viewsByToken = new Map<string, Set<string>>();
+
+  const appSrv = await startTestApp(async (url, init) => {
+    const s = String(url);
+    const hdr = ((init?.headers as Record<string, string> | undefined)?.Authorization) || "";
+    if (s.endsWith("/rest/v1/rpc/record_profile_status_view")) {
+      const b = JSON.parse(String(init?.body || "{}")) as { p_status_id?: string };
+      const set = viewsByToken.get(hdr) ?? new Set<string>();
+      if (b.p_status_id) set.add(b.p_status_id);
+      viewsByToken.set(hdr, set);
+      return new Response(
+        JSON.stringify({ success: true, status_id: b.p_status_id }),
+        { status: 200 },
+      );
+    }
+    if (s.endsWith("/rest/v1/rpc/get_my_viewed_profile_status_ids")) {
+      const ids = Array.from(viewsByToken.get(hdr) ?? []);
+      return new Response(JSON.stringify(ids), { status: 200 });
+    }
+    return new Response("[]", { status: 200 });
+  });
+
+  try {
+    // 1. Unauthenticated requests rejected
+    const unauthGet = await fetch(`${appSrv.baseUrl}/api/verification/statuses/viewed`);
+    assert.equal(unauthGet.status, 401);
+
+    const unauthPost = await fetch(`${appSrv.baseUrl}/api/verification/statuses/${STATUS_UUID}/view`, {
+      method: "POST",
+    });
+    assert.equal(unauthPost.status, 401);
+
+    // 2. Invalid status ID rejected
+    const badIdPost = await fetch(`${appSrv.baseUrl}/api/verification/statuses/not-a-uuid/view`, {
+      method: "POST",
+      headers: { Authorization: "Bearer reader-token" },
+    });
+    assert.equal(badIdPost.status, 400);
+
+    // 3. Reader views STATUS_UUID
+    const readerView = await fetch(`${appSrv.baseUrl}/api/verification/statuses/${STATUS_UUID}/view`, {
+      method: "POST",
+      headers: { Authorization: "Bearer reader-token" },
+    });
+    assert.equal(readerView.status, 200);
+    const readerViewJson = (await readerView.json()) as { viewerUserId: string; statusId: string };
+    assert.equal(readerViewJson.viewerUserId, READER_UUID);
+    assert.equal(readerViewJson.statusId, STATUS_UUID);
+
+    // 4. Reader sees STATUS_UUID as viewed
+    const readerSeenRes = await fetch(`${appSrv.baseUrl}/api/verification/statuses/viewed`, {
+      headers: { Authorization: "Bearer reader-token" },
+    });
+    assert.equal(readerSeenRes.status, 200);
+    const readerSeenJson = (await readerSeenRes.json()) as { viewerUserId: string; viewedIds: string[] };
+    assert.equal(readerSeenJson.viewerUserId, READER_UUID);
+    assert.deepEqual(readerSeenJson.viewedIds, [STATUS_UUID]);
+
+    // 5. Ordinary admin (different user ID) MUST still see [] (unseen green ring)
+    const otherSeenRes = await fetch(`${appSrv.baseUrl}/api/verification/statuses/viewed`, {
+      headers: { Authorization: "Bearer ordinary-admin-token" },
+    });
+    assert.equal(otherSeenRes.status, 200);
+    const otherSeenJson = (await otherSeenRes.json()) as { viewerUserId: string; viewedIds: string[] };
+    assert.equal(otherSeenJson.viewerUserId, ORDINARY_ADMIN_UUID);
+    assert.deepEqual(otherSeenJson.viewedIds, []);
   } finally {
     await appSrv.close();
   }

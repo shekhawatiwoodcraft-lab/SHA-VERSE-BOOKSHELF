@@ -11,11 +11,128 @@ export interface InferOcrLanguageInput {
   sampleTexts?: string[];
 }
 
+export type ScriptTitleLanguage =
+  | "Hindi"
+  | "Urdu"
+  | "Arabic"
+  | "Bengali"
+  | "Punjabi"
+  | "Gujarati"
+  | "Tamil"
+  | "Telugu"
+  | "Marathi"
+  | "Farsi"
+  | "Sanskrit";
+
+const URDU_TRANSLIT_TITLE_RE =
+  /\b(?:urdu|takmeel|hajah|haajah|faizan|faizane|seerat|seerah|sirat|fatawa|fatwa|hadees|bahar|shariat|sawaneh|khwab|khwaab|malfuzat|naat|hamd|ghazal|shayari|diwan|deewan|kulliyat|rubaiyat|masnavi|dastan|afsana|tazkira|maqamat|bayan|bayaan|namaz|jannat|aqeedah|aqidah|tareekh|majmua|khulasa|maktubat|kashf|sunnat|islami|kitaab|risala|masail|muqaddama|nazm|shairi)\b/i;
+
+const ARABIC_TRANSLIT_TITLE_RE =
+  /\b(?:arabic|arabi|quran|qur'an|tafsir|tafseer|hadith|sahih|bukhari|tirmidhi|fiqh|ahkam|sharh|shuruh|kitab|tarikh|ihya|hidaya|hidayah|sunnah|tasawwuf|tasawuf)\b/i;
+
+const HINDI_TRANSLIT_TITLE_RE =
+  /\b(?:hindi|kahani|kahaniyan|katha|upanyas|kavita|kavy|gita|geeta|bhagavad|puran|purana|ramayan|ramayana|mahabharat|mahabharata|charitra|itihas|sahitya|vyakaran|pustak|granth|premchand|godan|gaban|suno|nibandh|dohe|gadya|padya|pathshala|shiksha)\b/i;
+
+const SANSKRIT_TRANSLIT_TITLE_RE = /\b(?:sanskrit|upanishad|vedas?|shloka|stotram?|ashtakam?)\b/i;
+
+function normalizeTitleForMatching(raw: string): string {
+  return (raw || "")
+    .replace(/[_\-.]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Detect likely language from a book's title/author/filename — supporting native
+ * scripts, explicit language words, and transliterated Urdu/Arabic/Hindi/Sanskrit titles
+ * (crucial for scanned PDFs that contain zero embedded text layer).
+ */
+export function detectScriptLanguageFromTitle(rawText?: string | null): ScriptTitleLanguage | null {
+  const raw = (rawText || "").trim();
+  if (!raw) return null;
+
+  if (/[\u0900-\u097F]/.test(raw)) {
+    return /\b(?:marathi)\b/i.test(raw) ? "Marathi" : "Hindi";
+  }
+  if (/[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/.test(raw)) {
+    return /[ٹڈڑںےہھچپژگ]/.test(raw) ? "Urdu" : "Arabic";
+  }
+  if (/[\u0980-\u09FF]/.test(raw)) return "Bengali";
+  if (/[\u0A00-\u0A7F]/.test(raw)) return "Punjabi";
+  if (/[\u0A80-\u0AFF]/.test(raw)) return "Gujarati";
+  if (/[\u0B80-\u0BFF]/.test(raw)) return "Tamil";
+  if (/[\u0C00-\u0C7F]/.test(raw)) return "Telugu";
+
+  const normalized = normalizeTitleForMatching(raw);
+  if (!normalized) return null;
+
+  if (/\b(?:devanagari|hindi)\b/i.test(normalized)) return "Hindi";
+  if (/\b(?:marathi)\b/i.test(normalized)) return "Marathi";
+  if (/\b(?:bengali|bangla)\b/i.test(normalized)) return "Bengali";
+  if (/\b(?:punjabi|gurmukhi)\b/i.test(normalized)) return "Punjabi";
+  if (/\b(?:gujarati)\b/i.test(normalized)) return "Gujarati";
+  if (/\b(?:tamil)\b/i.test(normalized)) return "Tamil";
+  if (/\b(?:telugu)\b/i.test(normalized)) return "Telugu";
+  if (/\b(?:farsi|persian)\b/i.test(normalized)) return "Farsi";
+  if (/\b(?:urdu)\b/i.test(normalized)) return "Urdu";
+
+  // Check Urdu/South-Asian Islamic titles first (e.g. "TAKMEEL_UL_HAJAH_VOL_01" -> Urdu Nastaliq)
+  if (URDU_TRANSLIT_TITLE_RE.test(normalized)) return "Urdu";
+  // Classical Arabic/Islamic compound titles with "ul"/"al" connectors (e.g. "Sahih ul Bukhari", "Kitab ul Tawheed")
+  if (ARABIC_TRANSLIT_TITLE_RE.test(normalized)) {
+    return /\bul\b/i.test(normalized) ? "Urdu" : "Arabic";
+  }
+  if (/\b(?:al|ul)\s+[a-z]{4,}\b/i.test(normalized) && /\b(?:vol|volume|part|jild|juz)\b/i.test(normalized)) {
+    return "Urdu";
+  }
+  if (SANSKRIT_TRANSLIT_TITLE_RE.test(normalized)) return "Sanskrit";
+  if (HINDI_TRANSLIT_TITLE_RE.test(normalized)) return "Hindi";
+
+  return null;
+}
+
+function mapTitleLanguageToOcrCode(lang: ScriptTitleLanguage): string {
+  switch (lang) {
+    case "Hindi":
+      return "hin+eng";
+    case "Marathi":
+      return "mar+eng";
+    case "Sanskrit":
+      return "san+eng";
+    case "Urdu":
+      return "urd+eng";
+    case "Arabic":
+      return "ara+eng";
+    case "Farsi":
+      return "urd+eng";
+    case "Bengali":
+      return "ben+eng";
+    case "Punjabi":
+      return "pan+eng";
+    case "Gujarati":
+      return "guj+eng";
+    case "Tamil":
+      return "tam+eng";
+    case "Telugu":
+      return "tel+eng";
+  }
+}
+
+/** Fallback OCR script order when an untagged scanned PDF yields zero usable English text. */
+export function getAlternateOcrLanguages(primaryLang: string): string[] {
+  const base = (primaryLang || "eng").toLowerCase().split("+")[0];
+  if (base === "eng") return ["urd+eng", "hin+eng", "ara+eng"];
+  if (base === "urd") return ["ara+eng"];
+  if (base === "ara") return ["urd+eng"];
+  return [];
+}
+
 /**
  * Choose a clean OCR language string based on explicit user option, PDF metadata,
- * sampled text layers across the book, and title/author hints.
+ * sampled text layers across the book, and title/author hints (including transliterated titles).
  * Avoids forcing multi-script "eng+hin" on Latin/English books where Tesseract
- * hallucinates Devanagari particles out of scanned paper grain.
+ * hallucinates Devanagari particles out of scanned paper grain, while ensuring scanned
+ * Urdu/Arabic/Hindi books are not misclassified as English.
  */
 export function inferBookOcrLanguage({
   ocrLanguage,
@@ -29,38 +146,64 @@ export function inferBookOcrLanguage({
     return explicit;
   }
 
+  const joinedSamples = sampleTexts.join(" ");
+  const sampleDevanagari = joinedSamples.match(/[\u0900-\u097F]/g)?.length ?? 0;
+  const sampleRtl = joinedSamples.match(/[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/g)?.length ?? 0;
+  const sampleBengali = joinedSamples.match(/[\u0980-\u09FF]/g)?.length ?? 0;
+  const sampleGurmukhi = joinedSamples.match(/[\u0A00-\u0A7F]/g)?.length ?? 0;
+  const sampleGujarati = joinedSamples.match(/[\u0A80-\u0AFF]/g)?.length ?? 0;
+  const sampleTamil = joinedSamples.match(/[\u0B80-\u0BFF]/g)?.length ?? 0;
+  const sampleTelugu = joinedSamples.match(/[\u0C00-\u0C7F]/g)?.length ?? 0;
+  const sampleLatin = joinedSamples.match(/[A-Za-zÀ-ÿ]/g)?.length ?? 0;
+  const hasRealSampleText =
+    sampleDevanagari >= 6 ||
+    sampleRtl >= 6 ||
+    sampleBengali >= 6 ||
+    sampleGurmukhi >= 6 ||
+    sampleGujarati >= 6 ||
+    sampleTamil >= 6 ||
+    sampleTelugu >= 6 ||
+    sampleLatin >= 20;
+
   const meta = (metadataLanguage || "").trim().toLowerCase();
-  if (meta && !/^(auto|und|unknown|default)$/i.test(meta)) {
-    const base = meta.split(/[-_]/)[0];
-    if (base === "en" || base === "eng" || base === "english") return "eng";
-    if (base === "hi" || base === "hin" || base === "hindi") return "hin+eng";
-    if (base === "ur" || base === "urd" || base === "urdu") return "urd+eng";
-    if (base === "ar" || base === "ara" || base === "arabic") return "ara+eng";
+  const baseMeta = meta ? meta.split(/[-_]/)[0] : "";
+  const isGenericMetaEnglish = baseMeta === "en" || baseMeta === "eng" || baseMeta === "english";
+
+  // Explicit non-English metadata always wins
+  if (meta && !/^(auto|und|unknown|default)$/i.test(meta) && !isGenericMetaEnglish) {
+    if (baseMeta === "hi" || baseMeta === "hin" || baseMeta === "hindi") return "hin+eng";
+    if (baseMeta === "ur" || baseMeta === "urd" || baseMeta === "urdu") return "urd+eng";
+    if (baseMeta === "ar" || baseMeta === "ara" || baseMeta === "arabic") return "ara+eng";
+    if (baseMeta === "mr" || baseMeta === "mar" || baseMeta === "marathi") return "mar+eng";
+    if (baseMeta === "bn" || baseMeta === "ben" || baseMeta === "bengali") return "ben+eng";
+    if (baseMeta === "pa" || baseMeta === "pan" || baseMeta === "punjabi") return "pan+eng";
+    if (baseMeta === "gu" || baseMeta === "guj" || baseMeta === "gujarati") return "guj+eng";
+    if (baseMeta === "ta" || baseMeta === "tam" || baseMeta === "tamil") return "tam+eng";
+    if (baseMeta === "te" || baseMeta === "tel" || baseMeta === "telugu") return "tel+eng";
+    if (baseMeta === "sa" || baseMeta === "san" || baseMeta === "sanskrit") return "san+eng";
     return meta;
   }
 
-  const joinedSamples = sampleTexts.join(" ");
-  const sampleDevanagari = joinedSamples.match(/[\u0900-\u097F]/g)?.length ?? 0;
+  // Real extracted script samples override generic/missing English metadata
   if (sampleDevanagari >= 6) return "hin+eng";
-
-  const sampleRtl = joinedSamples.match(/[\u0600-\u06FF]/g)?.length ?? 0;
   if (sampleRtl >= 6) {
     return /[ٹڈڑںےہھچپژگ]/.test(joinedSamples) ? "urd+eng" : "ara+eng";
   }
-
-  const sampleLatin = joinedSamples.match(/[A-Za-zÀ-ÿ]/g)?.length ?? 0;
+  if (sampleBengali >= 6) return "ben+eng";
+  if (sampleGurmukhi >= 6) return "pan+eng";
+  if (sampleGujarati >= 6) return "guj+eng";
+  if (sampleTamil >= 6) return "tam+eng";
+  if (sampleTelugu >= 6) return "tel+eng";
   if (sampleLatin >= 20) return "eng";
 
-  const metaTitle = `${title || ""} ${author || ""}`.trim();
-  if (/[\u0900-\u097F]/.test(metaTitle) || /\b(?:hindi|devanagari|sanskrit|marathi|nepali)\b/i.test(metaTitle)) {
-    return "hin+eng";
+  // On scanned PDFs with NO embedded text, check native & transliterated title/author hints
+  // even if DB/auto-detector defaulted metadataLanguage to generic "English".
+  const titleHint = detectScriptLanguageFromTitle(`${title || ""} ${author || ""}`);
+  if (titleHint && !hasRealSampleText) {
+    return mapTitleLanguageToOcrCode(titleHint);
   }
-  if (/[\u0600-\u06FF]/.test(metaTitle) || /\b(?:urdu)\b/i.test(metaTitle)) {
-    return "urd+eng";
-  }
-  if (/\b(?:arabic)\b/i.test(metaTitle)) {
-    return "ara+eng";
-  }
+
+  if (isGenericMetaEnglish) return "eng";
 
   // Default cleanly to English for Latin-titled / untagged scans so speckles don't invent Hindi glyphs
   return "eng";

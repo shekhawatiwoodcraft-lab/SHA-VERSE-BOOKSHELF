@@ -1,5 +1,12 @@
 import { BOOK_CATEGORIES, type BookCategory } from "@/lib/constants/bookshelf";
 import { WORLD_LANGUAGES } from "@/lib/constants/languages";
+import {
+  assessIndicScriptCorruption,
+  devanagariLooksBroken,
+  glyphDamageRatio,
+  isGarbageLine,
+} from "../../../lib/reader/quality";
+import { detectScriptLanguageFromTitle } from "../../../lib/reader/extractHeuristics";
 
 export const MAX_BULK_BOOKS = 20;
 export const MAX_BOOK_FILE_SIZE_BYTES = 100 * 1024 * 1024; // 100 MB (matches storage limit)
@@ -443,7 +450,11 @@ function countMatches(text: string, re: RegExp): number {
  * Accurately detects document language from script Unicode ranges + stopword frequency,
  * verifying against metadata language (corrects wrong "en" metadata on Hindi/Urdu/Arabic PDFs).
  */
-export function detectLanguage(text: string, metadataLang?: string | null): string {
+export function detectLanguage(
+  text: string,
+  metadataLang?: string | null,
+  titleHint?: string | null,
+): string {
   const sample = (text || "").slice(0, 8000);
   const metaMapped = mapMetadataLanguage(metadataLang);
 
@@ -507,8 +518,8 @@ export function detectLanguage(text: string, metadataLang?: string | null): stri
     if (thai >= nonLatinTotal * 0.4) return "Thai";
   }
 
-  // If metadata explicitly specified a valid non-default language and text doesn't contradict it
-  if (metaMapped && VALID_LANGUAGES_SET.has(metaMapped)) {
+  // If metadata explicitly specified a valid non-English language and text doesn't contradict it
+  if (metaMapped && metaMapped !== "English" && VALID_LANGUAGES_SET.has(metaMapped)) {
     return metaMapped;
   }
 
@@ -542,6 +553,20 @@ export function detectLanguage(text: string, metadataLang?: string | null): stri
       }
     }
     if (bestScore >= 3) return bestLang;
+  }
+
+  // On scanned/image-only PDFs with virtually no extractable text, infer Urdu/Arabic/Hindi/etc.
+  // from native script or transliterated book title/filename instead of defaulting to English.
+  if (nonLatinTotal < 20 && latin < 30 && titleHint) {
+    const inferred = detectScriptLanguageFromTitle(titleHint);
+    if (inferred) {
+      if (inferred === "Sanskrit" && !VALID_LANGUAGES_SET.has("Sanskrit")) return "Hindi";
+      if (VALID_LANGUAGES_SET.has(inferred)) return inferred;
+    }
+  }
+
+  if (metaMapped && VALID_LANGUAGES_SET.has(metaMapped)) {
+    return metaMapped;
   }
 
   return "English";
@@ -698,6 +723,16 @@ const BOILERPLATE_PARA_RE =
  * Builds a clean, accurate description from embedded synopsis/back-cover metadata
  * or actual opening paragraphs of the book (never inventing plot claims).
  */
+function isBrokenDescriptionText(text: string): boolean {
+  if (!text) return true;
+  if (/[\uFFFD\u25CC]/.test(text)) return true;
+  if (glyphDamageRatio(text) > 0.03) return true;
+  if (devanagariLooksBroken(text)) return true;
+  if (assessIndicScriptCorruption(text).corrupted) return true;
+  if (isGarbageLine(text)) return true;
+  return false;
+}
+
 export function buildAutoDescription(params: {
   embeddedDesc?: string;
   title: string;
@@ -708,7 +743,11 @@ export function buildAutoDescription(params: {
   category: string;
 }): string {
   const cleanedEmbedded = params.embeddedDesc ? stripHtmlTags(params.embeddedDesc) : "";
-  if (cleanedEmbedded.length >= 35 && !isJunkMetadataValue(cleanedEmbedded)) {
+  if (
+    cleanedEmbedded.length >= 35 &&
+    !isJunkMetadataValue(cleanedEmbedded) &&
+    !isBrokenDescriptionText(cleanedEmbedded)
+  ) {
     return cleanedEmbedded.slice(0, 600);
   }
 
@@ -717,7 +756,8 @@ export function buildAutoDescription(params: {
   const introSection = /(?:about the book|synopsis|book description|preface|introduction|overview)\s*[:\n]+([\s\S]{60,900})/i.exec(rawText);
   const candidatePool = introSection ? introSection[1] : rawText;
 
-  // Split into meaningful paragraphs, filtering out TOC dot-leaders & copyright boilerplate
+  // Split into meaningful paragraphs, filtering out TOC dot-leaders, copyright boilerplate,
+  // and broken Indic/Devanagari CMap font corruption.
   const paragraphs = candidatePool
     .split(/\n{2,}|(?<=[.!?।۔])\s{2,}/)
     .map((p) => cleanTextWhitespace(p))
@@ -726,6 +766,7 @@ export function buildAutoDescription(params: {
       if (BOILERPLATE_PARA_RE.test(p)) return false;
       if (/\.{4,}\s*\d+/.test(p)) return false; // TOC dot leaders "Chapter 1 ..... 12"
       if (/https?:\/\/\S+/.test(p) && p.length < 90) return false;
+      if (isBrokenDescriptionText(p)) return false;
       return true;
     });
 

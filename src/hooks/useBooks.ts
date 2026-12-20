@@ -166,24 +166,69 @@ export const useBooks = (options: {
         triggerImageCompression("books", coverName);
       }
 
-      // Stage raw book file in temp_uploads/ so reader stays live immediately while background worker optimizes atomically
+      // Upload PDF directly to Cloudflare R2 when hybrid routing is active (0 egress fees);
+      // otherwise fall back seamlessly to Supabase temp_uploads/ staging.
       let stagedBookPath: string | null = null;
       if (bookFile) {
-        const bookExt = (bookFile.name.split(".").pop() || "pdf").replace(/[^a-z0-9]/gi, "").toLowerCase() || "pdf";
-        const uniqueSuffix = Math.random().toString(36).slice(2, 8);
-        stagedBookPath = `${user.id}/temp_uploads/${Date.now()}_${uniqueSuffix}.${bookExt}`;
+        let uploadedToR2 = false;
+        try {
+          const { data: sess } = await supabase.auth.getSession();
+          const token = sess.session?.access_token;
+          if (token) {
+            const presignResp = await fetch(resolveClientApiUrl("/api/storage/r2/presign-upload"), {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-Requested-With": "XMLHttpRequest",
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({
+                fileName: bookFile.name,
+                contentType: bookFile.type || "application/pdf",
+                fileSizeBytes: bookFile.size,
+              }),
+            });
+            if (presignResp.ok) {
+              const presign = (await presignResp.json()) as {
+                uploadTo?: "r2" | "supabase";
+                uploadUrl?: string;
+                publicUrl?: string;
+                headers?: Record<string, string>;
+              };
+              if (presign.uploadTo === "r2" && presign.uploadUrl && presign.publicUrl) {
+                const putResp = await fetch(presign.uploadUrl, {
+                  method: "PUT",
+                  headers: presign.headers || { "Content-Type": "application/pdf" },
+                  body: bookFile,
+                });
+                if (putResp.ok) {
+                  bookUrl = presign.publicUrl;
+                  uploadedToR2 = true;
+                }
+              }
+            }
+          }
+        } catch {
+          // Graceful fallback to Supabase Storage below if R2 is not configured or unreachable
+        }
 
-        const { error: bookError } = await supabase.storage
-          .from("books")
-          .upload(stagedBookPath, bookFile);
+        if (!uploadedToR2) {
+          const bookExt = (bookFile.name.split(".").pop() || "pdf").replace(/[^a-z0-9]/gi, "").toLowerCase() || "pdf";
+          const uniqueSuffix = Math.random().toString(36).slice(2, 8);
+          stagedBookPath = `${user.id}/temp_uploads/${Date.now()}_${uniqueSuffix}.${bookExt}`;
 
-        if (bookError) throw bookError;
+          const { error: bookError } = await supabase.storage
+            .from("books")
+            .upload(stagedBookPath, bookFile);
 
-        const { data: bookData } = supabase.storage
-          .from("books")
-          .getPublicUrl(stagedBookPath);
+          if (bookError) throw bookError;
 
-        bookUrl = bookData.publicUrl;
+          const { data: bookData } = supabase.storage
+            .from("books")
+            .getPublicUrl(stagedBookPath);
+
+          bookUrl = bookData.publicUrl;
+        }
       }
 
       // Create book record

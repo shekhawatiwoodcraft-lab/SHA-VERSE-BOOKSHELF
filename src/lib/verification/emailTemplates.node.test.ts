@@ -25,7 +25,7 @@ test("all 11 transactional verification & promotion email templates render valid
       userName: "Aarav",
       channelName: "Aarav Reads",
       planName: "Golden Verified Tick",
-      amountInr: 2,
+      amountInr: 950,
       receiptNumber: "SV-202612-0001",
       paymentReference: "UTR88392019",
       expiresAt: "2027-01-18T00:00:00Z",

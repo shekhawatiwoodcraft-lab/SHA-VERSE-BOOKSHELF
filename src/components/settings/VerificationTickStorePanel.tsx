@@ -44,6 +44,15 @@ import {
 } from "@/hooks/useVerificationSystem";
 import { VerificationBadge } from "@/components/verification/VerificationBadge";
 import { SettingsAccordionSection } from "@/components/settings/SettingsAccordionSection";
+import { ManageProfileStatusDialog } from "@/components/verification/ManageProfileStatusDialog";
+import { useMyProfileStatus } from "@/hooks/useProfileStatuses";
+import {
+  APP_LOGO_EXCLUSIVE_NOTICE,
+  formatCountdownToIstMidnight,
+  formatRemainingQuota,
+  formatUsedQuota,
+} from "@/modules/verification/lib/dailyStatusRules";
+import { Progress } from "@/components/ui/progress";
 import {
   VERIFICATION_GUIDELINES_AND_TERMS,
   VERIFICATION_PLAN_COMPARISON_ROWS,
@@ -165,6 +174,8 @@ export function VerificationTickStorePanel() {
   const [receiptTarget, setReceiptTarget] = useState<VerificationPurchaseRecord | null>(null);
   const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
+  const [manageStatusOpen, setManageStatusOpen] = useState(false);
+  const { summary: myDailyStatus, removeStatus: removeOwnStatus } = useMyProfileStatus();
 
   useEffect(() => {
     if (user?.email && !payerEmail) {
@@ -602,17 +613,17 @@ export function VerificationTickStorePanel() {
               {privileges && (effective?.isActive || effective?.isPermanentAdmin) && (
                 <Badge variant="secondary" className="text-[11px]">
                   {effective.isPermanentAdmin
-                    ? "Admin Logo Slot Unlimited"
-                    : `${privileges.remainingThisCycle}/${privileges.monthlyQuota} Logo Promo Left (${privileges.logoStatusHours}h)`}
+                    ? "Permanent Admin · 12h/day Status"
+                    : `${privileges.dailyStatusHours}h/day Profile & Channel Status (IST)`}
                 </Badge>
               )}
             </div>
             <p className="text-xs text-muted-foreground">
               {effective?.isPermanentAdmin
-                ? "Your Author Channel always displays the Golden Verified Tick permanently across Sha-Verse."
+                ? "Your Author Channel always displays the Golden Verified Tick permanently across Sha-Verse. App Logo Status is exclusively controlled by the official App Admin."
                 : effective?.isActive
-                  ? "Tick remains active for the full 1-calendar-month cycle even after your App Logo promotion ends."
-                  : "Expand Checkout below to subscribe to Blue Tick (₹1/mo · 6h promo) or Golden Tick (₹2/mo · 12h promo)."}
+                  ? "Your badge stays visible all month even if today's daily IST status allowance finishes. Auto-revoked upon expiry."
+                  : "Expand Checkout below to subscribe to Blue Tick (₹750/mo · 6h/day IST) or Golden Tick (₹950/mo · 12h/day IST)."}
             </p>
           </div>
         </div>
@@ -654,8 +665,8 @@ export function VerificationTickStorePanel() {
             </p>
             <p className="text-xs text-muted-foreground mt-0.5">
               {(pendingPurchaseRecord?.plan_slug || latestLegacyRequest?.requested_tier) === "gold"
-                ? "Golden Tick (₹2)"
-                : "Blue Tick (₹1)"}{" "}
+                ? "Golden Tick (₹950)"
+                : "Blue Tick (₹750)"}{" "}
               {pendingPurchaseRecord?.utr_reference || latestLegacyRequest?.utr_reference
                 ? `· Ref: ${pendingPurchaseRecord?.utr_reference || latestLegacyRequest?.utr_reference}`
                 : ""}{" "}
@@ -708,11 +719,20 @@ export function VerificationTickStorePanel() {
           </div>
         )}
 
+      {/* Required Authority Notice */}
+      <div
+        className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs flex items-start gap-2.5"
+        data-testid="app-logo-exclusive-notice"
+      >
+        <ShieldCheck className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+        <p className="text-amber-950 dark:text-amber-100 leading-relaxed">{APP_LOGO_EXCLUSIVE_NOTICE}</p>
+      </div>
+
       {/* Sub-Accordion 1: Plan Comparison & Guidelines (Starts CLOSED) */}
       <SettingsAccordionSection
         testId="verif-sub-plans"
-        title="Plan Comparison & Benefits (Blue ₹1 vs Golden ₹2)"
-        subtitle="Compare monthly benefits, App Logo spotlight hours, and verification rules"
+        title="Plan Comparison & Benefits (Blue ₹750 vs Golden ₹950)"
+        subtitle="Compare monthly benefits, daily IST Profile & Channel status hours, and rules"
         isOpen={openSubSection === "plans"}
         onToggle={() => toggleSubSection("plans")}
         icon={<BadgeCheck className="w-4 h-4 text-sky-500" />}
@@ -724,10 +744,10 @@ export function VerificationTickStorePanel() {
                 <tr>
                   <th className="py-2.5 px-3 font-semibold">Feature</th>
                   <th className="py-2.5 px-3 font-semibold text-sky-600 dark:text-sky-400">
-                    Blue Tick (₹1)
+                    Blue Tick (₹750)
                   </th>
                   <th className="py-2.5 px-3 font-semibold text-amber-600 dark:text-amber-400">
-                    Golden Tick (₹2)
+                    Golden Tick (₹950)
                   </th>
                 </tr>
               </thead>
@@ -922,193 +942,125 @@ export function VerificationTickStorePanel() {
         </div>
       </SettingsAccordionSection>
 
-      {/* Sub-Accordion 3: App Logo Status Promotion & FIFO Queue (Starts CLOSED) */}
+      {/* Sub-Accordion 3: My Profile & Channel Status & Cumulative Daily IST Allowance (Starts CLOSED) */}
       <SettingsAccordionSection
         testId="verif-sub-promotion"
-        title="App Logo Status Promotion & Live Queue"
+        title="My Profile & Channel Status (Daily IST Quota)"
         subtitle={
           effective?.isActive || effective?.isPermanentAdmin
-            ? `Submit your ${privileges?.logoStatusHours || 6}-hour featured App Logo spotlight`
-            : "Requires an active Blue Tick (6h) or Golden Tick (12h) subscription"
+            ? `Manage status on your own Profile & Channel Icon (${effective.isPermanentAdmin ? "12h" : `${privileges?.dailyStatusHours || 6}h`}/day IST)`
+            : "Requires Blue Tick (₹750/mo · 6h/day IST) or Golden Tick (₹950/mo · 12h/day IST)"
         }
         statusLabel={
-          effective?.isPermanentAdmin
-            ? "Admin Ready"
-            : effective?.isActive && privileges
-              ? `${privileges.remainingThisCycle} left`
-              : "Locked"
+          myDailyStatus?.eligible
+            ? formatRemainingQuota(myDailyStatus.remaining_seconds)
+            : "Locked"
         }
         isOpen={openSubSection === "promotion"}
         onToggle={() => toggleSubSection("promotion")}
         icon={<Sparkles className="w-4 h-4 text-amber-500" />}
       >
         <div className="space-y-4 pt-2">
-          {/* Active & Queued App Logo Schedule Snapshot */}
-          <div className="rounded-lg border border-border/80 bg-muted/30 p-3 space-y-2 text-xs">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold flex items-center gap-1.5">
-                <ListOrdered className="w-3.5 h-3.5 text-primary" />
-                Live App Logo Slot &amp; FIFO Queue ({queueSnapshot.length})
-              </span>
-              <span className="text-[11px] text-muted-foreground">
-                Strictly 1 active subscriber spotlight at a time
-              </span>
-            </div>
-            {queueSnapshot.length === 0 ? (
-              <p className="text-muted-foreground">
-                Slot is currently open — approved promotions activate immediately.
-              </p>
-            ) : (
-              <div className="space-y-1">
-                {queueSnapshot.slice(0, 5).map((slot, idx) => (
-                  <div
-                    key={slot.id}
-                    className="flex flex-wrap items-center justify-between gap-2 bg-background/70 rounded px-2.5 py-1.5 border border-border/60"
-                  >
-                    <span className="font-medium">
-                      {slot.status === "active"
-                        ? "LIVE NOW"
-                        : `Queue #${slot.queue_position ?? idx + 1}`}{" "}
-                      · {slot.duration_hours}h spotlight
-                    </span>
-                    <span className="text-[11px] text-muted-foreground">
-                      {slot.status === "active" && slot.scheduled_end_at
-                        ? formatVerificationRemainingLabel(slot.scheduled_end_at)
-                        : slot.scheduled_start_at
-                          ? `Est. start: ${new Date(slot.scheduled_start_at).toLocaleString()}`
-                          : "Scheduled"}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+          <p className="text-xs text-muted-foreground rounded-lg border border-border/80 bg-muted/30 p-3">
+            {APP_LOGO_EXCLUSIVE_NOTICE}
+          </p>
 
-          {/* Latest user promo history summary */}
-          {(latestPromotion || latestLogoLegacy) && (
-            <div className="rounded-lg border border-border/80 bg-card p-3 text-xs space-y-1">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-semibold">
-                  Your Latest Promotion: &ldquo;{latestPromotion?.title || latestLogoLegacy?.title}&rdquo;
-                </span>
-                <Badge variant="outline" className="capitalize text-[10px]">
-                  {latestPromotion?.status || latestLogoLegacy?.status}
-                </Badge>
+          {myDailyStatus?.eligible ? (
+            <div className="space-y-3">
+              <div className="rounded-lg border border-border bg-card p-3.5 space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5 text-primary" />
+                    {formatRemainingQuota(myDailyStatus.remaining_seconds)}
+                  </span>
+                  <span className="text-muted-foreground">
+                    {formatUsedQuota(myDailyStatus.used_seconds, myDailyStatus.allowance_seconds)}
+                  </span>
+                </div>
+                <Progress
+                  value={
+                    myDailyStatus.allowance_seconds > 0
+                      ? Math.min(100, Math.round((myDailyStatus.used_seconds / myDailyStatus.allowance_seconds) * 100))
+                      : 0
+                  }
+                  className="h-2"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                  <span>IST Date: {myDailyStatus.usage_date_ist}</span>
+                  <span>{formatCountdownToIstMidnight()}</span>
+                </div>
               </div>
-              {latestPromotion?.queue_position && latestPromotion.status === "scheduled" && (
-                <p className="text-muted-foreground">
-                  Queued at position #{latestPromotion.queue_position}
-                  {latestPromotion.scheduled_start_at
-                    ? ` · Estimated live start: ${new Date(latestPromotion.scheduled_start_at).toLocaleString()}`
-                    : ""}
-                </p>
-              )}
-              {(latestPromotion?.rejection_reason || latestLogoLegacy?.rejection_reason) && (
-                <p className="text-destructive">
-                  Rejection Reason: {latestPromotion?.rejection_reason || latestLogoLegacy?.rejection_reason}
-                </p>
-              )}
-            </div>
-          )}
 
-          {effective?.isActive || effective?.isPermanentAdmin ? (
-            privileges?.canRequestLogoStatus ? (
-              <form onSubmit={handleSubmitLogoStatus} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <Label htmlFor="logo-status-title">Promotion Headline</Label>
-                  <Input
-                    id="logo-status-title"
-                    value={logoTitle}
-                    onChange={(e) => setLogoTitle(e.target.value)}
-                    placeholder="e.g., New Novel Release Live Now!"
-                    maxLength={100}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="logo-status-link">Optional Book / Channel Link</Label>
-                  <Input
-                    id="logo-status-link"
-                    value={logoLinkUrl}
-                    onChange={(e) => setLogoLinkUrl(e.target.value)}
-                    placeholder="https://..."
-                  />
-                </div>
-                <div className="sm:col-span-2 space-y-1.5">
-                  <Label htmlFor="logo-status-msg">Status Message (Shown on App Logo Story)</Label>
-                  <Textarea
-                    id="logo-status-msg"
-                    value={logoMessage}
-                    onChange={(e) => setLogoMessage(e.target.value)}
-                    placeholder="Write your announcement or featured release highlight..."
-                    rows={2}
-                    maxLength={320}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="logo-status-media">Optional Image / Poster URL</Label>
-                  <Input
-                    id="logo-status-media"
-                    value={logoMediaUrl}
-                    onChange={(e) => setLogoMediaUrl(e.target.value)}
-                    placeholder="https://... (leave blank for gradient text status)"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label>Card Gradient Style</Label>
-                  <div className="flex flex-wrap gap-2 pt-1">
-                    {STATUS_BG_PRESETS.map((preset) => (
-                      <button
-                        key={preset.label}
-                        type="button"
-                        onClick={() => setLogoBg(preset.value)}
-                        className={cn(
-                          "px-3 py-1.5 rounded-md text-xs font-medium text-white border-2 transition-all",
-                          logoBg === preset.value ? "border-foreground scale-105" : "border-transparent opacity-85",
-                        )}
-                        style={{ background: preset.value }}
-                      >
-                        {preset.label}
-                      </button>
-                    ))}
+              {myDailyStatus.active_status && (
+                <div className="rounded-lg border border-primary/30 bg-primary/5 p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="min-w-0">
+                    <p className="font-semibold text-primary">Active Status Live on Your Profile &amp; Channel Icon</p>
+                    <p className="text-muted-foreground truncate">
+                      {myDailyStatus.active_status.text_content ||
+                        myDailyStatus.active_status.caption ||
+                        myDailyStatus.active_status.media_type}
+                    </p>
                   </div>
-                </div>
-                <div className="sm:col-span-2">
                   <Button
-                    type="submit"
-                    disabled={submitLogoStatusRequest.isPending}
-                    className="w-full sm:w-auto whitespace-normal h-auto min-h-10 py-2.5 text-center leading-snug"
+                    type="button"
+                    size="sm"
+                    variant="destructive"
+                    disabled={removeOwnStatus.isPending}
+                    onClick={() => void removeOwnStatus.mutateAsync(myDailyStatus.active_status!.id)}
+                    className="h-8 text-xs"
                   >
-                    {submitLogoStatusRequest.isPending ? (
-                      <>
-                        <Loader2 className="w-4 h-4 mr-2 animate-spin shrink-0" />
-                        Submitting Promotion...
-                      </>
-                    ) : effective?.isPermanentAdmin ? (
-                      `Publish ${privileges.logoStatusHours}-Hour App Logo Status`
-                    ) : (
-                      `Submit ${privileges.logoStatusHours}-Hour App Logo Promotion (1x / Month)`
-                    )}
+                    Remove Status
                   </Button>
                 </div>
-              </form>
-            ) : (
-              <p className="text-xs text-muted-foreground">
-                Your 1 monthly App Logo Promotion for this active cycle has already been used or queued. Quota resets automatically upon your next monthly renewal.
-              </p>
-            )
+              )}
+
+              <Button
+                type="button"
+                onClick={() => setManageStatusOpen(true)}
+                className="w-full sm:w-auto gap-1.5"
+                data-testid="open-manage-profile-status-btn"
+              >
+                <Sparkles className="w-4 h-4" />
+                {myDailyStatus.active_status ? "Replace Profile & Channel Status" : "Publish Profile & Channel Status"}
+              </Button>
+
+              {myDailyStatus.history.length > 0 && (
+                <div className="space-y-1.5 pt-2">
+                  <p className="text-xs font-semibold">Recent Status History</p>
+                  {myDailyStatus.history.slice(0, 5).map((h) => (
+                    <div
+                      key={h.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded border border-border/60 bg-muted/20 px-2.5 py-1.5 text-[11px]"
+                    >
+                      <span className="truncate max-w-[220px]">
+                        {h.text_content || h.caption || `${h.media_type} status`}
+                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-muted-foreground">{h.usage_date_ist}</span>
+                        <Badge variant="outline" className="capitalize text-[10px]">
+                          {h.status}
+                        </Badge>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           ) : (
             <p className="text-xs text-muted-foreground">
-              Subscribe to Blue Tick (₹1/mo · 6h spotlight) or Golden Tick (₹2/mo · 12h spotlight) in Checkout below to unlock App Logo Status promotions.
+              Subscribe to Blue Tick (₹750/mo · 6h/day IST) or Golden Tick (₹950/mo · 12h/day IST) in Checkout below to unlock status on your own Profile Icon and Channel Profile Icon.
             </p>
           )}
         </div>
       </SettingsAccordionSection>
 
+      <ManageProfileStatusDialog open={manageStatusOpen} onOpenChange={setManageStatusOpen} />
+
       {/* Sub-Accordion 4: Subscribe / Upgrade / Renew & Payment Checkout (Starts CLOSED) */}
       <SettingsAccordionSection
         testId="verif-sub-checkout"
         title={isRenewalFlow ? "Upgrade or Renew Monthly Verification" : "Subscribe & Payment Checkout"}
-        subtitle="Select Blue (₹1) or Golden (₹2), accept guidelines, and pay via Razorpay or Bank Transfer"
+        subtitle="Select Blue (₹750) or Golden (₹950), accept guidelines, and pay via Razorpay or Bank Transfer"
         statusLabel={`${activePlan.priceLabel}`}
         isOpen={openSubSection === "checkout"}
         onToggle={() => toggleSubSection("checkout")}
@@ -1191,8 +1143,8 @@ export function VerificationTickStorePanel() {
                       className="mt-0.5"
                     />
                     <span>
-                      I accept the Verification Guidelines (tick auto-removes after 1 calendar month; strictly 1x{" "}
-                      {activePlan.logoStatusDurationHours}-hour App Logo promo deducted only when activated live).
+                      I accept the Verification Guidelines (tick &amp; status auto-revoke after 1 calendar month; up to{" "}
+                      {activePlan.dailyStatusHours}h/day cumulative IST status on my own Profile &amp; Channel Icon only; App Logo Status is Official App Admin only).
                     </span>
                   </label>
 

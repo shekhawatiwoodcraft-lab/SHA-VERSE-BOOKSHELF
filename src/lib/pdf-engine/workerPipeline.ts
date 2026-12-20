@@ -15,6 +15,7 @@ import {
   collectEdgePatternCounts,
   filterRunningEdges,
   isCrossPageContinuation,
+  isPredominantlyRtl,
   linesToBlocks,
   mergeParagraphContinuation,
   orderColumns,
@@ -25,7 +26,11 @@ import {
 import { verifyAndRepairBookIntegrity } from "../reader/integrity";
 import { normalizeReaderText } from "../reader/sanitize";
 import { inferBookOcrLanguage } from "../reader/extractHeuristics";
-import { filterAndAssessOcrParagraphs, isBoilerplate } from "../reader/quality";
+import {
+  filterAndAssessOcrParagraphs,
+  isBoilerplate,
+  isComplexScriptText,
+} from "../reader/quality";
 import { classifyPdfPage, type PdfTextSpanSignal } from "./pdfClassifier";
 import { runServerOcrOnImages, type OcrProviderMode, type PageImagePayload } from "./ocrAdapter";
 import { rasterizePdfPageInNode } from "./nodePageRasterizer";
@@ -555,7 +560,8 @@ export async function runPdfToFlowingTextPipeline(
       if (fidelity.usable && fidelity.paragraphs.length > 0) {
         ocrPages += 1;
         for (const para of fidelity.paragraphs) {
-          const isLow = para.confidence < 0.72;
+          const isComplex = isComplexScriptText(para.text);
+          const isLow = para.confidence < (isComplex ? 0.55 : 0.72);
           if (isLow) lowConfidencePages.add(pageNum);
           ocrConfidenceSum += para.confidence;
           ocrBlockCount += 1;
@@ -564,7 +570,7 @@ export async function runPdfToFlowingTextPipeline(
             page: pageNum,
             type: "paragraph",
             text: para.text,
-            dir: cls.dir,
+            dir: isPredominantlyRtl(para.text) ? "rtl" : cls.dir,
             bbox: para.bbox,
             confidence: Number(para.confidence.toFixed(3)),
             lowConfidence: isLow || undefined,

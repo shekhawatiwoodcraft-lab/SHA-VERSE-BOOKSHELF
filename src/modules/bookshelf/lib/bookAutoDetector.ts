@@ -357,7 +357,11 @@ async function analyzePdfBook(
       warnings.push("Author could not be verified automatically — please review if needed.");
     }
 
-    const language = detectLanguage(sampleText, metaLang);
+    const titleHintForLang = `${title} ${author} ${file.name.replace(/\.[^/.]+$/, "")}`;
+    const language = detectLanguage(sampleText, metaLang, titleHintForLang);
+    if (sampleText.replace(/\s+/g, "").length < 20 && language === "English") {
+      warnings.push("Scanned PDF has no embedded text — please verify the book language if it is not English.");
+    }
     const category = detectCategory({
       title,
       description: metaDesc,

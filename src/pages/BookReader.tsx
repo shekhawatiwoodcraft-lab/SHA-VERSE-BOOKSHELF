@@ -313,6 +313,7 @@ const BookReader = () => {
     url: activeFileUrl ?? undefined,
     title: book?.title,
     author: book?.author,
+    metadataLanguage: book?.language,
     enabled: (isReaderMode || aiExtractionRequested || pdfExtractionArmed) && fileType === "pdf" && !!activeFileUrl,
     ocr: true,
   });

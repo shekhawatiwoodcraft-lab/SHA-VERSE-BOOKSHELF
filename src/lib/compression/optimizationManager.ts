@@ -29,6 +29,8 @@ import type {
   SupportedBookFormat,
 } from "./types";
 
+import type { R2StorageClient } from "../storage/r2Client";
+
 export interface BookCompressionConfig {
   supabaseUrl?: string;
   supabaseAnonKey?: string;
@@ -36,6 +38,7 @@ export interface BookCompressionConfig {
   concurrency?: number;
   allowLoopbackOrigins?: string[];
   storageService?: PdfStorageService;
+  r2Client?: R2StorageClient;
 }
 
 export interface BatchOptimizationOptions {
@@ -72,6 +75,8 @@ export class BookOptimizationManager {
   private supabaseSecretKey: string;
   private allowLoopbackOrigins?: string[];
   private storage: PdfStorageService;
+  private r2Client?: R2StorageClient;
+  private cachedBookCount: { count: number; expiresAt: number } | null = null;
   private jobs = new Map<string, BookOptimizationJobRecord>();
   private jobsByBook = new Map<string, string>();
   private queuePromise: Promise<CompressionQueueAdapter<InternalQueuePayload>> | null = null;
@@ -82,6 +87,7 @@ export class BookOptimizationManager {
     this.supabaseAnonKey = config?.supabaseAnonKey || "";
     this.supabaseSecretKey = config?.supabaseSecretKey || "";
     this.allowLoopbackOrigins = config?.allowLoopbackOrigins;
+    this.r2Client = config?.r2Client;
     const envConcurrency = Number(process.env.BOOK_OPT_CONCURRENCY || 2);
     this.concurrency = Number.isFinite(envConcurrency)
       ? Math.max(1, Math.min(8, config?.concurrency ?? envConcurrency))
@@ -93,6 +99,39 @@ export class BookOptimizationManager {
         supabaseAnonKey: this.supabaseAnonKey,
         supabaseSecretKey: this.supabaseSecretKey,
       });
+  }
+
+  private async getCachedBookCount(userToken?: string | null): Promise<number> {
+    const now = Date.now();
+    if (this.cachedBookCount && this.cachedBookCount.expiresAt > now) {
+      return this.cachedBookCount.count;
+    }
+    if (!this.hasSupabase) return 0;
+    try {
+      const resp = await fetch(`${this.supabaseUrl}/rest/v1/books?select=id&limit=1`, {
+        method: "HEAD",
+        headers: { ...this.headers(userToken), Prefer: "count=exact" },
+      });
+      if (resp.ok) {
+        const range = resp.headers.get("content-range") || "";
+        const total = Number(range.split("/")[1]);
+        if (Number.isFinite(total) && total >= 0) {
+          this.cachedBookCount = { count: total, expiresAt: now + 60_000 };
+          return total;
+        }
+      }
+    } catch {
+      /* fall back to 0 */
+    }
+    return 0;
+  }
+
+  private async shouldStorePdfInR2(sourceUrl?: string | null, userToken?: string | null): Promise<boolean> {
+    if (!this.r2Client?.isConfigured) return false;
+    if (sourceUrl && this.r2Client.parseR2PublicUrl(sourceUrl)) return true;
+    const bookCount =
+      this.r2Client.mode === "auto" ? await this.getCachedBookCount(userToken) : 0;
+    return this.r2Client.decideTarget(bookCount).target === "r2";
   }
 
   private get hasSupabase(): boolean {
@@ -726,7 +765,21 @@ export class BookOptimizationManager {
         const shouldUploadNewObject =
           !downloaded.resolvedObjectPath ||
           finalTargetPath !== downloaded.resolvedObjectPath;
-        if (shouldUploadNewObject) {
+        const useR2ForPdf =
+          format === "pdf" &&
+          (await this.shouldStorePdfInR2(input.sourceUrl, input.userToken));
+
+        if (useR2ForPdf && this.r2Client) {
+          const r2Key = `books/${input.userId}/optimized/${finalTargetPath.split("/").pop() || `${finalSha}.pdf`}`;
+          const uploadedR2 = await this.r2Client.putObject({
+            objectKey: r2Key,
+            bytes: finalBytes,
+            contentType: finalMime,
+            cacheControl: "public, max-age=31536000, immutable",
+          });
+          finalPublicUrl = uploadedR2.publicUrl;
+          finalTargetPath = uploadedR2.objectKey;
+        } else if (shouldUploadNewObject) {
           finalPublicUrl = await this.uploadObjectToBooksBucket({
             objectPath: finalTargetPath,
             bytes: finalBytes,

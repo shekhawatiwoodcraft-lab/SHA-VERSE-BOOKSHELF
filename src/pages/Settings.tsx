@@ -177,7 +177,7 @@ export default function Settings() {
         : "Blue Tick Active"
       : portal?.requests?.some((r) => r.status === "pending")
         ? "Pending Review"
-        : "Blue ₹1 · Gold ₹2 / mo";
+        : "Blue ₹750 · Gold ₹950 / mo";
 
   return (
     <div className="min-h-screen bg-gradient-subtle pb-16">
@@ -217,8 +217,8 @@ export default function Settings() {
         {/* All Account & Settings sections start CLOSED by default; only one section opens at a time */}
         <SettingsAccordionSection
           testId="settings-section-verification"
-          title="Verification & Promotion Plans"
-          subtitle="Blue Tick (₹1/mo · 6h logo promo) or Golden Tick (₹2/mo · 12h logo promo)"
+          title="Blue Tick & Golden Tick Verification"
+          subtitle="Blue Tick (₹750/mo · 6h/day IST status) or Golden Tick (₹950/mo · 12h/day IST status)"
           statusLabel={verificationStatusSummary}
           isOpen={openSection === "verification"}
           onToggle={() => toggleSection("verification")}

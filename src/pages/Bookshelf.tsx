@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { SEO } from "@/components/seo/SEO";
 
 import { useNavigate } from "react-router-dom";
@@ -71,9 +71,9 @@ import { getProfileMenuVisibility } from "@/modules/bookshelf/lib/profileMenuAcc
 import { supabase } from "@/integrations/supabase/client";
 import { dynamicFrom } from "@/integrations/supabase/dynamic";
 
-import UploadBookDialog from "@/components/bookshelf/UploadBookDialog";
+const UploadBookDialog = lazy(() => import("@/components/bookshelf/UploadBookDialog"));
 
-import CreateAuthorChannelDialog from "@/components/bookshelf/CreateAuthorChannelDialog";
+const CreateAuthorChannelDialog = lazy(() => import("@/components/bookshelf/CreateAuthorChannelDialog"));
 
 import BookCard from "@/components/bookshelf/BookCard";
 
@@ -92,6 +92,8 @@ import { isSchemaMissingError } from "@/integrations/supabase/config";
 import type { NotificationRow } from "@/hooks/useLibraryWorkspace";
 import { AdminVerificationAlertBell } from "@/components/verification/AdminVerificationAlertBell";
 import { VerificationBadge } from "@/components/verification/VerificationBadge";
+import { ProfileStatusAvatar } from "@/components/verification/ProfileStatusAvatar";
+import { useProfileStatusesDirectory } from "@/hooks/useProfileStatuses";
 import {
   resolveChannelVerificationBadge,
   useVerifiedChannelsDirectory,
@@ -147,6 +149,17 @@ const Bookshelf = () => {
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
 
   const [searchQuery, setSearchQuery] = useState("");
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState("");
+  useEffect(() => {
+    if (!searchQuery.trim()) {
+      setDebouncedSearchQuery("");
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedSearchQuery(searchQuery);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
   const [copyrightOpen, setCopyrightOpen] = useState(false);
 
   const [selectedCategory, setSelectedCategory] = useState("All");
@@ -172,7 +185,7 @@ const Bookshelf = () => {
 
     limit: 20,
 
-    search: searchQuery,
+    search: debouncedSearchQuery,
 
     category: selectedCategory,
 
@@ -190,6 +203,10 @@ const Bookshelf = () => {
 
   // Get user's book channel
   const userChannel = channels?.find((c) => c.user_id === user?.id);
+  const { getStatusFor: getProfileStatusFor } = useProfileStatusesDirectory();
+  const hasOwnActiveStatus = Boolean(
+    getProfileStatusFor({ userId: user?.id, channelId: userChannel?.id }),
+  );
   const profileMenu = getProfileMenuVisibility(isAppOwner, Boolean(userChannel));
   const accountAvatarUrl =
     userChannel?.avatar_url ||
@@ -210,31 +227,39 @@ const Bookshelf = () => {
 
 
   // Subscribed book channels & books feed for Subscribed tab
-  const { data: subscribedChannels = [] } = useSubscribedBookChannels();
+  const isSubscribedTab = activeTab === "subscribed";
+  const isLibraryTab = activeTab === "library";
+
+  const { data: subscribedChannels = [] } = useSubscribedBookChannels({
+    enabled: isSubscribedTab,
+  });
   // Also hide seed-only demo authors from the Subscribed tab.
   const visibleSubscribedChannels = useVisibleBookChannels(
     subscribedChannels as SubscribedBookChannel[],
   );
 
   const { data: subscribedBooks = [], isLoading: isLoadingSubscribedBooks } = useSubscribedBooks({
-    search: searchQuery,
+    search: debouncedSearchQuery,
     category: selectedCategory,
     channelId: selectedSubscribedAuthorId,
-    page: activeTab === "subscribed" ? page : 0,
+    page: isSubscribedTab ? page : 0,
     limit: 20,
+    enabled: isSubscribedTab,
   });
 
   // Saved Books (Server-Side Filtered & Paginated)
 
   const { data: savedBooks = [] } = useSavedBooks({
 
-    search: searchQuery,
+    search: debouncedSearchQuery,
 
     category: selectedCategory,
 
-    page: activeTab === 'library' ? page : 0,
+    page: isLibraryTab ? page : 0,
 
-    limit: 20
+    limit: 20,
+
+    enabled: isLibraryTab,
 
   });
 
@@ -274,7 +299,7 @@ const Bookshelf = () => {
 
     },
 
-    enabled: !!user?.id,
+    enabled: !!user?.id && isLibraryTab,
 
   });
 
@@ -475,13 +500,19 @@ const Bookshelf = () => {
                       className="relative shrink-0 cursor-pointer group rounded-full p-0 border-0 bg-transparent focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                       aria-label={userChannel ? "Channel and account menu" : "Account menu"}
                     >
-                      <div className="absolute -inset-0.5 bg-gradient-to-r from-pink-600 to-purple-600 rounded-full opacity-75 group-hover:opacity-100 blur-[2px] transition duration-200 pointer-events-none" />
-                      <Avatar className="w-9 h-9 border-2 border-background relative">
-                        <AvatarImage key={accountAvatarUrl || "empty"} src={accountAvatarUrl} className="object-cover" />
-                        <AvatarFallback className="bg-gradient-to-br from-indigo-500 to-purple-500 text-white text-xs font-semibold">
-                          {accountInitial || <User className="w-4 h-4" />}
-                        </AvatarFallback>
-                      </Avatar>
+                      <ProfileStatusAvatar userId={user?.id} channelId={userChannel?.id} interactive={false}>
+                        <div className="relative">
+                          {!hasOwnActiveStatus && (
+                            <div className="absolute -inset-0.5 bg-gradient-to-r from-pink-600 to-purple-600 rounded-full opacity-75 group-hover:opacity-100 blur-[2px] transition duration-200 pointer-events-none" />
+                          )}
+                          <Avatar className="w-9 h-9 border-2 border-background relative">
+                            <AvatarImage key={accountAvatarUrl || "empty"} src={accountAvatarUrl} className="object-cover" />
+                            <AvatarFallback className="bg-gradient-to-br from-indigo-500 to-purple-500 text-white text-xs font-semibold">
+                              {accountInitial || <User className="w-4 h-4" />}
+                            </AvatarFallback>
+                          </Avatar>
+                        </div>
+                      </ProfileStatusAvatar>
                     </button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" className="w-56">
@@ -882,10 +913,14 @@ const Bookshelf = () => {
                     className="p-4 text-center hover:shadow-md transition-shadow cursor-pointer"
                     onClick={() => navigate(`/bookshelf/channel/${channel.id}`)}
                   >
-                    <Avatar className="w-16 h-16 mx-auto mb-2">
-                      <AvatarImage src={channel.avatar_url || ""} />
-                      <AvatarFallback>{channel.name.charAt(0)}</AvatarFallback>
-                    </Avatar>
+                    <div className="mx-auto mb-2 inline-flex">
+                      <ProfileStatusAvatar userId={channel.user_id} channelId={channel.id}>
+                        <Avatar className="w-16 h-16">
+                          <AvatarImage src={channel.avatar_url || ""} />
+                          <AvatarFallback>{channel.name.charAt(0)}</AvatarFallback>
+                        </Avatar>
+                      </ProfileStatusAvatar>
+                    </div>
                     <div className="flex items-center justify-center gap-1 min-w-0">
                       <h3 className="font-semibold text-sm truncate min-w-0">{channel.name}</h3>
                       <VerificationBadge
@@ -1047,10 +1082,14 @@ const Bookshelf = () => {
                       className="p-4 text-center hover:shadow-md transition-shadow cursor-pointer"
                       onClick={() => navigate(`/bookshelf/channel/${channel.id}`)}
                     >
-                      <Avatar className="w-16 h-16 mx-auto mb-2">
-                        <AvatarImage src={channel.avatar_url || ""} />
-                        <AvatarFallback>{channel.name.charAt(0)}</AvatarFallback>
-                      </Avatar>
+                      <div className="mx-auto mb-2 inline-flex">
+                        <ProfileStatusAvatar userId={channel.user_id} channelId={channel.id}>
+                          <Avatar className="w-16 h-16">
+                            <AvatarImage src={channel.avatar_url || ""} />
+                            <AvatarFallback>{channel.name.charAt(0)}</AvatarFallback>
+                          </Avatar>
+                        </ProfileStatusAvatar>
+                      </div>
                       <div className="flex items-center justify-center gap-1 min-w-0">
                         <h3 className="font-semibold text-sm truncate min-w-0">{channel.name}</h3>
                         <VerificationBadge
@@ -1122,12 +1161,14 @@ const Bookshelf = () => {
                             : "bg-card border-border text-foreground hover:bg-accent"
                         }`}
                       >
-                        <Avatar className="w-5 h-5">
-                          <AvatarImage src={channel.avatar_url || ""} />
-                          <AvatarFallback className="text-[9px]">
-                            {channel.name?.charAt(0)}
-                          </AvatarFallback>
-                        </Avatar>
+                        <ProfileStatusAvatar userId={channel.user_id} channelId={channel.id}>
+                          <Avatar className="w-5 h-5">
+                            <AvatarImage src={channel.avatar_url || ""} />
+                            <AvatarFallback className="text-[9px]">
+                              {channel.name?.charAt(0)}
+                            </AvatarFallback>
+                          </Avatar>
+                        </ProfileStatusAvatar>
                         <span className="truncate max-w-[140px]">{channel.name}</span>
                         <VerificationBadge
                           {...resolveChannelVerificationBadge(verificationDir, {
@@ -1466,27 +1507,26 @@ const Bookshelf = () => {
 
 
 
-      {/* Dialogs */}
+      {/* Dialogs (lazy-mounted only when opened) */}
 
-      <UploadBookDialog
+      {showUploadDialog && (
+        <Suspense fallback={null}>
+          <UploadBookDialog
+            open={showUploadDialog}
+            onOpenChange={setShowUploadDialog}
+            channelId={userChannel?.id || ""}
+          />
+        </Suspense>
+      )}
 
-        open={showUploadDialog}
-
-        onOpenChange={setShowUploadDialog}
-
-        channelId={userChannel?.id || ""}
-
-      />
-
-
-
-      <CreateAuthorChannelDialog
-
-        open={showCreateChannelDialog}
-
-        onOpenChange={setShowCreateChannelDialog}
-
-      />
+      {showCreateChannelDialog && (
+        <Suspense fallback={null}>
+          <CreateAuthorChannelDialog
+            open={showCreateChannelDialog}
+            onOpenChange={setShowCreateChannelDialog}
+          />
+        </Suspense>
+      )}
 
     </div >
 

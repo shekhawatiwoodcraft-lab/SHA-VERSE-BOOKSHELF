@@ -39,7 +39,8 @@ export const AdProvider = ({ children }: { children: ReactNode }) => {
     }
 
     let cancelled = false;
-    (async () => {
+    const loadAdPrefs = async () => {
+      if (cancelled) return;
       try {
         const dayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
 
@@ -85,10 +86,22 @@ export const AdProvider = ({ children }: { children: ReactNode }) => {
       } catch {
         // Silent
       }
-    })();
+    };
+
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    const idleId = win.requestIdleCallback
+      ? win.requestIdleCallback(() => void loadAdPrefs(), { timeout: 1200 })
+      : undefined;
+    const timeoutId =
+      idleId === undefined ? window.setTimeout(() => void loadAdPrefs(), 600) : undefined;
 
     return () => {
       cancelled = true;
+      if (idleId !== undefined) win.cancelIdleCallback?.(idleId);
+      if (timeoutId !== undefined) window.clearTimeout(timeoutId);
     };
   }, [user]);
 
