@@ -16,13 +16,7 @@
     "optimize:books": "tsx scripts/batch-compress-books.ts"
   },
   "dependencies": {
-    "@capacitor/android": "^7.4.4",
-    "@capacitor/app": "^7",
     "@capacitor/core": "^7.4.4",
-    "@capacitor/haptics": "^7.0.2",
-    "@capacitor/network": "^7.0.2",
-    "@capacitor/splash-screen": "^7.0.3",
-    "@capacitor/status-bar": "^7.0.3",
     "@capgo/capacitor-social-login": "^7.20.0",
     "@google/genai": "^3.3.0",
     "express": "^5.3.0",
@@ -33,7 +27,13 @@
   },
   "devDependencies": {
     "@capacitor-community/admob": "^7.2.0",
+    "@capacitor/android": "^7.4.4",
+    "@capacitor/app": "^7",
     "@capacitor/cli": "^7.4.4",
+    "@capacitor/haptics": "^7.0.2",
+    "@capacitor/network": "^7.0.2",
+    "@capacitor/splash-screen": "^7.0.3",
+    "@capacitor/status-bar": "^7.0.3",
     "@electric-sql/pglite": "0.5.8",
     "@eslint/js": "^9.32.0",
     "@radix-ui/react-accordion": "^1.2.11",
