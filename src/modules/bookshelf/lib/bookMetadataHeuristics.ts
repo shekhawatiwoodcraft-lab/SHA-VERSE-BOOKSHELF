@@ -7,6 +7,7 @@ import {
   isGarbageLine,
 } from "../../../lib/reader/quality";
 import { detectScriptLanguageFromTitle } from "../../../lib/reader/extractHeuristics";
+import { normalizeReaderText } from "../../../lib/reader/sanitize";
 
 export const MAX_BULK_BOOKS = 20;
 export const MAX_BOOK_FILE_SIZE_BYTES = 100 * 1024 * 1024; // 100 MB (matches storage limit)
@@ -231,22 +232,52 @@ export function isJunkMetadataValue(raw?: string | null): boolean {
   return JUNK_METADATA_PATTERNS.some((re) => re.test(val));
 }
 
-function toTitleCaseIfFlat(value: string): string {
-  const letters = value.replace(/[^a-zA-Z]/g, "");
-  if (!letters) return value;
+const MINOR_TITLE_WORDS = new Set([
+  "a", "an", "and", "as", "at", "by", "e", "for", "in", "of", "on", "or", "the", "to", "with",
+  "al", "ul", "ud", "ur", "us", "un", "bin", "ibn", "ki", "ka", "ke",
+]);
+
+function capitalizeSegment(seg: string, forceMinorKeep: boolean): string {
+  if (!seg) return seg;
+  const lower = seg.toLowerCase();
+  if (!forceMinorKeep && MINOR_TITLE_WORDS.has(lower)) return lower;
+  return lower.charAt(0).toUpperCase() + lower.slice(1);
+}
+
+/**
+ * Formats flat ALL-CAPS/lowercase titles AND hyphenated slug titles like
+ * "Faizan-e-junaid-baghdadi" -> "Faizan-e-Junaid-Baghdadi" while keeping
+ * existing curated mixed-case titles (e.g. "iPhone", "JavaScript", "McKinsey") untouched.
+ */
+export function formatDisplayTitle(value: string): string {
+  const cleaned = cleanTextWhitespace(value);
+  const letters = cleaned.replace(/[^a-zA-Z]/g, "");
+  if (!letters) return cleaned;
+
   const isAllUpper = letters === letters.toUpperCase();
   const isAllLower = letters === letters.toLowerCase();
-  if (!isAllUpper && !isAllLower) return value;
+  const looksLikeSlug =
+    /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+){2,}$/.test(cleaned) &&
+    cleaned.split("-").slice(1).some((part) => part.length >= 4 && part === part.toLowerCase());
 
-  const minorWords = new Set(["a", "an", "and", "as", "at", "by", "for", "in", "of", "on", "or", "the", "to", "with"]);
-  return value
+  if (!isAllUpper && !isAllLower && !looksLikeSlug) return cleaned;
+
+  return cleaned
     .split(/\s+/)
-    .map((word, idx) => {
-      const lower = word.toLowerCase();
-      if (idx > 0 && minorWords.has(lower)) return lower;
-      return lower.charAt(0).toUpperCase() + lower.slice(1);
+    .map((word, wordIdx) => {
+      if (word.includes("-") && !word.startsWith("-") && !word.endsWith("-")) {
+        return word
+          .split("-")
+          .map((part, partIdx) => capitalizeSegment(part, wordIdx === 0 && partIdx === 0))
+          .join("-");
+      }
+      return capitalizeSegment(word, wordIdx === 0);
     })
     .join(" ");
+}
+
+function toTitleCaseIfFlat(value: string): string {
+  return formatDisplayTitle(value);
 }
 
 /**
@@ -524,6 +555,8 @@ export function detectLanguage(
   }
 
   // Latin-script stopword frequency detection
+  let latinBestScore = 0;
+  let latinBestLang = "English";
   if (latin >= 30) {
     const lowerText = ` ${sample.toLowerCase()} `;
     const langStopwords: Array<{ lang: string; words: string[] }> = [
@@ -538,8 +571,6 @@ export function detectLanguage(
       { lang: "Dutch", words: [" het ", " een ", " van ", " voor ", " met ", " dat ", "zijn", " niet ", " maar ", " naar "] },
     ];
 
-    let bestLang = "English";
-    let bestScore = 0;
     for (const entry of langStopwords) {
       let score = 0;
       for (const w of entry.words) {
@@ -547,17 +578,18 @@ export function detectLanguage(
           score += Math.min(4, lowerText.split(w).length - 1);
         }
       }
-      if (score > bestScore) {
-        bestScore = score;
-        bestLang = entry.lang;
+      if (score > latinBestScore) {
+        latinBestScore = score;
+        latinBestLang = entry.lang;
       }
     }
-    if (bestScore >= 3) return bestLang;
+    if (latinBestScore >= 3) return latinBestLang;
   }
 
-  // On scanned/image-only PDFs with virtually no extractable text, infer Urdu/Arabic/Hindi/etc.
-  // from native script or transliterated book title/filename instead of defaulting to English.
-  if (nonLatinTotal < 20 && latin < 30 && titleHint) {
+  // On scanned/image-only PDFs (or PDFs with only tiny watermark/header text and no real
+  // Latin prose stopwords), infer Urdu/Arabic/Hindi/etc. from native script or transliterated
+  // book title/filename instead of defaulting to English.
+  if (nonLatinTotal < 20 && (latin < 30 || latinBestScore < 3) && titleHint) {
     const inferred = detectScriptLanguageFromTitle(titleHint);
     if (inferred) {
       if (inferred === "Sanskrit" && !VALID_LANGUAGES_SET.has("Sanskrit")) return "Hindi";
@@ -717,22 +749,213 @@ export function detectCategory(params: {
 }
 
 const BOILERPLATE_PARA_RE =
-  /^(copyright\s*©|all rights reserved|isbn\b|library of congress|printed in|first edition|table of contents|contents$|page\s+\d+$|\d+\s*$)/i;
+  /^(copyright\s*(?:©|\(c\))?|all rights reserved|isbn\b|issn\b|lccn\b|oclc\b|doi\s*:|library of congress|printed in|first edition|first published|published(?:\s+(?:in|by|on))?\s*[:\d]|source\s*:|illustrator\s*:|edition\s*:|editor\s*:|translated\s+by\s*:|typeset\s+in|cover\s+design|table of contents|contents$|page\s+\d+$|\d+\s*$)/i;
+
+const DOWNLOAD_WATERMARK_RE =
+  /(?:this\s+(?:e-?)?book\s+(?:has\s+been|was)\s+downloaded\s+from\s+\S+\s*\.?|you\s+(?:can\s+)?find\s+many\s+more\s+(?:public\s+domain|free)\s+(?:e-?)?books\s+(?:in|on|at)\s+our\s+website\s*\.?|downloaded\s+from\s+(?:https?:\/\/|www\.)\S+\s*\.?|for\s+more\s+free\s+(?:e-?)?books?\s+visit\s+\S+\s*\.?)/gi;
+
+const THIRD_PARTY_ARCHIVE_RE =
+  /\b(?:aliceandbooks|gutenberg(?:\.org|\.net)?|standard\s*ebooks|wikisource|manybooks|feedbooks|planet\s*ebook|oceanofpdf|z-?lib(?:rary)?|pdfdrive|archive\.org|internet\s+archive|libgen|anna'?s\s+archive|loyal\s*books|global\s*grey)\b/i;
+
+const COPYRIGHT_OR_COLOPHON_ANYWHERE_RE =
+  /(?:\bisbn[\s:-]*(?:97[89][\s-]?)?[\dxX-]{9,}\b|all\s+rights\s+reserved|copyright\s*©|library\s+of\s+congress|cataloging-in-publication|project\s+gutenberg\s+license|public\s+domain\s+in\s+the\s+usa|प्रकाशक\s*की\s*पूर्व\s*अनुमति|सर्वाधिकार\s*सुरक्षित|प्रथम\s*संस्करण|पुनर्मुद्रण|फोटोप्रतिलिपि|संस्करण|पूरक\s*पुस्तक|राष्ट्रीय\s*शैक्षिक\s*अनुसंधान|जملہ\s*حقوق\s*محفوظ|اشاعت\s*اول|پہلا\s*ایڈیشن|جميع\s*الحقوق\s*محفوظة)/i;
+
+const COLLAPSED_COLOPHON_LABEL_RE =
+  /(?:PUBLISHED(?:IN|BY|ON)?:|SOURCE:|ILLUSTRATOR:|EDITION:|ISBN:|COPYRIGHT©|ALLRIGHTSRESERVED|PROJECTGUTENBERG|STANDARDEBOOKS|WIKISOURCE|ALICEANDBOOKS|PUBLICDOMAINBOOKS)/i;
+
+const TOFU_GLYPH_RE = /[\uFFFD\u25CC\u2370\u25A0\u25A1\u25AF\u25FB-\u25FE]/;
 
 /**
- * Builds a clean, accurate description from embedded synopsis/back-cover metadata
- * or actual opening paragraphs of the book (never inventing plot claims).
+ * Repairs split PDF ligatures ("fi nd" -> "find", "fi rst" -> "first", "of fi ce" -> "office"),
+ * normalizes Unicode ligatures/PUA symbols, and tightens stray spaces before punctuation.
  */
+export function repairPdfDescriptionArtifacts(input: string): string {
+  if (!input) return "";
+  let text = normalizeReaderText(input);
+  // 1) Join 3-part splits first ("di ffi cult" -> "difficult", "e ff ect" -> "effect")
+  text = text.replace(/\b([A-Za-z]+)\s+(ffi|ffl|ff)\s+([a-z]+)/g, "$1$2$3");
+  // 2) Join unambiguously broken PDF ligatures ("fi nd" -> "find", "fi rst" -> "first",
+  //    skipping hyphenated terms like "wi-fi" / "sci-fi")
+  text = text.replace(/(?<![-\w])(ffi|ffl)\s+([a-z]+)/g, "$1$2");
+  text = text.replace(/(?<![-\w])(fi|fl)\s+([a-z]+)/g, "$1$2");
+  // 3) Join remaining mid-word ffi/ffl stems ("di fficult" -> "difficult")
+  text = text.replace(/\b([A-Za-z]+)\s+(ffi|ffl)([a-z]+)\b/g, "$1$2$3");
+  // 4) Join known safe split "of fice" / "e fect" / "dif ferent" stems
+  text = text.replace(
+    /\b(of|o|af|a|ef|e|dif|di|suf|su|be|co|con|de|in|per|re|un|pro|trans)\s+(fice|fices|ficial|ficially|ficer|ficers|fer|fers|fered|fering|fere|ferent|fect|fects|fected|fective|ficiency|ficient|fine|fined|fines|finite|finitely|figure|figures|figured|firm|firms|firmed|flict|flicts|fluence|fluent|flux|fold|flect|flected|flection)\b/gi,
+    "$1$2"
+  );
+  // Fix space before sentence punctuation (e.g. "www.site.com ." -> "www.site.com.")
+  text = text.replace(/\s+([.,;:!?])/g, "$1");
+  return cleanTextWhitespace(text);
+}
+
+/**
+ * Returns true when a block is predominantly letter-spaced characters
+ * (e.g. "B L A C K  B E A U T Y" or "P U B L I S H E D : 1 8 7 7").
+ */
+export function isLetterSpacedText(text: string): boolean {
+  const tokens = cleanTextWhitespace(text).split(/\s+/).filter(Boolean);
+  if (tokens.length < 4) return false;
+  let alphaTokens = 0;
+  let singleLetterTokens = 0;
+  for (const tok of tokens) {
+    const letters = tok.replace(/[^A-Za-z]/g, "");
+    if (!letters) continue;
+    alphaTokens += 1;
+    if (letters.length === 1) singleLetterTokens += 1;
+  }
+  return alphaTokens >= 4 && singleLetterTokens / alphaTokens >= 0.6;
+}
+
+/**
+ * Strips leading letter-spaced ALL-CAPS cover/chapter headings glued onto real prose
+ * (e.g. "I M Y E A R L Y H O M E The first place..." -> "The first place...").
+ */
+function stripLeadingSpacedHeading(text: string): string {
+  const trimmed = cleanTextWhitespace(text);
+  // Match a prefix of >= 4 single-uppercase-letter tokens (allowing digits/punctuation)
+  // immediately followed by normal mixed-case prose starting with a 2+ letter word.
+  const match =
+    /^(?:[‘'"“]?[A-Z](?:['’]?[A-Z])?[.,:'’-]?|\d+|[.,:'’-])(?:\s+(?:[A-Z](?:['’]?[A-Z])?[.,:'’-]?|\d+|[.,:'’-])){3,}\s+(?=(?:[A-Z][a-z]{1,}|[a-z]{2,})\b)/.exec(
+      trimmed
+    );
+  if (!match) return trimmed;
+  return trimmed.slice(match[0].length).trim();
+}
+
+function stripDownloadWatermarks(text: string): string {
+  return cleanTextWhitespace(text.replace(DOWNLOAD_WATERMARK_RE, " "));
+}
+
+function hasExcessiveFragmentedDevanagari(text: string): boolean {
+  const devChars = text.match(/[\u0900-\u097F]/g)?.length ?? 0;
+  if (devChars < 12) return false;
+  const devTokens = text
+    .split(/\s+/)
+    .filter((tok) => /[\u0900-\u097F]/.test(tok));
+  if (devTokens.length < 5) return false;
+  let fragmentCount = 0;
+  for (const tok of devTokens) {
+    const clean = tok.replace(/[.,;:!?।॥"'()[\]]/g, "");
+    if (!clean) continue;
+    // Single isolated Devanagari consonant (with optional halant) or stray combining mark
+    if (/^[\u0915-\u0939]\u094D?$/.test(clean) || /^[\u0900-\u0903\u093A-\u094F]/.test(clean)) {
+      fragmentCount += 1;
+    }
+  }
+  return fragmentCount >= 3 && fragmentCount / devTokens.length >= 0.2;
+}
+
+function isColophonOrSiteBoilerplate(text: string): boolean {
+  if (!text) return true;
+  if (BOILERPLATE_PARA_RE.test(text)) return true;
+  if (THIRD_PARTY_ARCHIVE_RE.test(text)) return true;
+  if (COPYRIGHT_OR_COLOPHON_ANYWHERE_RE.test(text)) return true;
+  const collapsed = text.replace(/\s+/g, "").toUpperCase();
+  if (COLLAPSED_COLOPHON_LABEL_RE.test(collapsed)) return true;
+  if (isLetterSpacedText(text)) return true;
+  return false;
+}
+
 function isBrokenDescriptionText(text: string): boolean {
   if (!text) return true;
-  if (/[\uFFFD\u25CC]/.test(text)) return true;
+  if (TOFU_GLYPH_RE.test(text)) return true;
   if (glyphDamageRatio(text) > 0.03) return true;
   if (devanagariLooksBroken(text)) return true;
   if (assessIndicScriptCorruption(text).corrupted) return true;
+  if (hasExcessiveFragmentedDevanagari(text)) return true;
+  if (isLetterSpacedText(text)) return true;
   if (isGarbageLine(text)) return true;
   return false;
 }
 
+function cleanDescriptionCandidateParagraph(raw: string): string {
+  let cleaned = repairPdfDescriptionArtifacts(raw);
+  if (!cleaned) return "";
+  // Drop lines containing spaced-out colophon labels or archive watermarks even if mixed in
+  cleaned = stripDownloadWatermarks(cleaned);
+  cleaned = stripLeadingSpacedHeading(cleaned);
+  cleaned = cleanTextWhitespace(cleaned);
+  return cleaned;
+}
+
+function isUsableProseParagraph(p: string, title: string, author: string): boolean {
+  if (p.length < 45) return false;
+  if (isColophonOrSiteBoilerplate(p)) return false;
+  if (/\.{4,}\s*\d+/.test(p)) return false; // TOC dot leaders "Chapter 1 ..... 12"
+  if (/(?:https?:\/\/|www\.)\S+/i.test(p) && p.length < 130) return false;
+  if (isBrokenDescriptionText(p)) return false;
+
+  // Reject bare title/author/metadata repetition with no real prose content
+  let remainder = p.toLowerCase();
+  for (const skip of [title, author]) {
+    const cleanSkip = cleanTextWhitespace(skip || "").toLowerCase();
+    if (cleanSkip.length >= 3 && !/^unknown(\s+author)?$/.test(cleanSkip)) {
+      remainder = remainder.split(cleanSkip).join(" ");
+    }
+  }
+  remainder = remainder.replace(/[\d\s.,:;'"“”‘’()[\]—–\-/]+/g, " ").trim();
+  if (remainder.length < 28) return false;
+
+  return true;
+}
+
+function extractCleanDescriptionParagraphs(rawText: string, title: string, author: string): string[] {
+  const normalizedRaw = (rawText || "").replace(/\r\n/g, "\n");
+  if (!normalizedRaw.trim()) return [];
+
+  // Prefer explicit "About the Book / Synopsis / Preface / Introduction / Overview" section
+  const introSection =
+    /(?:about the book|synopsis|book description|preface|introduction|overview)\s*[:\n]+([\s\S]{60,1800})/i.exec(
+      normalizedRaw
+    );
+  const candidatePool = introSection ? introSection[1] : normalizedRaw;
+
+  const tryParagraphs = (blocks: string[]) =>
+    blocks
+      .map((block) => cleanDescriptionCandidateParagraph(block))
+      .filter((p) => isUsableProseParagraph(p, title, author));
+
+  // Pass 1: natural paragraph breaks
+  const naturalBlocks = candidatePool.split(/\n{2,}|(?<=[.!?।۔])\s{2,}/);
+  const naturalGood = tryParagraphs(naturalBlocks);
+  if (naturalGood.length > 0) return naturalGood;
+
+  // Pass 2: line-by-line filter + re-join (handles PDFs where cover/colophon/watermark
+  // lines are separated by single newlines right above real opening prose)
+  const cleanLines: string[] = [];
+  for (const rawLine of candidatePool.split(/\n+/)) {
+    const line = cleanDescriptionCandidateParagraph(rawLine);
+    if (!line) continue;
+    if (isColophonOrSiteBoilerplate(line)) continue;
+    if (/\.{4,}\s*\d+/.test(line)) continue;
+    if (/(?:https?:\/\/|www\.)\S+/i.test(line)) continue;
+    if (isBrokenDescriptionText(line)) continue;
+    cleanLines.push(line);
+  }
+  if (cleanLines.length === 0) return [];
+  const joined = cleanTextWhitespace(cleanLines.join(" "));
+  return isUsableProseParagraph(joined, title, author) ? [joined] : [];
+}
+
+/**
+ * Returns true if sample text yields at least one clean, readable prose paragraph
+ * (used by PDF analyzer to decide whether to scan past front-matter pages).
+ */
+export function hasReadableDescriptionProse(params: {
+  sampleText: string;
+  title: string;
+  author: string;
+}): boolean {
+  return extractCleanDescriptionParagraphs(params.sampleText, params.title, params.author).length > 0;
+}
+
+/**
+ * Builds a clean, accurate description from embedded synopsis/back-cover metadata
+ * or actual opening paragraphs of the book (never inventing plot claims or leaking
+ * cover/colophon/download-site/garbled-font noise).
+ */
 export function buildAutoDescription(params: {
   embeddedDesc?: string;
   title: string;
@@ -742,33 +965,29 @@ export function buildAutoDescription(params: {
   language: string;
   category: string;
 }): string {
-  const cleanedEmbedded = params.embeddedDesc ? stripHtmlTags(params.embeddedDesc) : "";
-  if (
-    cleanedEmbedded.length >= 35 &&
-    !isJunkMetadataValue(cleanedEmbedded) &&
-    !isBrokenDescriptionText(cleanedEmbedded)
-  ) {
-    return cleanedEmbedded.slice(0, 600);
+  const displayTitle = formatDisplayTitle(params.title || "Untitled Book");
+  const rawAuthor = cleanTextWhitespace(params.author || "");
+  const hasKnownAuthor =
+    rawAuthor.length > 0 &&
+    !/^(unknown(\s+author)?|n\/?a|none|anonymous)$/i.test(rawAuthor);
+
+  if (params.embeddedDesc) {
+    const cleanedEmbedded = cleanDescriptionCandidateParagraph(stripHtmlTags(params.embeddedDesc));
+    if (
+      cleanedEmbedded.length >= 35 &&
+      !isJunkMetadataValue(cleanedEmbedded) &&
+      !isColophonOrSiteBoilerplate(cleanedEmbedded) &&
+      !isBrokenDescriptionText(cleanedEmbedded)
+    ) {
+      return cleanedEmbedded.slice(0, 600);
+    }
   }
 
-  const rawText = (params.sampleText || "").replace(/\r\n/g, "\n");
-  // Try explicit "About the Book / Preface / Introduction / Synopsis" section first
-  const introSection = /(?:about the book|synopsis|book description|preface|introduction|overview)\s*[:\n]+([\s\S]{60,900})/i.exec(rawText);
-  const candidatePool = introSection ? introSection[1] : rawText;
-
-  // Split into meaningful paragraphs, filtering out TOC dot-leaders, copyright boilerplate,
-  // and broken Indic/Devanagari CMap font corruption.
-  const paragraphs = candidatePool
-    .split(/\n{2,}|(?<=[.!?।۔])\s{2,}/)
-    .map((p) => cleanTextWhitespace(p))
-    .filter((p) => {
-      if (p.length < 45) return false;
-      if (BOILERPLATE_PARA_RE.test(p)) return false;
-      if (/\.{4,}\s*\d+/.test(p)) return false; // TOC dot leaders "Chapter 1 ..... 12"
-      if (/https?:\/\/\S+/.test(p) && p.length < 90) return false;
-      if (isBrokenDescriptionText(p)) return false;
-      return true;
-    });
+  const paragraphs = extractCleanDescriptionParagraphs(
+    params.sampleText,
+    displayTitle,
+    hasKnownAuthor ? rawAuthor : ""
+  );
 
   if (paragraphs.length > 0) {
     let combined = "";
@@ -784,9 +1003,9 @@ export function buildAutoDescription(params: {
     return combined;
   }
 
-  // Honest factual fallback when document is scanned/image-only with zero extractable text
-  const parts: string[] = [params.title];
-  if (params.author) parts.push(`by ${params.author}`);
+  // Honest factual fallback when document is scanned/image-only or has only cover/broken font text
+  const parts: string[] = [displayTitle];
+  if (hasKnownAuthor) parts.push(`by ${rawAuthor}`);
   const metaDetails: string[] = [params.category, params.language];
   if (params.pages && params.pages > 0) metaDetails.push(`${params.pages} pages`);
   return `${parts.join(" ")} (${metaDetails.join(" • ")}).`;

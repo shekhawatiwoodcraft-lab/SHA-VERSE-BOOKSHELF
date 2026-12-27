@@ -6,10 +6,14 @@ import {
   detectCategory,
   detectLanguage,
   extractTitleAuthorFromPageLines,
+  formatDisplayTitle,
+  hasReadableDescriptionProse,
   isJunkMetadataValue,
+  isLetterSpacedText,
   isSupportedBookUploadFile,
   MAX_BULK_BOOKS,
   parseTitleAndAuthorFromFilename,
+  repairPdfDescriptionArtifacts,
   validateBulkFileSelection,
 } from "./bookMetadataHeuristics";
 
@@ -157,6 +161,125 @@ test("buildAutoDescription rejects broken Devanagari CMap text and uses clean fa
   });
 
   assert.equal(desc, "सुनो कहानी by NCERT (Fiction • Hindi • 57 pages).");
+});
+
+test("buildAutoDescription strips aliceandbooks/colophon/letter-spaced text for Twas the Night before Christmas", () => {
+  const sample =
+    "'T W A S T H E N I G H T B E F O R E C H R I S T M A S C L E M E N T C L A R K E M O O R E P U B L I S H E D : 1 8 2 3 S O U R C E : P R O J E C T G U T E N B E R G A V I S I T F R O M S T . N I C H O L A S I L L U S T R A T O R : J E S S I E W I L C O X S M I T H E D I T I O N : H O U G H T O N M I F F L I N C O M P A N Y , B O S T O N , 1 9 1 2 This book has been downloaded from www.aliceandbooks.com . You fi nd many more public domain books in our website";
+
+  assert.equal(isLetterSpacedText(sample), true);
+  assert.equal(
+    hasReadableDescriptionProse({
+      sampleText: sample,
+      title: "Twas the Night before Christmas",
+      author: "Clement Clarke Moore",
+    }),
+    false
+  );
+
+  const desc = buildAutoDescription({
+    title: "Twas the Night before Christmas: A Visit from St. Nicholas",
+    author: "Clement Clarke Moore",
+    sampleText: sample,
+    pages: 24,
+    language: "English",
+    category: "Poetry",
+  });
+
+  assert.equal(
+    desc,
+    "Twas the Night before Christmas: A Visit from St. Nicholas by Clement Clarke Moore (Poetry • English • 24 pages)."
+  );
+  assert.ok(!desc.toLowerCase().includes("aliceandbooks"));
+  assert.ok(!desc.includes("fi nd"));
+});
+
+test("buildAutoDescription cleans Black Beauty spaced cover/heading and repairs split fi ligature", () => {
+  const sample = [
+    "B L A C K B E A U T Y A N N A S E W E L L P U B L I S H E D : 1 8 7 7 S O U R C E : S T A N D A R D E B O O K S This book has been downloaded from www.aliceandbooks.com . You fi nd many more public domain books in our website",
+    "I M Y E A R L Y H O M E The fi rst place that I can well remember was a large pleasant meadow with a pond of clear water in it. Some shady trees leaned over it, and rushes and water-lilies grew at the deep end.",
+  ].join("\n\n");
+
+  const desc = buildAutoDescription({
+    title: "Black Beauty",
+    author: "Anna Sewell",
+    sampleText: sample,
+    pages: 210,
+    language: "English",
+    category: "Fiction",
+  });
+
+  assert.equal(
+    desc,
+    "The first place that I can well remember was a large pleasant meadow with a pond of clear water in it. Some shady trees leaned over it, and rushes and water-lilies grew at the deep end."
+  );
+  assert.ok(!desc.includes("B L A C K"));
+  assert.ok(!desc.includes("M Y E A R L Y"));
+  assert.ok(!desc.includes("fi rst"));
+  assert.ok(!desc.toLowerCase().includes("aliceandbooks"));
+});
+
+test("buildAutoDescription drops Alice in Wonderland colophon-only block cleanly", () => {
+  const sample =
+    "A L I C E ' S A D V E N T U R E S I N W O N D E R L A N D L E W I S C A R R O L L P U B L I S H E D I N : 1 8 6 5 S O U R C E : W I K I S O U R C E This book has been downloaded from www.aliceandbooks.com .";
+
+  const desc = buildAutoDescription({
+    title: "Alice's Adventures in Wonderland",
+    author: "Lewis Carroll",
+    sampleText: sample,
+    pages: 120,
+    language: "English",
+    category: "Fiction",
+  });
+
+  assert.equal(
+    desc,
+    "Alice's Adventures in Wonderland by Lewis Carroll (Fiction • English • 120 pages)."
+  );
+});
+
+test("buildAutoDescription rejects broken Hindi NCERT copyright page with tofu glyph and ISBN", () => {
+  const brokenHindi = [
+    "सुनो कहानी उच्च प् ा थमिक स् तर के म िए मह ं दी की पूरक पुस्तक",
+    "प् थ ि संस् क रण ISBN 978-93-5007-315-5 जून 2015 ज वे ष् ठ 1937 सर ा वा म थकार सुर म ष ि त पुन िुवा द्र ण ⍰ प्र काशक की पूर्व अनुमित के म बना इस प्र काशन के म कसी भाग को छापना तथा जुलाई 2019 श् ाण 1941 इलेक्ट्रॉ म नकी, फोटोप्र मतम ल मप , म रक म ्रॉ ग अथ व र ा म कसी अन्य मरम ा से पुनः प्र य ोग पद्ध मत द् ा रा उसका संग्रहण अथ र ा प्र चारण रम ा वत है।",
+  ].join("\n\n");
+
+  const desc = buildAutoDescription({
+    title: "सुनो कहानी",
+    author: "",
+    sampleText: brokenHindi,
+    pages: 57,
+    language: "Hindi",
+    category: "Fiction",
+  });
+
+  assert.equal(desc, "सुनो कहानी (Fiction • Hindi • 57 pages).");
+  assert.ok(!desc.includes("ISBN"));
+  assert.ok(!desc.includes("⍰"));
+  assert.ok(!desc.includes("Unknown Author"));
+});
+
+test("buildAutoDescription humanizes hyphenated slug titles, omits Unknown Author, and detects Urdu title hint over watermark", () => {
+  assert.equal(formatDisplayTitle("Faizan-e-junaid-baghdadi"), "Faizan-e-Junaid-Baghdadi");
+  assert.equal(repairPdfDescriptionArtifacts("You fi nd the fi rst of fi ce and di ffi cult fl ow ."), "You find the first office and difficult flow.");
+  assert.equal(repairPdfDescriptionArtifacts("Enjoy Wi-Fi access and sci-fi books"), "Enjoy Wi-Fi access and sci-fi books");
+
+  assert.equal(
+    detectLanguage("Downloaded from www.example.com — 31 pages", "en", "Faizan-e-junaid-baghdadi"),
+    "Urdu"
+  );
+
+  const desc = buildAutoDescription({
+    title: "Faizan-e-junaid-baghdadi",
+    author: "Unknown Author",
+    sampleText: "",
+    pages: 31,
+    language: "Urdu",
+    category: "Religion",
+  });
+
+  assert.equal(desc, "Faizan-e-Junaid-Baghdadi (Religion • Urdu • 31 pages).");
+  assert.ok(!desc.includes("Unknown Author"));
 });
 
 test("validateBulkFileSelection enforces max 20 books, file size, PDF-only format, and dedupe", () => {

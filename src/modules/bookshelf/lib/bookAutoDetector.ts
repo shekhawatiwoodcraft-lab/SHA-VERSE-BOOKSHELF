@@ -9,6 +9,7 @@ import {
   detectCategory,
   detectLanguage,
   extractTitleAuthorFromPageLines,
+  hasReadableDescriptionProse,
   isJunkMetadataValue,
   parseTitleAndAuthorFromFilename,
   stripHtmlTags,
@@ -216,20 +217,24 @@ interface PdfTextItemSample {
   str?: string;
   transform?: number[];
   height?: number;
+  width?: number;
+  hasEOL?: boolean;
 }
 
 function buildPdfLinesFromTextContent(items: PdfTextItemSample[]): PageLineSample[] {
-  const raw: Array<{ text: string; x: number; y: number; fontSize: number }> = [];
+  const raw: Array<{ text: string; x: number; y: number; width: number; fontSize: number }> = [];
   for (const item of items) {
     if (!item || typeof item.str !== "string") continue;
     const str = item.str;
     if (!str.trim()) continue;
     const tr = Array.isArray(item.transform) ? item.transform : [12, 0, 0, 12, 0, 0];
     const fontSize = Math.max(6, Math.abs(Number(item.height) || Math.hypot(tr[2] || 0, tr[3] || 0) || 12));
+    const width = Math.max(0, Number(item.width) || 0);
     raw.push({
       text: str,
       x: Number(tr[4] || 0),
       y: Number(tr[5] || 0),
+      width,
       fontSize,
     });
   }
@@ -249,7 +254,26 @@ function buildPdfLinesFromTextContent(items: PdfTextItemSample[]): PageLineSampl
 
   return lines.map((line) => {
     line.items.sort((a, b) => a.x - b.x);
-    const text = cleanTextWhitespace(line.items.map((it) => it.text).join(" "));
+    let combined = "";
+    let prevEndX: number | null = null;
+    let prevText = "";
+    for (const it of line.items) {
+      if (combined === "") {
+        combined = it.text;
+      } else {
+        const gap = prevEndX !== null ? it.x - prevEndX : it.fontSize;
+        // Join adjacent glyphs/ligatures (e.g. "fi" + "rst", "T" + "W" + "A" + "S") without
+        // injecting a bogus space when the PDF positioned them immediately side by side.
+        const needsSpace =
+          !/\s$/.test(prevText) &&
+          !/^\s/.test(it.text) &&
+          gap >= Math.max(1.2, it.fontSize * 0.18);
+        combined += needsSpace ? ` ${it.text}` : it.text;
+      }
+      prevEndX = it.x + (it.width > 0 ? it.width : it.text.length * it.fontSize * 0.45);
+      prevText = it.text;
+    }
+    const text = cleanTextWhitespace(combined);
     const avgFont =
       line.items.reduce((acc, it) => acc + it.fontSize, 0) / Math.max(1, line.items.length);
     return { text, fontSize: avgFont };
@@ -338,7 +362,7 @@ async function analyzePdfBook(
       }
     }
 
-    const sampleText = pageTextChunks.join("\n\n").slice(0, 8000);
+    let sampleText = pageTextChunks.join("\n\n").slice(0, 12000);
     const visualGuess = extractTitleAuthorFromPageLines(pageSamples);
 
     const title =
@@ -357,6 +381,44 @@ async function analyzePdfBook(
       warnings.push("Author could not be verified automatically — please review if needed.");
     }
 
+    // If front-matter pages 1-6 only had cover/colophon/boilerplate/broken glyphs,
+    // scan pages 7-14 so we can still capture real opening prose for description.
+    if (
+      pagesCount > maxSamplePages &&
+      !hasReadableDescriptionProse({
+        sampleText,
+        title,
+        author: author === "Unknown Author" ? "" : author,
+      })
+    ) {
+      const deeperLimit = Math.min(14, pagesCount);
+      for (let p = maxSamplePages + 1; p <= deeperLimit; p++) {
+        try {
+          const page = await pdfDoc.getPage(p);
+          const tc = await page.getTextContent();
+          const lines = buildPdfLinesFromTextContent(tc.items as PdfTextItemSample[]);
+          const joined = lines.map((l) => l.text).join("\n");
+          if (joined) {
+            pageTextChunks.push(joined);
+            sampleText = pageTextChunks.join("\n\n").slice(0, 16000);
+          }
+          page.cleanup();
+          if (
+            joined &&
+            hasReadableDescriptionProse({
+              sampleText: joined,
+              title,
+              author: author === "Unknown Author" ? "" : author,
+            })
+          ) {
+            break;
+          }
+        } catch {
+          // Ignore single page text error
+        }
+      }
+    }
+
     const titleHintForLang = `${title} ${author} ${file.name.replace(/\.[^/.]+$/, "")}`;
     const language = detectLanguage(sampleText, metaLang, titleHintForLang);
     if (sampleText.replace(/\s+/g, "").length < 20 && language === "English") {
@@ -371,7 +433,7 @@ async function analyzePdfBook(
     const description = buildAutoDescription({
       embeddedDesc: metaDesc,
       title,
-      author,
+      author: author === "Unknown Author" ? "" : author,
       sampleText,
       pages: pagesCount,
       language,
