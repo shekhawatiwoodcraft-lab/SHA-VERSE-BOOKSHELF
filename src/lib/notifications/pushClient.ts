@@ -17,6 +17,7 @@ export interface PushClientSupport {
   isNative: boolean;
   isIosBrowser: boolean;
   isStandalonePwa: boolean;
+  isEmbeddedIframe: boolean;
   canUseWebPush: boolean;
   requiresIosHomeScreenInstall: boolean;
   permissionState: "granted" | "denied" | "default" | "unsupported";
@@ -76,10 +77,18 @@ export function getPushClientSupport(): PushClientSupport {
       isNative,
       isIosBrowser: false,
       isStandalonePwa: false,
+      isEmbeddedIframe: false,
       canUseWebPush: false,
       requiresIosHomeScreenInstall: false,
       permissionState: "unsupported",
     };
+  }
+
+  let isEmbeddedIframe = false;
+  try {
+    isEmbeddedIframe = window.self !== window.top;
+  } catch {
+    isEmbeddedIframe = true;
   }
 
   const ua = window.navigator.userAgent || "";
@@ -99,6 +108,7 @@ export function getPushClientSupport(): PushClientSupport {
     isNative,
     isIosBrowser,
     isStandalonePwa,
+    isEmbeddedIframe,
     canUseWebPush: !isNative && hasPushApi && (!isIosBrowser || isStandalonePwa),
     requiresIosHomeScreenInstall: isIosBrowser && !isStandalonePwa,
     permissionState,
@@ -293,12 +303,110 @@ async function registerTokenWithServer(payload: {
   return { ok: true };
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, errorMessage: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error(errorMessage)), ms);
+    promise.then(
+      (value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+async function waitForActiveRegistration(
+  registration: ServiceWorkerRegistration,
+  timeoutMs = 10_000,
+): Promise<ServiceWorkerRegistration> {
+  if (registration.active) return registration;
+  const worker = registration.installing || registration.waiting;
+  if (!worker) return registration;
+
+  await withTimeout(
+    new Promise<void>((resolve, reject) => {
+      const onStateChange = () => {
+        if (worker.state === "activated") {
+          worker.removeEventListener("statechange", onStateChange);
+          resolve();
+        } else if (worker.state === "redundant") {
+          worker.removeEventListener("statechange", onStateChange);
+          reject(new Error("Service worker failed to activate."));
+        }
+      };
+      worker.addEventListener("statechange", onStateChange);
+      if (worker.state === "activated") {
+        worker.removeEventListener("statechange", onStateChange);
+        resolve();
+      } else if (worker.state === "redundant") {
+        worker.removeEventListener("statechange", onStateChange);
+        reject(new Error("Service worker became redundant."));
+      }
+    }),
+    timeoutMs,
+    "Push service worker took too long to activate. Please refresh the page and try again.",
+  );
+  return registration;
+}
+
+/**
+ * Safely finds or registers a push-capable service worker without hanging forever
+ * on navigator.serviceWorker.ready (which never resolves in dev mode when /sw.js isn't registered).
+ */
+async function ensurePushServiceWorkerRegistration(): Promise<ServiceWorkerRegistration> {
+  const existing = await window.navigator.serviceWorker.getRegistration();
+  if (existing && (existing.active || existing.waiting || existing.installing)) {
+    return waitForActiveRegistration(existing);
+  }
+
+  const isProd = (() => {
+    try {
+      return Boolean(import.meta.env?.PROD);
+    } catch {
+      return false;
+    }
+  })();
+
+  // In production, prefer the combined Workbox /sw.js (which imports /push-sw.js).
+  // In dev preview (where /sw.js is intentionally disabled), register lightweight /push-sw.js directly.
+  const candidates = isProd ? ["/sw.js", "/push-sw.js"] : ["/push-sw.js"];
+  let lastError: unknown = null;
+  for (const scriptUrl of candidates) {
+    try {
+      const reg = await withTimeout(
+        window.navigator.serviceWorker.register(scriptUrl, { scope: "/" }),
+        10_000,
+        `Timed out registering ${scriptUrl}.`,
+      );
+      await waitForActiveRegistration(reg);
+      return reg;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError instanceof Error
+    ? lastError
+    : new Error("Could not register the push service worker on this browser.");
+}
+
 export async function enableWebPushForCurrentDevice(): Promise<{
   ok: boolean;
   status: "enabled" | "permission_denied" | "not_configured" | "unsupported" | "error";
   message: string;
 }> {
   const support = getPushClientSupport();
+  if (support.isEmbeddedIframe) {
+    return {
+      ok: false,
+      status: "permission_denied",
+      message:
+        "Browsers block notification permission inside embedded preview frames. Open your app in a full browser tab (or installed PWA/APK), then tap Enable Push → Allow.",
+    };
+  }
   if (support.requiresIosHomeScreenInstall) {
     return {
       ok: false,
@@ -314,14 +422,23 @@ export async function enableWebPushForCurrentDevice(): Promise<{
     };
   }
 
-  const permission = await Notification.requestPermission();
+  let permission: NotificationPermission;
+  try {
+    permission = await Notification.requestPermission();
+  } catch (err) {
+    return {
+      ok: false,
+      status: "error",
+      message: err instanceof Error ? err.message : "Could not request notification permission.",
+    };
+  }
   if (permission !== "granted") {
     return {
       ok: false,
       status: "permission_denied",
       message:
         permission === "denied"
-          ? "Notification permission is blocked in browser settings. Enable it and try again."
+          ? "Notification permission is blocked in browser settings. Click the site icon in the address bar → Site settings → Notifications → Allow, then retry."
           : "Notification permission prompt was dismissed.",
     };
   }
@@ -337,13 +454,21 @@ export async function enableWebPushForCurrentDevice(): Promise<{
   }
 
   try {
-    const registration = await window.navigator.serviceWorker.ready;
-    let subscription = await registration.pushManager.getSubscription();
+    const registration = await ensurePushServiceWorkerRegistration();
+    let subscription = await withTimeout(
+      registration.pushManager.getSubscription(),
+      10_000,
+      "Timed out reading existing push subscription.",
+    );
     if (!subscription) {
-      subscription = await registration.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: base64UrlToUint8Array(config.vapidPublicKey) as BufferSource,
-      });
+      subscription = await withTimeout(
+        registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: base64UrlToUint8Array(config.vapidPublicKey) as BufferSource,
+        }),
+        12_000,
+        "Browser push service did not respond in time. Please check your connection and try again.",
+      );
     }
 
     const p256dh = arrayBufferToBase64Url(subscription.getKey("p256dh"));
@@ -356,14 +481,18 @@ export async function enableWebPushForCurrentDevice(): Promise<{
       };
     }
 
-    const res = await registerTokenWithServer({
-      token: subscription.endpoint,
-      platform: support.platform,
-      endpoint: subscription.endpoint,
-      p256dh,
-      authSecret,
-      permissionState: "granted",
-    });
+    const res = await withTimeout(
+      registerTokenWithServer({
+        token: subscription.endpoint,
+        platform: support.platform,
+        endpoint: subscription.endpoint,
+        p256dh,
+        authSecret,
+        permissionState: "granted",
+      }),
+      12_000,
+      "Timed out saving this device to the server. Please try again.",
+    );
 
     if (!res.ok) {
       return { ok: false, status: "error", message: res.error || "Failed to save subscription." };

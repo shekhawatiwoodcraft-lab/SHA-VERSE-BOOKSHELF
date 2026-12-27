@@ -142,10 +142,14 @@ export function AdminPushNotificationsPanel() {
           <>
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
               {[
-                { label: "FCM (Android)", ready: health.channels.fcm },
-                { label: "APNs (iOS)", ready: health.channels.apns },
-                { label: "Web Push (VAPID)", ready: health.channels.webpush },
-                { label: "Queue Secret Key", ready: health.supabaseSecretConfigured },
+                { label: "FCM (Android)", ready: health.channels.fcm, optionalViaFcm: false },
+                {
+                  label: "APNs (iOS Direct)",
+                  ready: health.channels.apns,
+                  optionalViaFcm: !health.channels.apns && health.channels.fcm,
+                },
+                { label: "Web Push (VAPID)", ready: health.channels.webpush, optionalViaFcm: false },
+                { label: "Queue Secret Key", ready: health.supabaseSecretConfigured, optionalViaFcm: false },
               ].map((item) => (
                 <div
                   key={item.label}
@@ -153,12 +157,17 @@ export function AdminPushNotificationsPanel() {
                 >
                   <span className="text-xs font-medium text-foreground">{item.label}</span>
                   {item.ready ? (
-                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 shrink-0">
                       <CheckCircle2 className="w-3.5 h-3.5" />
                       Ready
                     </span>
+                  ) : item.optionalViaFcm ? (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-700 dark:text-sky-300 shrink-0">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Via FCM
+                    </span>
                   ) : (
-                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 dark:text-amber-300 shrink-0">
                       <AlertCircle className="w-3.5 h-3.5" />
                       Missing
                     </span>

@@ -12,6 +12,14 @@ function sanitizeSwPath(raw) {
   return trimmed;
 }
 
+self.addEventListener("install", () => {
+  self.skipWaiting();
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(self.clients.claim());
+});
+
 self.addEventListener("push", (event) => {
   let data = {};
   try {
@@ -70,9 +78,11 @@ self.addEventListener("notificationclick", (event) => {
         if ("focus" in client) {
           client.focus();
           if ("navigate" in client) {
-            return client.navigate(fullUrl).catch(() => client.postMessage({ type: "PUSH_NAVIGATE", url: actionUrl }));
+            return client.navigate(fullUrl).catch(() =>
+              client.postMessage({ type: "PUSH_NAVIGATE", actionUrl, url: actionUrl }),
+            );
           }
-          client.postMessage({ type: "PUSH_NAVIGATE", url: actionUrl });
+          client.postMessage({ type: "PUSH_NAVIGATE", actionUrl, url: actionUrl });
           return client;
         }
       }

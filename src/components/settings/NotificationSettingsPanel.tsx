@@ -4,6 +4,7 @@ import {
   AlertCircle,
   BellRing,
   CheckCircle2,
+  ExternalLink,
   EyeOff,
   Loader2,
   Moon,
@@ -70,47 +71,62 @@ export function NotificationSettingsPanel() {
   const handleEnablePush = async () => {
     setEnablingPush(true);
     setStatusMessage(null);
-    const currentSupport = getPushClientSupport();
-    const res = currentSupport.isNative
-      ? await enableNativePushIfAvailable((url) => navigate(url))
-      : await enableWebPushForCurrentDevice();
+    try {
+      const currentSupport = getPushClientSupport();
+      const res = currentSupport.isNative
+        ? await enableNativePushIfAvailable((url) => navigate(url))
+        : await enableWebPushForCurrentDevice();
 
-    setSupport(getPushClientSupport());
-    if (res.ok) {
-      setStatusMessage({ tone: "success", text: res.message });
-      toast({ title: "Push Notifications Ready", description: res.message });
-      const updated = await fetchNotificationPreferences();
-      setDeviceCount(updated.deviceCount);
-    } else {
-      setStatusMessage({ tone: "warning", text: res.message });
-      toast({
-        title: "Push Setup Notice",
-        description: res.message,
-      });
+      setSupport(getPushClientSupport());
+      if (res.ok) {
+        setStatusMessage({ tone: "success", text: res.message });
+        toast({ title: "Push Notifications Ready", description: res.message });
+        const updated = await fetchNotificationPreferences();
+        setDeviceCount(updated.deviceCount);
+      } else {
+        setStatusMessage({ tone: "warning", text: res.message });
+        toast({
+          title: "Push Setup Notice",
+          description: res.message,
+        });
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Could not enable push notifications.";
+      setStatusMessage({ tone: "warning", text: message });
+      toast({ title: "Push Setup Error", description: message, variant: "destructive" });
+    } finally {
+      setSupport(getPushClientSupport());
+      setEnablingPush(false);
     }
-    setEnablingPush(false);
   };
 
   const handleSendTest = async () => {
     setSendingTest(true);
-    const res = await sendTestPushNotification();
-    if (res.delivered) {
-      setStatusMessage({ tone: "success", text: res.message });
-      toast({ title: "Test Notification Sent", description: res.message });
-    } else {
-      setStatusMessage({ tone: "warning", text: res.message });
-      toast({
-        title:
-          res.status === "not_configured"
-            ? "Provider Keys Missing"
-            : res.status === "no_devices"
-              ? "No Registered Device"
-              : "Test Delivery Failed",
-        description: res.message,
-        variant: res.status === "failed" ? "destructive" : "default",
-      });
+    try {
+      const res = await sendTestPushNotification();
+      if (res.delivered) {
+        setStatusMessage({ tone: "success", text: res.message });
+        toast({ title: "Test Notification Sent", description: res.message });
+      } else {
+        setStatusMessage({ tone: "warning", text: res.message });
+        toast({
+          title:
+            res.status === "not_configured"
+              ? "Provider Keys Missing"
+              : res.status === "no_devices"
+                ? "No Registered Device"
+                : "Test Delivery Failed",
+          description: res.message,
+          variant: res.status === "failed" ? "destructive" : "default",
+        });
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Could not send test notification.";
+      setStatusMessage({ tone: "warning", text: message });
+      toast({ title: "Test Delivery Failed", description: message, variant: "destructive" });
+    } finally {
+      setSendingTest(false);
     }
-    setSendingTest(false);
   };
 
   const persistPreferences = async (next: NotificationPreferences) => {
@@ -215,6 +231,39 @@ export function NotificationSettingsPanel() {
             </Button>
           </div>
         </div>
+
+        {/* Embedded preview iframe notice */}
+        {support.isEmbeddedIframe && (
+          <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-900 dark:text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                Browsers block notification prompts inside embedded preview frames. Open this page in a full browser tab to click <strong>Enable Push → Allow</strong>.
+              </span>
+            </div>
+            {typeof window !== "undefined" && (
+              <a
+                href={window.location.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center justify-center gap-1.5 rounded-md border border-amber-500/40 bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted transition-colors shrink-0"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                Open in Full Tab
+              </a>
+            )}
+          </div>
+        )}
+
+        {/* Normal browser denied notice (outside iframe) */}
+        {!support.isEmbeddedIframe && support.permissionState === "denied" && (
+          <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              Notifications are blocked for this site. Click the <strong>site settings / lock icon</strong> in your browser address bar → set <strong>Notifications</strong> to <strong>Allow</strong>, then reload and tap <strong>Enable Push</strong>.
+            </span>
+          </div>
+        )}
 
         {/* iOS Add to Home Screen notice */}
         {support.requiresIosHomeScreenInstall && (
