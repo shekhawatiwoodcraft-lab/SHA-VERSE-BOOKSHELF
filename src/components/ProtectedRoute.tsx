@@ -1,6 +1,8 @@
 import { useAuth } from '@/contexts/AuthContext';
 import { Navigate, useLocation } from 'react-router-dom';
 
+import { buildAuthRedirectWithNext } from '@/lib/notifications/rules';
+
 export const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, loading } = useAuth();
   const location = useLocation();
@@ -22,7 +24,7 @@ export const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ childr
       /(?:^|[#&])error(?:_description)?=/.test(location.hash);
     const target = hasOAuthError
       ? `/auth${location.search}${location.hash}`
-      : "/auth";
+      : buildAuthRedirectWithNext(location.pathname, location.search, location.hash);
     return <Navigate to={target} replace />;
   }
 

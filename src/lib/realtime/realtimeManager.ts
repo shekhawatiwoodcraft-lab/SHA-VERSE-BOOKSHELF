@@ -86,6 +86,7 @@ class RealtimeSyncManager {
   private scopes = new Map<string, ScopeEntry>();
   private recentBookSig = new Map<string, number>();
   private bookDeletionListeners = new Set<BookDeletionListener>();
+  private notificationInsertListeners = new Set<(record: NotificationLikeRecord) => void>();
   private stateListeners = new Set<(state: RealtimeConnectionState) => void>();
   private connectionState: RealtimeConnectionState = "idle";
   private lastGlobalSyncAt = new Date().toISOString();
@@ -119,6 +120,13 @@ class RealtimeSyncManager {
     this.bookDeletionListeners.add(listener);
     return () => {
       this.bookDeletionListeners.delete(listener);
+    };
+  }
+
+  onNotificationInserted(listener: (record: NotificationLikeRecord) => void): () => void {
+    this.notificationInsertListeners.add(listener);
+    return () => {
+      this.notificationInsertListeners.delete(listener);
     };
   }
 
@@ -1299,6 +1307,16 @@ class RealtimeSyncManager {
           ? { ...prev, rows: upsertNotificationInList(prev.rows, row) }
           : { rows: [row], schemaMissing: false },
     );
+
+    if (payload.eventType === "INSERT" && userId === this.currentUserId) {
+      for (const listener of this.notificationInsertListeners) {
+        try {
+          listener(row);
+        } catch {
+          /* ignore listener error */
+        }
+      }
+    }
   }
 
   private handlePromotionsRealtime(payload: RealtimePostgresChangesPayload<Record<string, unknown>>) {

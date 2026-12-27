@@ -40,6 +40,8 @@ export default defineConfig(({ mode }) => {
       devOptions: { enabled: false },
       filename: "sw.js",
       workbox: {
+        // Load background/closed-app Web Push handler inside the generated SW.
+        importScripts: ["/push-sw.js"],
         // Precache only lightweight app-shell assets; heavy reader/admin/chart
         // chunks are cached on demand via runtimeCaching below.
         globDirectory: "dist",

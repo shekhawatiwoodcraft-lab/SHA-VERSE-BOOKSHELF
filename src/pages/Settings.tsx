@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { SEO } from "@/components/seo/SEO";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -19,6 +19,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   BadgeCheck,
+  Bell,
   Loader2,
   Lock,
   Palette,
@@ -31,6 +32,7 @@ import { useUserVerificationPortal } from "@/hooks/useVerificationSystem";
 import { ThemeSelectorPanel } from "@/components/settings/ThemeSelectorPanel";
 import { SettingsAccordionSection } from "@/components/settings/SettingsAccordionSection";
 import { VerificationTickStorePanel } from "@/components/settings/VerificationTickStorePanel";
+import { NotificationSettingsPanel } from "@/components/settings/NotificationSettingsPanel";
 import { VerificationBadge } from "@/components/verification/VerificationBadge";
 import { supabase } from "@/integrations/supabase/client";
 import {
@@ -40,6 +42,7 @@ import {
 
 export default function Settings() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { user, signOut } = useAuth();
   const { isAppOwner } = useAppOwner();
   const { activeTheme, themes } = useAppTheme();
@@ -51,9 +54,23 @@ export default function Settings() {
   const [updatingPassword, setUpdatingPassword] = useState(false);
 
   const [openSection, setOpenSection] = useState<
-    "verification" | "themes" | "security" | "lifecycle" | null
-  >(null);
-  const toggleSection = (key: "verification" | "themes" | "security" | "lifecycle") => {
+    "verification" | "notifications" | "themes" | "security" | "lifecycle" | null
+  >(() => {
+    const s = searchParams.get("section");
+    if (s === "notifications" || s === "verification" || s === "themes" || s === "security" || s === "lifecycle") {
+      return s;
+    }
+    return null;
+  });
+
+  useEffect(() => {
+    const s = searchParams.get("section");
+    if (s === "notifications" || s === "verification" || s === "themes" || s === "security" || s === "lifecycle") {
+      setOpenSection(s);
+    }
+  }, [searchParams]);
+
+  const toggleSection = (key: "verification" | "notifications" | "themes" | "security" | "lifecycle") => {
     setOpenSection((prev) => (prev === key ? null : key));
   };
 
@@ -235,6 +252,18 @@ export default function Settings() {
           }
         >
           <VerificationTickStorePanel />
+        </SettingsAccordionSection>
+
+        <SettingsAccordionSection
+          testId="settings-section-notifications"
+          title="Push & In-App Notifications"
+          subtitle="Manage real-time alerts, lock-screen previews, quiet hours, and per-category preferences"
+          statusLabel="Push · In-App"
+          isOpen={openSection === "notifications"}
+          onToggle={() => toggleSection("notifications")}
+          icon={<Bell className="w-5 h-5 text-primary" />}
+        >
+          <NotificationSettingsPanel />
         </SettingsAccordionSection>
 
         <SettingsAccordionSection

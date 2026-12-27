@@ -21,6 +21,7 @@ import {
   formatAuthErrorMessage,
   normalizeAuthEmail,
 } from "@/modules/auth/lib/authHelpers";
+import { resolveSafePostLoginRedirect } from "@/lib/notifications/rules";
 
 // Validation schemas
 const emailSchema = z.object({
@@ -84,7 +85,10 @@ const Auth = () => {
   // If the user is already authenticated (and NOT completing password recovery),
   // bounce them home instead of showing the login form.
   useEffect(() => {
-    if (user && authMethod !== "reset-password") navigate("/", { replace: true });
+    if (user && authMethod !== "reset-password") {
+      const target = resolveSafePostLoginRedirect(window.location.search, "/");
+      navigate(target, { replace: true });
+    }
   }, [user, navigate, authMethod]);
 
   // Surface any OAuth redirect errors or real-time admin ban/deletion notice
@@ -166,7 +170,7 @@ const Auth = () => {
         setPendingVerificationEmail(null);
         void logAttempt(trimmedEmail, "email", true);
         toast({ title: "Welcome back!", description: "Successfully logged in" });
-        navigate("/");
+        navigate(resolveSafePostLoginRedirect(window.location.search, "/"), { replace: true });
       } else {
         const { data: signUpData, error } = await supabase.auth.signUp({
           email: trimmedEmail,
@@ -188,7 +192,7 @@ const Auth = () => {
           setPendingVerificationEmail(null);
           setAuthSuccessBanner(null);
           toast({ title: "Account created!", description: "Welcome to Sha-Verse!" });
-          navigate("/");
+          navigate(resolveSafePostLoginRedirect(window.location.search, "/"), { replace: true });
         } else if (outcome === "already_registered_unconfirmed") {
           setPendingVerificationEmail(trimmedEmail);
           setIsLogin(true);
@@ -276,7 +280,7 @@ const Auth = () => {
         try {
           await nativeGoogleSignIn();
           toast({ title: "Welcome back!", description: "Successfully logged in with Google" });
-          navigate("/");
+          navigate(resolveSafePostLoginRedirect(window.location.search, "/"), { replace: true });
           return;
         } catch (nativeError: unknown) {
           const errObj = nativeError as { code?: string; message?: string } | undefined;
@@ -330,7 +334,7 @@ const Auth = () => {
       const { error } = await supabase.auth.signInWithOAuth({
         provider: "google",
         options: {
-          redirectTo: `${window.location.origin}/`,
+          redirectTo: `${window.location.origin}${resolveSafePostLoginRedirect(window.location.search, "/")}`,
           queryParams: {
             prompt: "select_account",
           },
@@ -401,7 +405,7 @@ const Auth = () => {
 
       await logAttempt(phone, "phone", true);
       toast({ title: "Success!", description: "Phone number verified successfully" });
-      navigate("/");
+      navigate(resolveSafePostLoginRedirect(window.location.search, "/"), { replace: true });
     } catch (error: unknown) {
       await logAttempt(phone, "phone", false);
       const msg = error instanceof Error ? error.message : String(error || "Invalid OTP");

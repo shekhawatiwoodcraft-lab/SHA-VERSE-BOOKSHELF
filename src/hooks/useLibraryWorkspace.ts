@@ -98,23 +98,23 @@ export interface NotificationRow {
   user_id: string;
   title: string;
   message: string;
-  category:
-    | "goal"
-    | "loan"
-    | "reading"
-    | "account"
-    | "system"
-    | "like"
-    | "comment"
-    | "reply"
-    | "subscriber"
-    | "publication"
-    | "verification"
-    | "admin_verification"
-    | "logo_status";
+  category: string;
+  priority?: "low" | "normal" | "high" | "critical";
   is_read: boolean;
   action_url: string | null;
+  sender_id?: string | null;
+  sender_name?: string | null;
+  sender_avatar_url?: string | null;
+  channel_id?: string | null;
+  channel_name?: string | null;
+  image_url?: string | null;
+  group_key?: string | null;
+  group_count?: number;
+  event_key?: string | null;
+  metadata?: Record<string, unknown> | null;
+  expires_at?: string | null;
   created_at: string;
+  updated_at?: string | null;
 }
 
 export interface UserSessionRow {
@@ -659,6 +659,41 @@ export function useLibraryWorkspace() {
     },
   });
 
+  const deleteNotification = useMutation({
+    mutationFn: async (id: string) => {
+      if (!userId) throw new Error("Not authenticated");
+      const { error } = await supabase
+        .from("notifications" as never)
+        .delete()
+        .eq("id", id)
+        .eq("user_id", userId);
+      if (error) throw error;
+    },
+    onMutate: async (id: string) => {
+      if (!userId) return;
+      await queryClient.cancelQueries({ queryKey: ["workspace-notifications", userId] });
+      const prev = queryClient.getQueryData<{ rows: NotificationRow[]; schemaMissing: boolean }>([
+        "workspace-notifications",
+        userId,
+      ]);
+      if (prev) {
+        queryClient.setQueryData(["workspace-notifications", userId], {
+          ...prev,
+          rows: prev.rows.filter((n) => n.id !== id),
+        });
+      }
+      return { prev };
+    },
+    onError: (_err, _id, ctx) => {
+      if (userId && ctx?.prev) {
+        queryClient.setQueryData(["workspace-notifications", userId], ctx.prev);
+      }
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["workspace-notifications", userId] });
+    },
+  });
+
   const schemaMissing = Boolean(
     shelvesQuery.data?.schemaMissing ||
       shelfBooksQuery.data?.schemaMissing ||
@@ -701,5 +736,6 @@ export function useLibraryWorkspace() {
     deleteLoan,
     markNotificationRead,
     markAllNotificationsRead,
+    deleteNotification,
   };
 }

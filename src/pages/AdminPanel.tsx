@@ -41,6 +41,7 @@ import { useAdminPanel, type AdminUserRow } from "@/hooks/useAdminPanel";
 import BookshelfHeaderAdsPanel from "@/components/admin/BookshelfHeaderAdsPanel";
 import StorageOptimizationPanel from "@/components/admin/StorageOptimizationPanel";
 import { AdminVerificationPanel } from "@/components/admin/AdminVerificationPanel";
+import { AdminPushNotificationsPanel } from "@/components/admin/AdminPushNotificationsPanel";
 import { AdminVerificationAlertBell } from "@/components/verification/AdminVerificationAlertBell";
 import { useAdminVerificationConsole } from "@/hooks/useVerificationSystem";
 import {
@@ -80,7 +81,7 @@ export default function AdminPanel() {
   const roleCounts = useMemo(() => summarizeRoleCounts(admin.users), [admin.users]);
 
   const rawTab = searchParams.get("tab") || "users";
-  const allowedTabs = ["users", "verification", "header-ads", "compression", "reports", "audit"] as const;
+  const allowedTabs = ["users", "verification", "notifications", "header-ads", "compression", "reports", "audit"] as const;
   const activeTab = (allowedTabs as readonly string[]).includes(rawTab) ? rawTab : "users";
   const v2PurchasesPending =
     verificationOverview?.purchases?.filter(
@@ -320,6 +321,9 @@ export default function AdminPanel() {
             <TabsTrigger value="users">Users &amp; Authority ({admin.users.length})</TabsTrigger>
             <TabsTrigger value="verification" data-testid="admin-tab-verification">
               Tick Verification &amp; Promotion Requests ({pendingVerifTotal})
+            </TabsTrigger>
+            <TabsTrigger value="notifications" data-testid="admin-tab-notifications">
+              Push Notifications
             </TabsTrigger>
             <TabsTrigger value="header-ads">Header Name Ads</TabsTrigger>
             <TabsTrigger value="compression">Storage Optimizer</TabsTrigger>
@@ -692,6 +696,10 @@ export default function AdminPanel() {
             {admin.auditLogs.length === 0 && (
               <Card className="p-6 text-center text-sm text-muted-foreground">No audit events logged yet.</Card>
             )}
+          </TabsContent>
+
+          <TabsContent value="notifications" className="space-y-4">
+            <AdminPushNotificationsPanel />
           </TabsContent>
         </Tabs>
       </main>

@@ -4,6 +4,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { useNavigate } from 'react-router-dom';
 import { registerCurrentSession, clearDeviceToken } from '@/lib/sessionTracker';
 import { startSessionRevocationWatcher, stopSessionRevocationWatcher } from '@/lib/sessionRevocationWatcher';
+import { unregisterCurrentDevicePushToken } from '@/lib/notifications/pushClient';
 
 interface AuthContextType {
   user: User | null;
@@ -106,6 +107,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const signOut = async () => {
     stopSessionRevocationWatcher();
+    await unregisterCurrentDevicePushToken().catch(() => undefined);
     clearDeviceToken();
     try {
       await supabase.auth.signOut();

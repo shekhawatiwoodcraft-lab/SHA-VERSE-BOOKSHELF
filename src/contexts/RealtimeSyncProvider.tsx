@@ -1,12 +1,17 @@
 import React, { useEffect } from "react";
+import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Capacitor } from "@capacitor/core";
 import { App as CapacitorApp } from "@capacitor/app";
 import { useAuth } from "@/contexts/AuthContext";
 import { useMobile } from "@/contexts/MobileContext";
+import { useToast } from "@/components/ui/use-toast";
+import { ToastAction } from "@/components/ui/toast";
 import { realtimeManager } from "@/lib/realtime/realtimeManager";
 import { useRealtimeScope } from "@/hooks/useRealtimeScope";
 import { useAppOwner } from "@/hooks/useAppOwner";
+import { attachServiceWorkerPushListeners } from "@/lib/notifications/pushClient";
+import { sanitizeNotificationActionUrl } from "@/lib/notifications/rules";
 
 /**
  * Coordinates app-wide real-time synchronization lifecycle:
@@ -14,11 +19,14 @@ import { useAppOwner } from "@/hooks/useAppOwner";
  * - Bridges network online/offline + Capacitor appStateChange + document visibilitychange
  *   into exponential-backoff reconnect & timestamp checkpoint reconciliation
  * - Maintains shared user-scoped, profile-update, and admin subscriptions without duplicate channels
+ * - Routes Service Worker push deep-link messages and shows subtle foreground notification toasts
  */
 export const RealtimeSyncProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const { toast } = useToast();
   const { user, session } = useAuth();
   const { isOnline } = useMobile();
   const { isAppOwner } = useAppOwner();
@@ -40,6 +48,32 @@ export const RealtimeSyncProvider: React.FC<{ children: React.ReactNode }> = ({
       realtimeManager.handleAuthTokenRefresh();
     }
   }, [session?.access_token]);
+
+  // Route push notification click deep links from the PWA service worker
+  useEffect(() => {
+    return attachServiceWorkerPushListeners({
+      onNavigate: (actionUrl) => {
+        navigate(sanitizeNotificationActionUrl(actionUrl));
+      },
+    });
+  }, [navigate]);
+
+  // Show a clean foreground toast when a new notification arrives in real time
+  useEffect(() => {
+    if (!user?.id) return;
+    return realtimeManager.onNotificationInserted((record) => {
+      const targetUrl = sanitizeNotificationActionUrl(record.action_url || "/dashboard?tab=notifications");
+      toast({
+        title: record.title,
+        description: record.message,
+        action: (
+          <ToastAction altText="Open notification" onClick={() => navigate(targetUrl)}>
+            Open
+          </ToastAction>
+        ),
+      });
+    });
+  }, [user?.id, navigate, toast]);
 
   // Foreground resume & browser visibility reconciliation
   useEffect(() => {

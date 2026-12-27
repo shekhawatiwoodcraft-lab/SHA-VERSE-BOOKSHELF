@@ -1,5 +1,6 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { SEO } from "@/components/seo/SEO";
+import { NotificationBell } from "@/components/notifications/NotificationBell";
 
 import { useNavigate } from "react-router-dom";
 
@@ -468,8 +469,9 @@ const Bookshelf = () => {
 
 
 
-            <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
               <AdminVerificationAlertBell />
+              <NotificationBell />
               {userChannel ? (
                 <Button
                   onClick={() => setShowUploadDialog(true)}

@@ -39,6 +39,7 @@ import { registerAdminRoutes } from "../lib/admin/adminRoutes";
 import { registerVerificationRoutes } from "../lib/verification/verificationRoutes";
 import { R2StorageClient, readR2ConfigFromEnv } from "../lib/storage/r2Client";
 import { registerR2StorageRoutes } from "../lib/storage/r2Routes";
+import { registerNotificationRoutes } from "../lib/notifications/notificationRoutes";
 
 const PORT = Number(process.env.PORT || 3000);
 const SUPABASE_ENABLED = true;
@@ -758,6 +759,16 @@ export async function startServer() {
     razorpayKeySecret: process.env.RAZORPAY_KEY_SECRET?.trim() || "",
     razorpayWebhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET?.trim() || "",
     razorpayxAccountNumber: process.env.RAZORPAYX_ACCOUNT_NUMBER?.trim() || "",
+  });
+
+  registerNotificationRoutes(app, {
+    verifyStrictAuth,
+    checkRateLimit,
+    getAllowedOrigins: () =>
+      getAllowedCorsOrigins(process.env.APP_URL, process.env.CORS_ALLOWED_ORIGINS),
+    supabaseUrl: SUPABASE_URL,
+    supabaseAnonKey: SUPABASE_ANON_KEY,
+    supabaseSecretKey,
   });
 
   // AI service health & capability advertisement (no secrets exposed)

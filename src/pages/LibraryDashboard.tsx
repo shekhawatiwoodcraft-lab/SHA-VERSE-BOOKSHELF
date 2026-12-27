@@ -1,5 +1,5 @@
-import { useState, useMemo } from "react";
-import { useNavigate } from "react-router-dom";
+import { useState, useMemo, useEffect } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { SEO } from "@/components/seo/SEO";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -47,6 +47,8 @@ import {
 } from "@/modules/bookshelf/lib/libraryWorkspace";
 import { DashboardAnalyticsCharts } from "@/components/bookshelf/workspace/DashboardAnalyticsCharts";
 import { ImportExportTab } from "@/components/bookshelf/workspace/ImportExportTab";
+import { NotificationItem } from "@/components/notifications/NotificationItem";
+import type { RichNotificationRecord } from "@/lib/notifications/types";
 
 const STATUS_LABELS: Record<ReadingStatus, string> = {
   want_to_read: "Want to Read",
@@ -58,6 +60,7 @@ const STATUS_LABELS: Record<ReadingStatus, string> = {
 
 export default function LibraryDashboard() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useAuth();
   const { toast } = useToast();
   const { isAppOwner } = useAppOwner();
@@ -66,7 +69,15 @@ export default function LibraryDashboard() {
 
   const ws = useLibraryWorkspace();
 
-  const [activeTab, setActiveTab] = useState("overview");
+  const [activeTab, setActiveTab] = useState(() => searchParams.get("tab") || "overview");
+  const [notifFilter, setNotifFilter] = useState<"all" | "unread">("all");
+
+  useEffect(() => {
+    const tabParam = searchParams.get("tab");
+    if (tabParam && tabParam !== activeTab) {
+      setActiveTab(tabParam);
+    }
+  }, [searchParams, activeTab]);
 
   // Shelf form
   const [shelfName, setShelfName] = useState("");
@@ -984,47 +995,78 @@ export default function LibraryDashboard() {
 
           {/* NOTIFICATIONS */}
           <TabsContent value="notifications" className="space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold">Notifications</h3>
-              {unreadNotifications > 0 && (
-                <Button size="sm" variant="outline" onClick={() => ws.markAllNotificationsRead.mutate()}>
-                  Mark All Read
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <h3 className="text-base font-semibold">Notifications</h3>
+                <div className="flex items-center gap-1 rounded-lg border border-border p-0.5 bg-muted/40">
+                  <button
+                    type="button"
+                    onClick={() => setNotifFilter("all")}
+                    className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
+                      notifFilter === "all"
+                        ? "bg-background text-foreground shadow-sm"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    All ({visibleNotifications.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNotifFilter("unread")}
+                    className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
+                      notifFilter === "unread"
+                        ? "bg-background text-foreground shadow-sm"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    Unread ({unreadNotifications})
+                  </button>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                {unreadNotifications > 0 && (
+                  <Button size="sm" variant="outline" onClick={() => ws.markAllNotificationsRead.mutate()}>
+                    Mark All Read
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setSearchParams({ tab: "notifications" }, { replace: true });
+                    navigate("/settings?section=notifications");
+                  }}
+                >
+                  <SettingsIcon className="w-4 h-4 mr-1.5" />
+                  Push Settings
                 </Button>
-              )}
+              </div>
             </div>
             <div className="space-y-2">
-              {visibleNotifications.map((n) => {
-                const safeActionUrl = n.action_url && n.action_url.startsWith("/") ? n.action_url : null;
-                return (
-                  <Card key={n.id} className={`p-4 flex items-start justify-between gap-3 ${!n.is_read ? "border-primary/40 bg-primary/5" : ""}`}>
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-semibold text-sm">{n.title}</span>
-                        <Badge variant="outline" className="text-[10px]">{n.category}</Badge>
-                      </div>
-                      <p className="text-xs text-muted-foreground">{n.message}</p>
-                      {safeActionUrl && (
-                        <Button
-                          size="sm"
-                          variant="link"
-                          className="h-auto p-0 text-xs"
-                          onClick={() => navigate(safeActionUrl)}
-                        >
-                          Open Details →
-                        </Button>
-                      )}
-                    </div>
-                    {!n.is_read && (
-                      <Button size="sm" variant="ghost" className="shrink-0" onClick={() => ws.markNotificationRead.mutate(n.id)}>
-                        Mark Read
-                      </Button>
-                    )}
-                  </Card>
-                );
-              })}
-              {visibleNotifications.length === 0 && (
-                <Card className="p-6 text-center text-sm text-muted-foreground">
-                  You are all caught up — no unread notifications.
+              {(notifFilter === "unread"
+                ? visibleNotifications.filter((n) => !n.is_read)
+                : visibleNotifications
+              ).map((n) => (
+                <NotificationItem
+                  key={n.id}
+                  notification={n as RichNotificationRecord}
+                  onOpen={(url) => navigate(url)}
+                  onMarkRead={(id) => ws.markNotificationRead.mutate(id)}
+                  onDelete={(id) => ws.deleteNotification.mutate(id)}
+                />
+              ))}
+              {(notifFilter === "unread"
+                ? visibleNotifications.filter((n) => !n.is_read)
+                : visibleNotifications
+              ).length === 0 && (
+                <Card className="p-8 text-center text-sm text-muted-foreground space-y-1">
+                  <Bell className="w-6 h-6 mx-auto opacity-60" />
+                  <p className="font-medium text-foreground">
+                    {notifFilter === "unread" ? "No unread notifications" : "You are all caught up"}
+                  </p>
+                  <p className="text-xs">
+                    Real-time book releases, subscriber milestones, comments, ticks, and official updates appear here.
+                  </p>
                 </Card>
               )}
             </div>

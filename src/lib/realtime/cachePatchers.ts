@@ -80,9 +80,22 @@ export interface NotificationLikeRecord {
   title: string;
   message: string;
   category: string;
+  priority?: "low" | "normal" | "high" | "critical";
   is_read: boolean;
   action_url: string | null;
+  sender_id?: string | null;
+  sender_name?: string | null;
+  sender_avatar_url?: string | null;
+  channel_id?: string | null;
+  channel_name?: string | null;
+  image_url?: string | null;
+  group_key?: string | null;
+  group_count?: number;
+  event_key?: string | null;
+  metadata?: Record<string, unknown> | null;
+  expires_at?: string | null;
   created_at: string;
+  updated_at?: string | null;
 }
 
 export interface AppPromotionPatch {
