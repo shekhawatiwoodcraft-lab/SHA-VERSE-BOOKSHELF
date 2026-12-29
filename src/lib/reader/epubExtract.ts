@@ -1,9 +1,9 @@
 import ePub from "epubjs";
 import { get, set } from "idb-keyval";
 import type { Block, Chapter, ReflowBook } from "@/lib/reader/types";
-import { REFLOW_MODEL_VERSION } from "@/lib/reader/types";
+import { FLOW_ALGORITHM_VERSION, REFLOW_MODEL_VERSION } from "@/lib/reader/types";
 import { normalizeReaderText } from "@/lib/reader/sanitize";
-import { isPredominantlyRtl } from "@/lib/reader/layoutEngine";
+import { inferDocumentDirection, isPredominantlyRtl } from "@/lib/reader/layoutEngine";
 
 const EPUB_REFLOW_PREFIX = "shaverse:epub-reflow:v1:";
 
@@ -139,7 +139,13 @@ export async function extractEpubReflow(params: {
     }
 
     const langCode = (metadata as { language?: string })?.language?.split(/[-_]/)[0] || "en";
-    const isRtl = langCode === "ar" || langCode === "ur" || langCode === "he" || langCode === "fa";
+    const metaRtl = langCode === "ar" || langCode === "ur" || langCode === "he" || langCode === "fa";
+    const inferredDir = blocks.length > 0 ? inferDocumentDirection(blocks) : metaRtl ? "rtl" : "ltr";
+    const totalSections = Math.max(1, chapters.length || spineItems.length || 1);
+    const charCount = blocks.reduce(
+      (sum, b) => sum + (b.type === "paragraph" || b.type === "heading" ? b.text.length : 0),
+      0,
+    );
 
     const result: ReflowBook = {
       version: REFLOW_MODEL_VERSION,
@@ -148,9 +154,38 @@ export async function extractEpubReflow(params: {
         title: title || (metadata as { title?: string })?.title || "Untitled",
         author: author || (metadata as { creator?: string })?.creator || undefined,
         language: langCode,
-        totalPages: Math.max(1, chapters.length || spineItems.length || 1),
+        totalPages: totalSections,
         scanned: false,
-        dir: isRtl ? "rtl" : "ltr",
+        ocrPages: 0,
+        rasterizedPages: 0,
+        extractionWarnings: [],
+        dir: metaRtl || inferredDir === "rtl" ? "rtl" : "ltr",
+        qualityReport: {
+          algorithmVersion: FLOW_ALGORITHM_VERSION,
+          digitalPages: totalSections,
+          ocrPages: 0,
+          rasterizedPages: 0,
+          removedHeadersCount: 0,
+          removedFootersCount: 0,
+          dehyphenatedWordsCount: 0,
+          avgConfidence: 1,
+          lowConfidencePages: [],
+          warnings: [],
+          integrity: {
+            algorithmVersion: FLOW_ALGORITHM_VERSION,
+            rawCharCount: charCount,
+            normalizedCharCount: charCount,
+            reconstructedCharCount: charCount,
+            retentionRatio: 1,
+            runsConsistencyPassed: true,
+            runsMismatchesRepaired: 0,
+            legacyHindiPagesConverted: [],
+            puaGlyphsMapped: 0,
+            puaGlyphsUnmapped: 0,
+            removedSegments: [],
+            warnings: [],
+          },
+        },
       },
       blocks,
       chapters,
