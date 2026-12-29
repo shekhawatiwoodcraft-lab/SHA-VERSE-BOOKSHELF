@@ -116,3 +116,38 @@ export function computeTotalPages(extent: number, step: number): number {
   return Math.max(1, Math.ceil((safeExtent - 4) / safeStep));
 }
 
+/**
+ * Computes the horizontal GPU translate3d offset for a paged column host.
+ * LTR advances pages to the left (negative X); RTL advances pages to the right (positive X).
+ */
+export function computePagedTranslateX(pageIndex: number, step: number, dir?: string): number {
+  const offset = Math.max(0, pageIndex) * Math.max(0, step);
+  if (offset === 0) return 0;
+  return dir === "rtl" ? offset : -offset;
+}
+
+/**
+ * Resolves tap-zone navigation delta (-1 prev, 0 center toolbar toggle, +1 next).
+ * In RTL reading mode, tapping the left edge advances forward and tapping the right edge goes back.
+ */
+export function resolvePageTapDelta(
+  ratio: number,
+  dir?: string,
+  leftThreshold = 0.25,
+  rightThreshold = 0.75,
+): -1 | 0 | 1 {
+  const isRtl = dir === "rtl";
+  if (ratio < leftThreshold) return isRtl ? 1 : -1;
+  if (ratio > rightThreshold) return isRtl ? -1 : 1;
+  return 0;
+}
+
+/**
+ * Resolves horizontal swipe navigation delta from touch dx (clientX end - start).
+ * LTR: swipe left (dx < 0) advances forward. RTL: swipe right (dx > 0) advances forward.
+ */
+export function resolvePageSwipeDelta(dx: number, dir?: string): -1 | 1 {
+  const isRtl = dir === "rtl";
+  if (isRtl) return dx > 0 ? 1 : -1;
+  return dx < 0 ? 1 : -1;
+}

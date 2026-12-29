@@ -288,29 +288,80 @@ export const useBooks = (options: {
                 Authorization: `Bearer ${token}`,
               };
 
-              // 1. Trigger asynchronous zero-data-loss storage optimization & 300px WebP thumbnailing
+              // 1. Trigger storage optimization & 300px WebP thumbnailing and wait safely before PDF processing
               const tempMatch = /\/storage\/v1\/object\/public\/books\/(.+)$/.exec(uploadedBook.book_url || "");
               const tempObjectPath = tempMatch?.[1] ? decodeURIComponent(tempMatch[1]) : undefined;
-              void fetch(resolveClientApiUrl(`/api/compression/books/${uploadedBook.id}/optimize`), {
-                method: "POST",
-                headers,
-                body: JSON.stringify({
-                  tempObjectPath,
-                  sourceUrl: uploadedBook.book_url || undefined,
-                  coverUrl: uploadedBook.cover_url || undefined,
-                  fileName: variables?.bookFile?.name,
-                  format: isPdf ? "pdf" : undefined,
-                }),
-              }).catch(() => undefined);
+              let durableSourceUrl = uploadedBook.book_url || undefined;
 
-              // 2. Trigger asynchronous PDF text-extraction / flowing mode pipeline for PDFs
-              if (isPdf && uploadedBook.book_url) {
+              try {
+                const optResp = await fetch(
+                  resolveClientApiUrl(`/api/compression/books/${uploadedBook.id}/optimize`),
+                  {
+                    method: "POST",
+                    headers,
+                    body: JSON.stringify({
+                      tempObjectPath,
+                      sourceUrl: durableSourceUrl,
+                      coverUrl: uploadedBook.cover_url || undefined,
+                      fileName: variables?.bookFile?.name,
+                      format: isPdf ? "pdf" : undefined,
+                    }),
+                  },
+                );
+
+                if (optResp.ok && isPdf) {
+                  const optPayload = (await optResp.json().catch(() => null)) as {
+                    job?: { status?: string };
+                  } | null;
+                  let jobStatus = optPayload?.job?.status;
+
+                  // Poll until optimization completes/fails (bounded to ~90s so PDF processing never stalls forever)
+                  if (jobStatus === "PENDING" || jobStatus === "OPTIMIZING") {
+                    const deadline = Date.now() + 90_000;
+                    while (Date.now() < deadline) {
+                      await new Promise((resolve) => setTimeout(resolve, 1500));
+                      try {
+                        const statusResp = await fetch(
+                          resolveClientApiUrl(`/api/compression/books/${uploadedBook.id}/status`),
+                          { headers: { Authorization: `Bearer ${token}` } },
+                        );
+                        if (!statusResp.ok) break;
+                        const statusJson = (await statusResp.json().catch(() => null)) as {
+                          job?: { status?: string } | null;
+                        } | null;
+                        jobStatus = statusJson?.job?.status;
+                        if (!jobStatus || jobStatus === "COMPLETED" || jobStatus === "FAILED") {
+                          break;
+                        }
+                      } catch {
+                        break;
+                      }
+                    }
+                  }
+
+                  // Re-read the durable book_url from DB after optimization so we never pass a deleted temp path
+                  const { data: latestBook } = await supabase
+                    .from("books")
+                    .select("book_url")
+                    .eq("id", uploadedBook.id)
+                    .maybeSingle();
+                  const freshUrl = (latestBook as { book_url?: string | null } | null)?.book_url;
+                  if (freshUrl) {
+                    durableSourceUrl = freshUrl;
+                  }
+                }
+              } catch {
+                /* compression failure or timeout must not block PDF processing with existing book_url */
+              }
+
+              // 2. Trigger asynchronous PDF text-extraction / flowing mode pipeline using durable sourceUrl
+              if (isPdf && durableSourceUrl) {
                 await fetch(resolveClientApiUrl("/api/pdf/process"), {
                   method: "POST",
                   headers,
                   body: JSON.stringify({
                     bookId: uploadedBook.id,
-                    sourceUrl: uploadedBook.book_url,
+                    sourceUrl: durableSourceUrl,
                     title: uploadedBook.title,
                     author: uploadedBook.author,
                     ocrLanguage: uploadedBook.language || undefined,

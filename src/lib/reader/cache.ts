@@ -9,7 +9,8 @@ import { REFLOW_MODEL_VERSION } from "./types";
 const BOOK_PREFIX = "shaverse:reflow:";
 const ANCHOR_PREFIX = "shaverse:reflow-anchor:";
 const HIGHLIGHT_PREFIX = "shaverse:reflow-highlights:";
-const MAX_CACHED_BOOKS = 8;
+const MAX_CACHED_BOOKS = 25;
+const MAX_MEMORY_BOOKS = 4;
 
 const bookKey = (bookId: string) => `${BOOK_PREFIX}${REFLOW_MODEL_VERSION}:${bookId}`;
 
@@ -18,10 +19,39 @@ interface CachedEntry {
   savedAt: number;
 }
 
+const memoryBookCache = new Map<string, ReflowBook>();
+
+function touchMemoryCache(bookId: string, book: ReflowBook): void {
+  if (book.version !== REFLOW_MODEL_VERSION) return;
+  if (memoryBookCache.has(bookId)) {
+    memoryBookCache.delete(bookId);
+  }
+  memoryBookCache.set(bookId, book);
+  while (memoryBookCache.size > MAX_MEMORY_BOOKS) {
+    const oldestKey = memoryBookCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    memoryBookCache.delete(oldestKey);
+  }
+}
+
+/**
+ * Synchronous 0ms lookup from the in-memory LRU cache so switching between
+ * Original PDF / Book Details / Flow Mode renders instantly without spinner flash.
+ */
+export function peekCachedBook(bookId: string): ReflowBook | null {
+  const hit = memoryBookCache.get(bookId);
+  if (!hit || hit.version !== REFLOW_MODEL_VERSION) return null;
+  touchMemoryCache(bookId, hit);
+  return hit;
+}
+
 export async function loadCachedBook(bookId: string): Promise<ReflowBook | null> {
+  const memHit = peekCachedBook(bookId);
+  if (memHit) return memHit;
   try {
     const entry = await get<CachedEntry>(bookKey(bookId));
     if (!entry?.book || entry.book.version !== REFLOW_MODEL_VERSION) return null;
+    touchMemoryCache(bookId, entry.book);
     return entry.book;
   } catch {
     return null;
@@ -29,6 +59,9 @@ export async function loadCachedBook(bookId: string): Promise<ReflowBook | null>
 }
 
 export async function saveCachedBook(book: ReflowBook): Promise<void> {
+  if (book.version === REFLOW_MODEL_VERSION) {
+    touchMemoryCache(book.bookId, book);
+  }
   try {
     await set(bookKey(book.bookId), { book, savedAt: Date.now() } satisfies CachedEntry);
     await trimCache();
@@ -38,6 +71,7 @@ export async function saveCachedBook(book: ReflowBook): Promise<void> {
 }
 
 export async function clearCachedBook(bookId: string): Promise<void> {
+  memoryBookCache.delete(bookId);
   try {
     await del(bookKey(bookId));
   } catch {

@@ -354,3 +354,20 @@ export function sanitizeAndFilterFlowingBlocks(rawBlocks: Block[]): Block[] {
   }
   return out;
 }
+
+export const UI_YIELD_BUDGET_MS = 24;
+
+/**
+ * Decide whether the page extraction loop should yield control to the browser UI thread.
+ * Yields immediately after Page 1 so first paint arrives fast, then yields only once
+ * the per-frame time budget is reached to avoid wasting ~16ms per fast digital page.
+ */
+export function shouldYieldToUi(
+  pageNumber: number,
+  elapsedSinceLastYieldMs: number,
+  budgetMs = UI_YIELD_BUDGET_MS,
+): boolean {
+  if (pageNumber <= 1) return true;
+  return elapsedSinceLastYieldMs >= budgetMs;
+}
+

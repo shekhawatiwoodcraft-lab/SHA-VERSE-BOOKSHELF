@@ -77,7 +77,7 @@ function buildEpubStyles(settings: ReaderSettings): Record<string, string> {
   const indentRule = settings.firstLineIndent ? "text-indent: 1.4em !important;" : "text-indent: 0 !important;";
   const alignRule = settings.justify
     ? "text-align: justify !important; text-justify: inter-word !important; hyphens: auto !important; -webkit-hyphens: auto !important;"
-    : "text-align: left !important;";
+    : "text-align: start !important;";
   const spacingRule = settings.looseSpacing
     ? "letter-spacing: 0.02em !important; word-spacing: 0.1em !important;"
     : "";
@@ -90,7 +90,9 @@ function buildEpubStyles(settings: ReaderSettings): Record<string, string> {
     body: `background-color: ${palette.bg} !important; color: ${palette.text} !important; ${fontRule} padding: 16px clamp(12px, 4vw, ${padX}px) !important; -webkit-font-smoothing: antialiased !important; text-rendering: optimizeLegibility !important;`,
     p: `${fontRule} line-height: ${settings.lineHeight} !important; margin: 0 0 ${settings.paragraphSpacing}em 0 !important; ${alignRule} ${spacingRule} overflow-wrap: break-word !important; orphans: 2; widows: 2;`,
     "p + p": indentRule,
-    "h1, h2, h3, h4, h5, h6": `${fontRule} color: ${palette.text} !important; line-height: 1.3 !important; margin: 1.15em 0 0.55em !important;`,
+    "h1, h2, h3, h4, h5, h6": `${fontRule} color: ${palette.text} !important; line-height: 1.45 !important; margin: 1.15em 0 0.55em !important;`,
+    "[dir='rtl'] p, p[dir='rtl']": "text-align: right !important; unicode-bidi: plaintext;",
+    "[dir='rtl'] h1, [dir='rtl'] h2, [dir='rtl'] h3, [dir='rtl'] h4": "line-height: 1.8 !important; text-align: right !important;",
     a: `color: ${palette.accent} !important;`,
   };
 }
@@ -368,8 +370,6 @@ const EPUBViewer = ({
           await rendition.display();
         }
 
-        await book.locations.generate(1024);
-
         const navigation = await book.loaded.navigation;
         if (navigation?.toc && onTocExtracted) {
           const mapToc = (items: RawNavItem[]): TocItem[] =>
@@ -384,15 +384,37 @@ const EPUBViewer = ({
         rendition.on("relocated", (location: EpubRelocatedPayload) => {
           if (!isMounted) return;
           const cfi = location.start.cfi;
-          const loc = book.locations.locationFromCfi(cfi);
-          const currentPage = typeof loc === "number" ? loc : 0;
           const locationsMeta = book.locations as unknown as EpubLocationsInternal;
           const totalPages =
             locationsMeta.total || locationsMeta._locations?.length || 1;
+          let currentPage = 0;
+          if (totalPages > 1) {
+            const loc = book.locations.locationFromCfi(cfi);
+            if (typeof loc === "number" && loc >= 0) currentPage = loc;
+          }
           onLocationChange?.(cfi, currentPage + 1, totalPages, location.start?.href);
         });
 
         if (isMounted) setIsLoading(false);
+
+        // Generate EPUB location index in the background so opening large books is never blocked
+        void book.locations
+          .generate(1024)
+          .then(() => {
+            if (!isMounted) return;
+            const currentLoc = rendition.currentLocation?.() as unknown as EpubRelocatedPayload | undefined;
+            const cfi = currentLoc?.start?.cfi;
+            if (!cfi) return;
+            const locationsMeta = book.locations as unknown as EpubLocationsInternal;
+            const totalPages =
+              locationsMeta.total || locationsMeta._locations?.length || 1;
+            const loc = book.locations.locationFromCfi(cfi);
+            const currentPage = typeof loc === "number" && loc >= 0 ? loc : 0;
+            onLocationChange?.(cfi, currentPage + 1, totalPages, currentLoc?.start?.href);
+          })
+          .catch(() => {
+            /* background indexing optional */
+          });
       } catch (err) {
         console.error("[EPUBViewer] Error:", err);
         if (isMounted) {

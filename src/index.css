@@ -533,11 +533,50 @@ All colors MUST be HSL.
   }
 }
 
-/* Multilingual Flowing Reader shaping: ensure Indic matras and Urdu/Arabic RTL diacritics never clip */
+/* Multilingual Flowing Reader shaping: separate Urdu Nastaliq vs Arabic Naskh and protect Indic matras */
 .pf-content [dir="rtl"],
 .pf-content[dir="rtl"] {
-  font-family: "Noto Nastaliq Urdu", "Noto Naskh Arabic", "Noto Sans Arabic", serif;
-  line-height: 2;
+  font-family: "Noto Naskh Arabic", "Noto Sans Arabic", serif;
+  line-height: 1.8;
   text-align: right;
   unicode-bidi: plaintext;
 }
+
+.pf-content [dir="rtl"]:lang(ur),
+.pf-content[dir="rtl"]:lang(ur),
+.pf-content :lang(ur) {
+  font-family: "Noto Nastaliq Urdu", "Noto Naskh Arabic", serif;
+  line-height: 2.15;
+  text-align: right;
+  unicode-bidi: plaintext;
+}
+
+.pf-content [dir="rtl"]:lang(ar),
+.pf-content[dir="rtl"]:lang(ar),
+.pf-content :lang(ar) {
+  font-family: "Noto Naskh Arabic", "Noto Sans Arabic", serif;
+  line-height: 1.75;
+  text-align: right;
+  unicode-bidi: plaintext;
+}
+
+.pf-content :lang(hi) {
+  font-family: "Noto Sans Devanagari", "Noto Serif Devanagari", sans-serif;
+  line-height: 1.65;
+}
+
+.pf-content :lang(bn) {
+  font-family: "Noto Sans Bengali", "Noto Serif Bengali", sans-serif;
+  line-height: 1.65;
+}
+
+.pf-content :lang(gu) {
+  font-family: "Noto Sans Gujarati", "Noto Serif Gujarati", sans-serif;
+  line-height: 1.65;
+}
+
+.pf-content :lang(pa) {
+  font-family: "Noto Sans Gurmukhi", "Noto Serif Gurmukhi", sans-serif;
+  line-height: 1.65;
+}
+

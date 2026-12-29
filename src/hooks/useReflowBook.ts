@@ -5,7 +5,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { extractReflowBook } from "@/lib/reader/extract";
-import { clearCachedBook, loadCachedBook, saveCachedBook } from "@/lib/reader/cache";
+import { clearCachedBook, loadCachedBook, peekCachedBook, saveCachedBook } from "@/lib/reader/cache";
 import {
   fetchPdfChapter,
   fetchPdfDocumentManifest,
@@ -13,7 +13,6 @@ import {
   startPdfProcessingJob,
 } from "@/lib/reader/pdfEngineClient";
 import {
-  FLOW_ALGORITHM_VERSION,
   REFLOW_MODEL_VERSION,
   type Block,
   type ExtractionQualityReport,
@@ -57,6 +56,27 @@ const INITIAL: State = {
   qualityReport: null,
   documentVersion: 1,
 };
+
+function makeReadyState(book: ReflowBook, fromCache: boolean, documentVersion?: number): State {
+  return {
+    book,
+    status: "ready",
+    stageLabel: "Ready",
+    progress: 100,
+    pagesDone: book.meta.totalPages,
+    totalPages: book.meta.totalPages,
+    error: null,
+    fromCache,
+    qualityReport: book.meta.qualityReport ?? null,
+    documentVersion: documentVersion ?? book.meta.documentVersion ?? 1,
+  };
+}
+
+function getStreamingPaintIntervalMs(pageNumber: number): number {
+  if (pageNumber <= 2) return 0;
+  if (pageNumber <= 25) return 600;
+  return 1200;
+}
 
 function manifestToReflowBook(
   manifest: NonNullable<Awaited<ReturnType<typeof fetchPdfDocumentManifest>>>["manifest"],
@@ -114,50 +134,68 @@ export function useReflowBook({
   ocr,
   ocrLanguage,
 }: Options) {
-  const [state, setState] = useState<State>(INITIAL);
+  const [state, setState] = useState<State>(() => {
+    if (enabled && bookId) {
+      const hit = peekCachedBook(bookId);
+      if (hit) return makeReadyState(hit, true);
+    }
+    return INITIAL;
+  });
   const abortRef = useRef<AbortController | null>(null);
   const runIdRef = useRef(0);
+  const activeRunKeyRef = useRef<string | null>(null);
+
+  // Keep latest metadata/url in refs so async title/author/signed-URL refreshes
+  // never abort and restart an in-flight PDF conversion from page 1.
+  const latestMetaRef = useRef({ url, title, author, metadataLanguage, ocr, ocrLanguage });
+  latestMetaRef.current = { url, title, author, metadataLanguage, ocr, ocrLanguage };
 
   const run = useCallback(
     async (force: boolean) => {
-      if (!enabled || !bookId || !url) return;
+      const current = latestMetaRef.current;
+      if (!enabled || !bookId || !current.url) return;
+
+      const runKey = `${bookId}:${enabled ? 1 : 0}:${current.ocr ? 1 : 0}:${current.ocrLanguage || ""}`;
+      if (!force && activeRunKeyRef.current === runKey) return;
+      activeRunKeyRef.current = runKey;
 
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
       const runId = ++runIdRef.current;
 
+      // 0) Instant synchronous in-memory LRU cache hit (zero spinner flash)
+      if (!force) {
+        const memCached = peekCachedBook(bookId);
+        if (memCached) {
+          setState(makeReadyState(memCached, true));
+          return;
+        }
+      }
+
       setState({
         ...INITIAL,
         status: "extracting",
-        stageLabel: force ? "Reprocessing PDF…" : "Checking processed chapters…",
+        stageLabel: force ? "Reprocessing PDF…" : "Opening Flowing Text…",
       });
+
+      let remoteAlreadyReady = false;
 
       if (force) {
         await clearCachedBook(bookId);
       } else {
-        // 1) Fast offline cache hit
+        // 1) Fast offline IndexedDB cache hit
         const cached = await loadCachedBook(bookId);
         if (cached && runId === runIdRef.current) {
-          setState({
-            book: cached,
-            status: "ready",
-            stageLabel: "Ready",
-            progress: 100,
-            pagesDone: cached.meta.totalPages,
-            totalPages: cached.meta.totalPages,
-            error: null,
-            fromCache: true,
-            qualityReport: cached.meta.qualityReport ?? null,
-            documentVersion: cached.meta.documentVersion ?? 1,
-          });
+          setState(makeReadyState(cached, true));
           return;
         }
 
-        // 2) Check persisted backend /api/pdf/documents/:bookId/status
+        // 2) Check persisted backend /api/pdf/documents/:bookId/status (fast timeout + backoff)
         try {
           const remoteStatus = await fetchPdfDocumentStatus(bookId, controller.signal);
           if (remoteStatus?.ready && !controller.signal.aborted && runId === runIdRef.current) {
+            remoteAlreadyReady = true;
             setState((prev) => ({
               ...prev,
               stageLabel: "Loading converted chapters…",
@@ -168,7 +206,6 @@ export function useReflowBook({
               doc?.manifest &&
               doc.manifest.status === "completed" &&
               doc.manifest.totalPages > 0 &&
-              doc.manifest.qualityReport?.algorithmVersion === FLOW_ALGORITHM_VERSION &&
               runId === runIdRef.current
             ) {
               let blocks = doc.blocks ?? [];
@@ -181,20 +218,14 @@ export function useReflowBook({
                 blocks = loadedChapters.flatMap((c) => c?.blocks ?? []);
               }
               if (blocks.length > 0) {
-                const hydrated = manifestToReflowBook(doc.manifest, blocks, title, author);
+                const hydrated = manifestToReflowBook(
+                  doc.manifest,
+                  blocks,
+                  latestMetaRef.current.title,
+                  latestMetaRef.current.author,
+                );
                 void saveCachedBook(hydrated);
-                setState({
-                  book: hydrated,
-                  status: "ready",
-                  stageLabel: "Ready",
-                  progress: 100,
-                  pagesDone: hydrated.meta.totalPages,
-                  totalPages: hydrated.meta.totalPages,
-                  error: null,
-                  fromCache: true,
-                  qualityReport: hydrated.meta.qualityReport ?? null,
-                  documentVersion: doc.manifest.versionNumber,
-                });
+                setState(makeReadyState(hydrated, true, doc.manifest.versionNumber));
                 return;
               }
             }
@@ -204,39 +235,24 @@ export function useReflowBook({
         }
       }
 
-      // 3) Queue non-blocking background server job when online (benefiting multi-device sync & 500+ page books)
-      if (!force || ocr) {
-        void startPdfProcessingJob(
-          {
-            bookId,
-            sourceUrl: url,
-            title,
-            author,
-            ocrLanguage,
-            forceReprocess: force,
-          },
-          controller.signal,
-        ).catch(() => {
-          /* local extraction still completes smoothly offline */
-        });
-      }
-
-      // 4) Progressive streaming extraction on client so page 1 renders within milliseconds
+      // 3) Progressive streaming extraction on client so page 1 renders fast WITHOUT
+      // competing against a simultaneous duplicate server PDF download + OCR job.
       try {
         let lastPaint = 0;
-        for await (const step of extractReflowBook(url, {
+        for await (const step of extractReflowBook(current.url, {
           bookId,
-          title,
-          author,
-          metadataLanguage,
-          ocr,
-          ocrLanguage,
+          title: current.title,
+          author: current.author,
+          metadataLanguage: current.metadataLanguage,
+          ocr: current.ocr,
+          ocrLanguage: current.ocrLanguage,
           signal: controller.signal,
         })) {
           if (controller.signal.aborted || runId !== runIdRef.current) return;
 
           const now = performance.now();
-          const shouldPaint = step.done || step.page <= 3 || now - lastPaint > 180;
+          const minInterval = getStreamingPaintIntervalMs(step.page);
+          const shouldPaint = step.done || minInterval === 0 || now - lastPaint >= minInterval;
           if (!shouldPaint) continue;
           lastPaint = now;
 
@@ -247,7 +263,7 @@ export function useReflowBook({
               : `Converting pages (${step.page}/${step.totalPages})…`;
 
           setState({
-            book: { ...step.book, blocks: step.book.blocks.slice() },
+            book: step.done ? step.book : { ...step.book, blocks: step.book.blocks.slice() },
             status: step.done ? "ready" : "extracting",
             stageLabel,
             progress: Math.round((step.page / Math.max(step.totalPages, 1)) * 100),
@@ -259,16 +275,35 @@ export function useReflowBook({
             documentVersion: step.book.meta.documentVersion ?? 1,
           });
 
-          if (step.done) void saveCachedBook(step.book);
+          if (step.done) {
+            void saveCachedBook(step.book);
+            // Queue background server persistence ONLY after local extraction finishes
+            // so the two never fight for bandwidth/CPU during book open.
+            if (!remoteAlreadyReady || force) {
+              void startPdfProcessingJob(
+                {
+                  bookId,
+                  sourceUrl: latestMetaRef.current.url || current.url,
+                  title: latestMetaRef.current.title,
+                  author: latestMetaRef.current.author,
+                  ocrLanguage: latestMetaRef.current.ocrLanguage,
+                  forceReprocess: force,
+                },
+                controller.signal,
+              ).catch(() => {
+                /* local cache already holds the complete book */
+              });
+            }
+          }
         }
       } catch (err) {
         if (controller.signal.aborted || runId !== runIdRef.current) return;
+        activeRunKeyRef.current = null;
         console.error("[Bookshelf] reflow extraction failed:", err);
         const msg = err instanceof Error ? err.message : "";
-        const friendly =
-          /password/i.test(msg)
-            ? "This PDF is password-protected. You can read it in Original PDF view."
-            : "We couldn't convert this PDF to Flowing Text cleanly. Try Retry or switch to Original PDF.";
+        const friendly = /password/i.test(msg)
+          ? "This PDF is password-protected. You can read it in Original PDF view."
+          : "We couldn't convert this PDF to Flowing Text cleanly. Try Retry or switch to Original PDF.";
         setState((prev) => ({
           ...prev,
           status: "error",
@@ -277,15 +312,26 @@ export function useReflowBook({
         }));
       }
     },
-    [bookId, url, title, author, metadataLanguage, enabled, ocr, ocrLanguage],
+    [bookId, enabled, ocr, ocrLanguage],
   );
 
+  const hasUrl = Boolean(url);
   useEffect(() => {
+    if (!enabled || !bookId || !hasUrl) {
+      activeRunKeyRef.current = null;
+      return;
+    }
     void run(false);
-    return () => abortRef.current?.abort();
-  }, [run]);
+    return () => {
+      abortRef.current?.abort();
+      activeRunKeyRef.current = null;
+    };
+  }, [run, bookId, enabled, hasUrl]);
 
-  const reprocess = useCallback(() => void run(true), [run]);
+  const reprocess = useCallback(() => {
+    activeRunKeyRef.current = null;
+    void run(true);
+  }, [run]);
 
   return { ...state, reprocess };
 }

@@ -132,9 +132,9 @@ const KRUTIDEV_REPLACEMENTS: ReadonlyArray<readonly [string, string]> = [
   ["mQ", "ऊ"],
   ["Å", "ऊ"],
   [",s", "ऐ"],
-  ["\"k", "ष्"],
+  ["\"k", "ष"],
   ["\"", "ष्"],
-  ["'k", "श्"],
+  ["'k", "श"],
   ["'", "श्"],
   ["Q+", "फ़"],
   ["d+", "क़"],
@@ -190,14 +190,11 @@ const KRUTIDEV_REPLACEMENTS: ReadonlyArray<readonly [string, string]> = [
   ["Hk", "भ"],
   ["Yk", "ल"],
   ["Ok", "व"],
-  ["\"k", "ष"],
-  ["'k", "श"],
   ["Fk", "थ"],
   ["/k", "ध"],
   ["Ek", "म"],
   ["Ck", "ब"],
   ["Ik", "प"],
-  [".k", "ण"],
   ["Rk", "त"],
   ["Uk", "न"],
   ["Dk", "क"],
@@ -240,8 +237,6 @@ const KRUTIDEV_REPLACEMENTS: ReadonlyArray<readonly [string, string]> = [
   ["m", "उ"],
   ["_", "ऋ"],
   [",", "ए"],
-  ["vks", "ओ"],
-  ["vkS", "औ"],
 
   // Full consonants (single char)
   ["³", "ङ"],
@@ -257,7 +252,6 @@ const KRUTIDEV_REPLACEMENTS: ReadonlyArray<readonly [string, string]> = [
   ["g", "ह"],
   ["j", "र"],
   ["k", "ा"],
-  ["K", "ज्ञ"],
   [";", "य"],
   [":", "ः"],
   ["§", "ह्ण"],
@@ -333,7 +327,7 @@ const CHANAKYA_CHAR_MAP: ReadonlyArray<readonly [string, string]> = [
   ["Ó", "त्र"],
   ["Ô", "ज्ञ"],
   ["æ", "ा"],
-  ["ç", "ि"],
+  ["ç", PRE_I_SENTINEL],
   ["è", "ी"],
   ["é", "ु"],
   ["ê", "ू"],
@@ -349,13 +343,52 @@ const CHANAKYA_CHAR_MAP: ReadonlyArray<readonly [string, string]> = [
   ["|", "।"],
 ];
 
+const UNSAFE_KRUTIDEV_SYMBOLS = new Set(["%", "\\", "&", "^", "*", "="]);
+
+function shouldPreserveAsciiSymbol(input: string, index: number, ch: string): boolean {
+  const prev = index > 0 ? input[index - 1] : "";
+  const next = index + 1 < input.length ? input[index + 1] : "";
+  const prevNonSpace = input.slice(0, index).match(/(\S)\s*$/)?.[1] ?? "";
+  const nextNonSpace = input.slice(index + 1).match(/^\s*(\S)/)?.[1] ?? "";
+
+  if (ch === "%") {
+    return /\d/.test(prev) || /\d/.test(prevNonSpace);
+  }
+  if (ch === "=") {
+    return /\d/.test(prevNonSpace) || /\d/.test(nextNonSpace);
+  }
+  if (ch === "*") {
+    return /\d/.test(prevNonSpace) && /\d/.test(nextNonSpace);
+  }
+  if (ch === "&") {
+    return (/\d/.test(prevNonSpace) && /\d/.test(nextNonSpace)) || (/^[A-Z]$/.test(prev) && /^[A-Z]$/.test(next));
+  }
+  if (ch === "\\") {
+    return /[A-Za-z0-9]:/.test(input.slice(Math.max(0, index - 2), index));
+  }
+  if (ch === "^") {
+    return /\d/.test(prevNonSpace) && /\d/.test(nextNonSpace);
+  }
+  return false;
+}
+
 function applyOrderedTable(
   input: string,
   table: ReadonlyArray<readonly [string, string]>,
+  options?: { guardAsciiSymbols?: boolean },
 ): string {
   let out = "";
   let i = 0;
   while (i < input.length) {
+    if (
+      options?.guardAsciiSymbols &&
+      UNSAFE_KRUTIDEV_SYMBOLS.has(input[i]) &&
+      shouldPreserveAsciiSymbol(input, i, input[i])
+    ) {
+      out += input[i];
+      i += 1;
+      continue;
+    }
     let matched = false;
     for (const [src, dst] of table) {
       if (src.length === 0) continue;
@@ -454,18 +487,25 @@ function reorderDevanagariSentinels(raw: string): string {
   return out;
 }
 
+function isAlreadyUnicodeDevanagari(input: string): boolean {
+  const trimmed = input.trim();
+  if (!trimmed) return false;
+  const devCount = (trimmed.match(/[\u0900-\u097F]/g) ?? []).length;
+  return devCount > trimmed.length * 0.2;
+}
+
 export function convertKrutiDevToUnicode(input: string): string {
   if (!input) return "";
-  const mapped = applyOrderedTable(input, KRUTIDEV_REPLACEMENTS);
+  if (isAlreadyUnicodeDevanagari(input)) return input.normalize("NFC");
+  const mapped = applyOrderedTable(input, KRUTIDEV_REPLACEMENTS, { guardAsciiSymbols: true });
   return reorderDevanagariSentinels(mapped).normalize("NFC");
 }
 
 export function convertChanakyaToUnicode(input: string): string {
   if (!input) return "";
+  if (isAlreadyUnicodeDevanagari(input)) return input.normalize("NFC");
   const mapped = applyOrderedTable(input, CHANAKYA_CHAR_MAP);
-  return mapped
-    .replace(/([\u0915-\u0939])\u093F/g, "$1\u093F")
-    .normalize("NFC");
+  return reorderDevanagariSentinels(mapped).normalize("NFC");
 }
 
 /**

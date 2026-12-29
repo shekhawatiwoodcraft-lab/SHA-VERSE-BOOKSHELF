@@ -106,13 +106,16 @@ export function parseToUnicodeCMapStream(cmapText: string): ParsedToUnicodeCMap 
       if (loClean.length >= 2 && loClean.length % 2 === 0) {
         codeLengthsSet.add(loClean.length / 2);
       }
-      const basePrefix = dstClean.slice(0, Math.max(0, dstClean.length - 4));
-      const startUnit = Number.parseInt(dstClean.slice(-4), 16);
-      if (!Number.isFinite(startUnit)) continue;
+      const baseDecoded = decodeUtf16BeHex(dstClean);
+      const codePoints = Array.from(baseDecoded);
+      if (codePoints.length === 0) continue;
+      const lastCp = codePoints[codePoints.length - 1].codePointAt(0);
+      if (lastCp === undefined) continue;
+      const prefix = codePoints.slice(0, -1).join("");
       for (let c = lo; c <= hi; c++) {
-        const offset = c - lo;
-        const unitHex = (startUnit + offset).toString(16).toUpperCase().padStart(4, "0");
-        const unicode = decodeUtf16BeHex(basePrefix + unitHex);
+        const nextCp = lastCp + (c - lo);
+        if (nextCp > 0x10ffff) break;
+        const unicode = prefix + String.fromCodePoint(nextCp);
         if (unicode) map.set(c, unicode);
       }
     }
@@ -612,20 +615,49 @@ export function recoverToUnicodeSpansForPage(params: {
   const operands: ContentToken[] = [];
   const recovered: RecoveredPdfTextItem[] = [];
 
-  const alreadyExtractedAtY = (y: number, decodedText: string): boolean => {
-    const cleanDecoded = decodedText.replace(/\s+/g, "").trim();
-    if (!cleanDecoded) return true;
-    const lineTexts: string[] = [];
+  const RTL_RE = /[\u0590-\u05FF\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/;
+
+  const normalizeTokenText = (s: string): string =>
+    s.normalize("NFC").replace(/\s+/g, " ").trim();
+
+  const alreadyExtractedAtCoords = (
+    x: number,
+    y: number,
+    estWidth: number,
+    effSize: number,
+    decodedText: string,
+  ): boolean => {
+    const normDecoded = normalizeTokenText(decodedText);
+    const compactDecoded = normDecoded.replace(/\s+/g, "");
+    if (!compactDecoded) return true;
+
+    const tolY = Math.max(effSize * 0.5, 4);
+    const tolX = Math.max(effSize * 0.75, 6);
+    const recLeft = x;
+    const recRight = x + Math.max(estWidth, effSize * 0.5);
+
+    const overlapping: Array<{ x: number; right: number; text: string }> = [];
     for (const it of existingItems) {
       if (typeof it.str !== "string" || !it.str.trim()) continue;
       const iy = Number(it.transform?.[5] ?? 0);
-      if (Math.abs(iy - y) <= Math.max(currentFontSize * 0.5, 4)) {
-        lineTexts.push(it.str);
+      if (Math.abs(iy - y) > tolY) continue;
+      const ix = Number(it.transform?.[4] ?? 0);
+      const iw = Math.max(0, Number(it.width) || 0);
+      const iRight = ix + Math.max(iw, effSize * 0.5);
+      if (iRight + tolX >= recLeft && ix - tolX <= recRight) {
+        const itNorm = normalizeTokenText(it.str);
+        // Exact token match or tight overlapping span already containing this glyph run
+        if (itNorm === normDecoded) return true;
+        overlapping.push({ x: ix, right: iRight, text: it.str });
       }
     }
-    if (lineTexts.length === 0) return false;
-    const joined = lineTexts.join("").replace(/\s+/g, "");
-    return joined.includes(cleanDecoded);
+    if (overlapping.length === 0) return false;
+    overlapping.sort((a, b) => a.x - b.x);
+    const localCompact = overlapping
+      .map((o) => normalizeTokenText(o.text))
+      .join("")
+      .replace(/\s+/g, "");
+    return localCompact === compactDecoded || (compactDecoded.length >= 2 && localCompact.includes(compactDecoded));
   };
 
   const emitTextShow = (parts: Uint8Array[]) => {
@@ -639,17 +671,22 @@ export function recoverToUnicodeSpansForPage(params: {
     const y = combined[5];
     const effSize =
       Math.max(4, Math.hypot(combined[0], combined[1]) * Math.abs(currentFontSize)) || 12;
-
-    if (alreadyExtractedAtY(y, decoded)) return;
-
     const estWidth = Math.max(effSize * 0.5, decoded.length * effSize * 0.48);
+
+    if (alreadyExtractedAtCoords(x, y, estWidth, effSize, decoded)) return;
+
+    const isRtlSpan = RTL_RE.test(decoded);
     recovered.push({
       str: decoded,
       transform: [effSize, 0, 0, effSize, x, y],
       width: estWidth,
       fontName: currentFont,
     });
-    tm = mulMatrix([1, 0, 0, 1, estWidth / Math.max(1, ctm[0]), 0], tm);
+    const scaleX = Math.max(1, Math.abs(ctm[0]));
+    const advance = estWidth / scaleX;
+    // Advance cursor left-to-right for LTR spans, right-to-left for RTL spans with positive horizontal scale
+    const signedAdvance = isRtlSpan && tm[0] >= 0 ? -advance : advance;
+    tm = mulMatrix([1, 0, 0, 1, signedAdvance, 0], tm);
   };
 
   for (const tok of tokens) {

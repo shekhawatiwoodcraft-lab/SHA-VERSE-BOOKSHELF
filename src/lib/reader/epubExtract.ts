@@ -3,6 +3,7 @@ import { get, set } from "idb-keyval";
 import type { Block, Chapter, ReflowBook } from "@/lib/reader/types";
 import { REFLOW_MODEL_VERSION } from "@/lib/reader/types";
 import { normalizeReaderText } from "@/lib/reader/sanitize";
+import { isPredominantlyRtl } from "@/lib/reader/layoutEngine";
 
 const EPUB_REFLOW_PREFIX = "shaverse:epub-reflow:v1:";
 
@@ -97,7 +98,7 @@ export async function extractEpubReflow(params: {
                 type: "heading",
                 level,
                 text: rawText,
-                dir: /[\u0600-\u06FF\u0590-\u05FF]/.test(rawText) ? "rtl" : "ltr",
+                dir: isPredominantlyRtl(rawText) ? "rtl" : "ltr",
               });
             } else {
               blocks.push({
@@ -105,7 +106,7 @@ export async function extractEpubReflow(params: {
                 page: sectionNumber,
                 type: "paragraph",
                 text: rawText,
-                dir: /[\u0600-\u06FF\u0590-\u05FF]/.test(rawText) ? "rtl" : "ltr",
+                dir: isPredominantlyRtl(rawText) ? "rtl" : "ltr",
                 quote: tag === "blockquote",
               });
             }
@@ -118,7 +119,7 @@ export async function extractEpubReflow(params: {
               page: sectionNumber,
               type: "paragraph",
               text: fallbackText,
-              dir: /[\u0600-\u06FF\u0590-\u05FF]/.test(fallbackText) ? "rtl" : "ltr",
+              dir: isPredominantlyRtl(fallbackText) ? "rtl" : "ltr",
             });
           }
         }

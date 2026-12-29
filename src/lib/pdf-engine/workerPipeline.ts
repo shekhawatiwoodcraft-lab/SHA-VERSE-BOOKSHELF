@@ -397,7 +397,7 @@ export async function runPdfToFlowingTextPipeline(
         }
 
         // Recover custom /ToUnicode CMap glyphs (such as Devanagari glyph indices <01>..) dropped by pdf.js
-        if (toUnicodeCtx.hasToUnicodeFonts && (hasUnmappedGlyphs || toUnicodeCtx.getPageFontCMaps(p).size > 0)) {
+        if (toUnicodeCtx.hasToUnicodeFonts && hasUnmappedGlyphs) {
           const recovered = recoverToUnicodeSpansForPage({
             ctx: toUnicodeCtx,
             pageNumber: p,

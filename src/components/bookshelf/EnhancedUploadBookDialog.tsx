@@ -33,6 +33,7 @@ import CopyrightAgreementDialog from "./CopyrightAgreementDialog";
 import { useRegisterBackOverlay } from "@/lib/navigation";
 import {
   isSupportedBookUploadFile,
+  MAX_BOOK_FILE_SIZE_BYTES,
   PDF_ONLY_UPLOAD_MESSAGE,
 } from "@/modules/bookshelf/lib/bookMetadataHeuristics";
 
@@ -277,8 +278,8 @@ const EnhancedUploadBookDialog = ({
       newErrors.category = "Please select a category";
     }
     
-    if (bookFile && bookFile.size > 200 * 1024 * 1024) {
-      newErrors.bookFile = "File size exceeds 200MB limit";
+    if (bookFile && bookFile.size > MAX_BOOK_FILE_SIZE_BYTES) {
+      newErrors.bookFile = "File size exceeds 100MB limit";
     }
     
     if (bookFile && !isSupportedBookUploadFile(bookFile)) {
@@ -323,8 +324,8 @@ const EnhancedUploadBookDialog = ({
     const file = e.target.files?.[0];
     if (file) {
       // Validate file size
-      if (file.size > 200 * 1024 * 1024) {
-        setErrors(prev => ({ ...prev, bookFile: "File size exceeds 200MB limit" }));
+      if (file.size > MAX_BOOK_FILE_SIZE_BYTES) {
+        setErrors(prev => ({ ...prev, bookFile: "File size exceeds 100MB limit" }));
         return;
       }
       
@@ -606,7 +607,7 @@ const EnhancedUploadBookDialog = ({
                       <Upload className="w-10 h-10 mx-auto mb-3 text-muted-foreground" />
                       <p className="font-medium">Upload PDF Book</p>
                       <p className="text-sm text-muted-foreground">
-                        PDF only • Max size: 200MB (EPUB, HTML &amp; other formats on hold)
+                        PDF only • Max size: 100MB (EPUB, HTML &amp; other formats on hold)
                       </p>
                     </div>
                   )}

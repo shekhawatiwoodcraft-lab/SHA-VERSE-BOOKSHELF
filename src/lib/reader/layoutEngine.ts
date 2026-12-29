@@ -6,7 +6,7 @@ import { reconcileRunsWithBlockText } from "./integrity";
 const RTL_RE = /[\u0590-\u05FF\u0600-\u06FF\u0700-\u074F\u0750-\u077F\u08A0-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/;
 const CJK_RE = /[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uAC00-\uD7AF]/;
 const COMBINING_NO_SPACE_RE =
-  /^[\p{M}\u0900-\u0903\u093A-\u094F\u0951-\u0957\u0962\u0963\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED]/u;
+  /^(?:\u200C|\u200D|[\p{M}\u0900-\u0903\u093A-\u094F\u0951-\u0957\u0962\u0963\u0981-\u0983\u09BC-\u09CD\u09BE-\u09C4\u09C7-\u09C8\u09CB-\u09CD\u09D7\u0A01-\u0A03\u0A3C-\u0A4D\u0A70-\u0A71\u0A81-\u0A83\u0ABC-\u0ACD\u0ABE-\u0AC5\u0AC7-\u0AC9\u0ACB-\u0ACD\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED])/u;
 const PUNCT_NO_LEAD_SPACE_RE = /^[,.;:!?)\]}%'"”’।॥۔؟]/;
 const SENTENCE_END_RE = /[.!?"'”’)\]]\s*$|[۔।؟]\s*$/;
 export const BULLET_RE =
@@ -84,9 +84,52 @@ const countMatches = (s: string, re: RegExp) => {
 export const isPredominantlyRtl = (s: string) => {
   const rtlCount = countMatches(s, RTL_RE);
   if (rtlCount === 0) return false;
-  const ltrCount = countMatches(s, /[\u0900-\u097FA-Za-zÀ-ÿ]/);
+  const ltrCount = countMatches(s, /[\u0900-\u0AFFA-Za-zÀ-ÿ]/);
   return rtlCount >= ltrCount;
 };
+
+const LTR_DIR_RE = /[\u0900-\u0AFFA-Za-zÀ-ÿ]/;
+
+/**
+ * Count RTL and LTR directional characters for a batch of blocks (used incrementally
+ * during page-by-page extraction to avoid O(N²) full-book rescanning).
+ */
+export function countDirectionalChars(
+  blocks: ReadonlyArray<{ type?: string; dir?: Direction; text?: string; items?: string[] }>,
+): { rtlChars: number; ltrChars: number } {
+  let rtlChars = 0;
+  let ltrChars = 0;
+  for (const b of blocks) {
+    if (b.type === "pagebreak" || b.type === "image") continue;
+    const sample =
+      typeof b.text === "string"
+        ? b.text
+        : Array.isArray(b.items)
+          ? b.items.join(" ")
+          : "";
+    if (!sample) continue;
+    rtlChars += countMatches(sample, RTL_RE);
+    ltrChars += countMatches(sample, LTR_DIR_RE);
+  }
+  return { rtlChars, ltrChars };
+}
+
+export function resolveDirectionFromCounts(rtlChars: number, ltrChars: number): Direction {
+  const total = rtlChars + ltrChars;
+  if (total === 0) return "ltr";
+  return rtlChars / total > 0.4 ? "rtl" : "ltr";
+}
+
+/**
+ * Infer document-wide reading direction from directional character majority across blocks
+ * so a single Arabic/Urdu quote or paragraph never flips an English/Hindi book to RTL.
+ */
+export function inferDocumentDirection(
+  blocks: ReadonlyArray<{ type?: string; dir?: Direction; text?: string; items?: string[] }>,
+): Direction {
+  const { rtlChars, ltrChars } = countDirectionalChars(blocks);
+  return resolveDirectionFromCounts(rtlChars, ltrChars);
+}
 
 const median = (values: number[]) => {
   if (!values.length) return 0;
@@ -107,8 +150,8 @@ export function shouldKeepHyphenOnJoin(prevText: string, nextChunk: string): boo
   // Explicit soft hyphen U+00AD is ALWAYS a soft wrap break -> drop hyphen
   if (/\u00AD$/.test(cleanPrev)) return false;
 
-  const leftMatch = /([\u0900-\u097FA-Za-zÀ-ÿ0-9_-]+)[-\u2010]$/.exec(cleanPrev);
-  const rightMatch = /^([\u0900-\u097FA-Za-zÀ-ÿ0-9_-]+)/.exec(cleanNext);
+  const leftMatch = /([\u0900-\u0AFFA-Za-zÀ-ÿ0-9_-]+)[-\u2010]$/.exec(cleanPrev);
+  const rightMatch = /^([\u0900-\u0AFFA-Za-zÀ-ÿ0-9_-]+)/.exec(cleanNext);
   if (!leftMatch || !rightMatch) return true; // Ambiguous punctuation/symbol boundary -> preserve hyphen
 
   const leftWord = leftMatch[1];
@@ -124,8 +167,8 @@ export function shouldKeepHyphenOnJoin(prevText: string, nextChunk: string): boo
     return true;
   }
 
-  // In Devanagari/Hindi, hyphens between two whole words (माता-पिता, जीवन-मरण) are compounds -> keep hyphen
-  if (/[\u0900-\u097F]/.test(leftWord) && /[\u0900-\u097F]/.test(rightWord)) {
+  // In Devanagari/Bengali/Gurmukhi/Gujarati, hyphens between two whole words (माता-पिता) are compounds -> keep hyphen
+  if (/[\u0900-\u0AFF]/.test(leftWord) && /[\u0900-\u0AFF]/.test(rightWord)) {
     return leftWord.length >= 2 && rightWord.length >= 2;
   }
 
@@ -195,7 +238,14 @@ function orderRtlLineItems(bucket: RawTextItem[]): RawTextItem[] {
 
   const isPureLtrToken = (s: string) => {
     const t = s.trim();
-    return t.length > 0 && /[A-Za-zÀ-ÿ]/.test(t) && !RTL_RE.test(t);
+    if (!t || RTL_RE.test(t)) return false;
+    // Latin, Indic base letters/digits, Western/Arabic-Indic/Extended digits, dates, ranges, ratios
+    return /[A-Za-zÀ-ÿ0-9\u0660-\u0669\u06F0-\u06F9\u0904-\u0939\u0950-\u0961\u0966-\u097F\u0985-\u09B9\u09DC-\u09DF\u09E6-\u09F1\u0A05-\u0A39\u0A59-\u0A5E\u0A66-\u0A74\u0A85-\u0AB9\u0AE0-\u0AE1\u0AE6-\u0AEF]/.test(t);
+  };
+
+  const isLtrBridgePunct = (s: string) => {
+    const t = s.trim();
+    return t.length > 0 && /^[-–—./:,()[\]]+$/.test(t);
   };
 
   const flushLtr = () => {
@@ -205,8 +255,17 @@ function orderRtlLineItems(bucket: RawTextItem[]): RawTextItem[] {
     ltrRun = [];
   };
 
-  for (const item of rtlSorted) {
+  for (let i = 0; i < rtlSorted.length; i++) {
+    const item = rtlSorted[i];
     if (isPureLtrToken(item.str)) {
+      ltrRun.push(item);
+    } else if (
+      ltrRun.length > 0 &&
+      isLtrBridgePunct(item.str) &&
+      i + 1 < rtlSorted.length &&
+      isPureLtrToken(rtlSorted[i + 1].str)
+    ) {
+      // Keep punctuation between adjacent LTR tokens (e.g., "1990" "-" "1995", "CPU" "-" "1", "New" "," "NY")
       ltrRun.push(item);
     } else {
       flushLtr();
@@ -314,7 +373,8 @@ export function buildLines(
     let puaMapped = 0;
     let puaUnmapped = 0;
 
-    for (const item of ordered) {
+    for (let itemIdx = 0; itemIdx < ordered.length; itemIdx++) {
+      const item = ordered[itemIdx];
       const s = item.str;
       // pdf.js synthesizes wide space items across column/table gaps; preserve space hint without masking X-gaps
       if (s.trim().length === 0) {
@@ -346,11 +406,8 @@ export function buildLines(
       if (prev && text) {
         const gapRight = item.x - (prev.x + prev.width);
         const gapLeft = prev.x - (item.x + item.width);
-        const horizontalGap = rtlLine
-          ? item.x > prev.x + prev.width * 0.5
-            ? gapRight
-            : gapLeft
-          : gapRight;
+        // True physical horizontal gap between any two boxes regardless of LTR/RTL run direction
+        const horizontalGap = rtlLine ? Math.max(gapRight, gapLeft) : gapRight;
 
         const refSize = Math.max(prev.size, item.size);
         const prevTrim = prev.str.trim();
@@ -366,15 +423,63 @@ export function buildLines(
           ((/^[B-HJ-Z]$/.test(prevTrim) && /^[A-Z]{2,}/.test(curTrim)) ||
             (/^[AI]$/.test(prevTrim) && /^[A-Z]{3,}/.test(curTrim) && horizontalGap <= minItemSize * 0.16));
 
-        const prevEndsWithHalant = /[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0C4D\u0D4D\u200D]$/.test(prev.str);
-        const prevEndsWithPreBaseDevanagari = /\u093F$/.test(prev.str) && /^[\u0915-\u0939\u0958-\u095F]/.test(cleanItemStr);
+        // Preserve split English ligatures (`fi nd` -> `find`, `di ffi cult` -> `difficult`, `ef fl ort` -> `effort`)
+        const sameScale = Math.abs(prev.size - item.size) <= minItemSize * 0.22;
+        const isLigatureGlue =
+          !rtlLine &&
+          !sawExplicitSpace &&
+          sameScale &&
+          ((/^(?:fi|fl|ff|ffi|ffl)$/.test(prevTrim) && /^[a-z]/.test(curTrim) && horizontalGap <= spaceScaleSize * 0.30) ||
+            (/(?:fi|fl|ff|ffi|ffl)$/.test(prevTrim) && prevTrim.length > 2 && /^[a-z]/.test(curTrim) && horizontalGap <= spaceScaleSize * 0.16) ||
+            (/^[A-Za-z]+$/.test(prevTrim) && /^(?:fi|fl|ff|ffi|ffl)[a-z]*$/.test(curTrim) && horizontalGap <= spaceScaleSize * 0.18));
+
+        // Tracked uppercase runs (3+ consecutive single uppercase ASCII letters separated by tight kerning)
+        let isTrackedUpperGlue = false;
+        if (
+          !rtlLine &&
+          sameScale &&
+          /^[A-Z]$/.test(prevTrim) &&
+          /^[A-Z]$/.test(curTrim) &&
+          horizontalGap <= minItemSize * 0.28
+        ) {
+          const prevNonWs = (() => {
+            for (let k = itemIdx - 2; k >= 0; k--) {
+              const t = ordered[k].str.trim();
+              if (t) return t;
+            }
+            return "";
+          })();
+          const nextNonWs = (() => {
+            for (let k = itemIdx + 1; k < ordered.length; k++) {
+              const t = ordered[k].str.trim();
+              if (t) return t;
+            }
+            return "";
+          })();
+          if (/^[A-Z]$/.test(prevNonWs) || /^[A-Z]$/.test(nextNonWs)) {
+            isTrackedUpperGlue = true;
+          }
+        }
+
+        const prevEndsWithHalant = /[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0C4D\u0D4D\u200C\u200D]$/.test(prev.str);
+        const prevIsStandaloneCombining =
+          /^[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u200C\u200D]+$/.test(prevTrim) &&
+          horizontalGap <= spaceScaleSize * 0.65;
+        const prevEndsWithPreBaseIndic =
+          (/\u093F$/.test(prev.str) && /^[\u0915-\u0939\u0958-\u095F]/.test(cleanItemStr)) ||
+          (/[\u09BF\u09C7\u09C8]$/.test(prev.str) && /^[\u0995-\u09B9\u09DC-\u09DF]/.test(cleanItemStr)) ||
+          (/\u0A3F$/.test(prev.str) && /^[\u0A15-\u0A39\u0A59-\u0A5E]/.test(cleanItemStr)) ||
+          (/\u0ABF$/.test(prev.str) && /^[\u0A95-\u0AB9]/.test(cleanItemStr));
         const noSpaceBefore =
           COMBINING_NO_SPACE_RE.test(cleanItemStr) ||
           PUNCT_NO_LEAD_SPACE_RE.test(cleanItemStr) ||
           prevEndsWithHalant ||
-          prevEndsWithPreBaseDevanagari ||
+          prevIsStandaloneCombining ||
+          prevEndsWithPreBaseIndic ||
           isCjk(cleanItemStr) ||
-          isSmallCapGlue;
+          isSmallCapGlue ||
+          isLigatureGlue ||
+          isTrackedUpperGlue;
 
         if (!noSpaceBefore && horizontalGap > Math.max(refSize * 1.85, 22)) {
           startsNewCell = true;
@@ -393,7 +498,7 @@ export function buildLines(
           !/^\s/.test(cleanItemStr)
         ) {
           prependSpace = true;
-        } else if (isSmallCapGlue && /\s$/.test(text)) {
+        } else if ((isSmallCapGlue || isLigatureGlue || isTrackedUpperGlue) && /\s$/.test(text)) {
           text = text.replace(/\s+$/, "");
           curCellText = curCellText.replace(/\s+$/, "");
           if (runs.length > 0 && runs[runs.length - 1].text === " ") {

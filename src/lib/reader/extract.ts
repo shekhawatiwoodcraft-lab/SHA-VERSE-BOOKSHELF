@@ -32,9 +32,11 @@ import {
   inferBookOcrLanguage,
   isMostlyBlankPageRgba,
   shouldSkipExtractedPageImage,
+  shouldYieldToUi,
 } from "./extractHeuristics";
 import {
   buildLines,
+  countDirectionalChars,
   dedupeRawItems,
   filterRunningEdges,
   isCrossPageContinuation,
@@ -43,6 +45,7 @@ import {
   mergeParagraphContinuation,
   normalizeEdgePattern,
   orderColumns,
+  resolveDirectionFromCounts,
   type EdgeFilterStats,
   type GroupContext,
   type Line,
@@ -73,6 +76,8 @@ export interface ExtractProgress {
   done: boolean;
   ocrUsed: boolean;
 }
+
+export { shouldYieldToUi };
 
 const yieldToUi = () =>
   new Promise<void>((resolve) => {
@@ -356,7 +361,7 @@ async function extractPageImages(
 /** Render a page to a Blob (used for high-clarity OCR and fallback for scanned / corrupt-font pages). */
 async function renderPageToBlob(
   page: pdfjsLib.PDFPageProxy,
-  targetWidth = 1800,
+  targetWidth = 1500,
 ): Promise<{ blob: Blob; width: number; height: number; isMostlyBlank: boolean } | null> {
   if (typeof document === "undefined") return null;
   const base = page.getViewport({ scale: 1 });
@@ -409,8 +414,8 @@ export async function* extractReflowBook(
     cMapPacked: true,
     standardFontDataUrl: `https://cdn.jsdelivr.net/npm/pdfjs-dist@${pdfjsLib.version}/standard_fonts/`,
     disableStream: false,
-    disableAutoFetch: true,
-    rangeChunkSize: 262144,
+    disableAutoFetch: false,
+    rangeChunkSize: 1048576,
     withCredentials: false,
   });
   const pdf = await loadingTask.promise;
@@ -425,6 +430,50 @@ export async function* extractReflowBook(
     Author?: string;
     Language?: string;
   }
+
+  // Kick off outline resolution in the background so Page 1 renders immediately
+  // without waiting for dozens of sequential getDestination/getPageIndex calls.
+  const outlinePages = new Map<number, string>();
+  const pageFirstBlockIndex = new Map<number, number>();
+  const outlinePromise = (async () => {
+    const resolvedChapters: ReflowBook["chapters"] = [];
+    try {
+      const outline = await pdf.getOutline();
+      if (outline?.length) {
+        type PdfOutlineNode = NonNullable<typeof outline>[number];
+        const walk = async (items: PdfOutlineNode[], level: number) => {
+          for (const item of items) {
+            try {
+              const dest =
+                typeof item.dest === "string" ? await pdf.getDestination(item.dest) : item.dest;
+              if (dest?.[0]) {
+                const pageIndex = await pdf.getPageIndex(dest[0]);
+                const pageNum = pageIndex + 1;
+                if (!outlinePages.has(pageNum)) {
+                  outlinePages.set(pageNum, item.title);
+                }
+                resolvedChapters.push({
+                  id: `c${resolvedChapters.length}`,
+                  title: item.title,
+                  blockIndex: pageFirstBlockIndex.get(pageNum) ?? -1,
+                  page: pageNum,
+                  level,
+                });
+              }
+            } catch {
+              /* skip unresolvable outline entries */
+            }
+            if (item.items?.length && level < 2) await walk(item.items, level + 1);
+          }
+        };
+        await walk(outline, 0);
+      }
+    } catch {
+      /* outline is optional */
+    }
+    return resolvedChapters;
+  })();
+
   let info: PdfMetadataInfo = {};
   try {
     info = ((await pdf.getMetadata())?.info as PdfMetadataInfo | undefined) ?? {};
@@ -452,41 +501,17 @@ export async function* extractReflowBook(
     chapters: [],
   };
 
-  // Seed chapters from the PDF outline when available (for TOC navigation only — never fabricate visible blocks).
-  const outlinePages = new Map<number, string>();
-  try {
-    const outline = await pdf.getOutline();
-    if (outline?.length) {
-      type PdfOutlineNode = NonNullable<typeof outline>[number];
-      const walk = async (items: PdfOutlineNode[], level: number) => {
-        for (const item of items) {
-          try {
-            const dest =
-              typeof item.dest === "string" ? await pdf.getDestination(item.dest) : item.dest;
-            if (dest?.[0]) {
-              const pageIndex = await pdf.getPageIndex(dest[0]);
-              if (!outlinePages.has(pageIndex + 1)) {
-                outlinePages.set(pageIndex + 1, item.title);
-              }
-              book.chapters.push({
-                id: `c${book.chapters.length}`,
-                title: item.title,
-                blockIndex: -1,
-                page: pageIndex + 1,
-                level,
-              });
-            }
-          } catch {
-            /* skip unresolvable outline entries */
-          }
-          if (item.items?.length && level < 2) await walk(item.items, level + 1);
-        }
-      };
-      await walk(outline, 0);
+  let outlineApplied = false;
+  void outlinePromise.then((resolved) => {
+    if (outlineApplied || !resolved.length) return;
+    outlineApplied = true;
+    for (const ch of resolved) {
+      if (ch.blockIndex === -1 && pageFirstBlockIndex.has(ch.page)) {
+        ch.blockIndex = pageFirstBlockIndex.get(ch.page)!;
+      }
     }
-  } catch {
-    /* outline is optional */
-  }
+    book.chapters = resolved;
+  });
 
   let ocrUsed = false;
   let ocrWorker: OcrWorker | null = null;
@@ -505,6 +530,10 @@ export async function* extractReflowBook(
   let puaGlyphsUnmapped = 0;
   const legacyHindiPages = new Set<number>();
   const legacyHindiLowConfidencePages = new Set<number>();
+
+  let rtlCharTotal = 0;
+  let ltrCharTotal = 0;
+  let lastYieldAt = typeof performance !== "undefined" ? performance.now() : Date.now();
 
   try {
     for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
@@ -612,7 +641,10 @@ export async function* extractReflowBook(
             const { createOcrWorker } = await import("./ocr");
             if (!ocrWorker) {
               if (!resolvedOcrLang) {
-                const samples = await sampleBookTexts(pdf, seenTextSamples);
+                const samples =
+                  seenTextSamples.length >= 2
+                    ? seenTextSamples
+                    : await sampleBookTexts(pdf, seenTextSamples);
                 resolvedOcrLang = inferBookOcrLanguage({
                   ocrLanguage: options.ocrLanguage,
                   metadataLanguage: info.Language || options.metadataLanguage,
@@ -631,20 +663,20 @@ export async function* extractReflowBook(
             let fidelity = filterAndAssessOcrParagraphs(normalizedParagraphs);
 
             // If an untagged scanned page failed OCR with the initial default language,
-            // probe alternate scripts (e.g. Urdu Nastaliq / Hindi / Arabic) on up to the
-            // first 2 scanned pages and promote the winning worker for the rest of the book.
+            // probe at most 1 alternate script pass so the whole book never stalls on
+            // repeated WASM language-pack downloads.
             const hasExplicitOcrLang = Boolean(
               options.ocrLanguage && !/^(auto|und|unknown|default)$/i.test(options.ocrLanguage.trim()),
             );
             if (
               (!fidelity.usable || fidelity.paragraphs.length === 0) &&
               !hasExplicitOcrLang &&
-              fallbackProbeAttempts < 2 &&
+              fallbackProbeAttempts < 1 &&
               resolvedOcrLang &&
               quality.reason !== "ocr-noise"
             ) {
               fallbackProbeAttempts += 1;
-              const alternates = getAlternateOcrLanguages(resolvedOcrLang);
+              const alternates = getAlternateOcrLanguages(resolvedOcrLang).slice(0, 2);
               for (const altLang of alternates) {
                 let altWorker: OcrWorker | null = null;
                 try {
@@ -837,6 +869,7 @@ export async function* extractReflowBook(
       }
 
       book.blocks.push({ id: nextId(), page: pageNumber, type: "pagebreak" });
+      pageFirstBlockIndex.set(pageNumber, startIndex);
 
       for (const chapter of book.chapters) {
         if (chapter.blockIndex === -1 && chapter.page === pageNumber) {
@@ -844,17 +877,38 @@ export async function* extractReflowBook(
         }
       }
 
-      if (book.blocks.some((b) => b.type !== "pagebreak" && "dir" in b && b.dir === "rtl")) {
-        meta.dir = "rtl";
-      }
+      // O(page) incremental direction tracking instead of O(book) rescanning per page
+      const pageDirCounts = countDirectionalChars(book.blocks.slice(startIndex));
+      rtlCharTotal += pageDirCounts.rtlChars;
+      ltrCharTotal += pageDirCounts.ltrChars;
+      meta.dir = resolveDirectionFromCounts(rtlCharTotal, ltrCharTotal);
 
       page.cleanup();
       yield { page: pageNumber, totalPages: pdf.numPages, book, done: false, ocrUsed };
-      await yieldToUi();
+
+      const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+      if (shouldYieldToUi(pageNumber, nowMs - lastYieldAt)) {
+        await yieldToUi();
+        lastYieldAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+      }
     }
   } finally {
     if (ocrWorker?.terminate) {
       await ocrWorker.terminate().catch(() => {});
+    }
+  }
+
+  // Ensure background outline resolution finished before finalizing chapters
+  if (!outlineApplied) {
+    const resolved = await outlinePromise;
+    outlineApplied = true;
+    if (resolved.length) {
+      for (const ch of resolved) {
+        if (ch.blockIndex === -1 && pageFirstBlockIndex.has(ch.page)) {
+          ch.blockIndex = pageFirstBlockIndex.get(ch.page)!;
+        }
+      }
+      book.chapters = resolved;
     }
   }
 

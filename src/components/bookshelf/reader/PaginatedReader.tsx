@@ -22,6 +22,7 @@ import { normalizeReaderText } from "@/lib/reader/sanitize";
 import { sanitizeAndFilterFlowingBlocks } from "@/lib/reader/extractHeuristics";
 
 import PagedFlow, { type PagedFlowHandle } from "@/components/bookshelf/reader/PagedFlow";
+import { resolvePageSwipeDelta, resolvePageTapDelta } from "@/lib/reader/paginationMath";
 
 import {
   isDarkReaderTheme,
@@ -300,6 +301,54 @@ const ImageContent = ({ block }: { block: ImageBlock }) => {
 
 /* --------------------------------- blocks --------------------------------- */
 
+const URDU_DISTINCT_RE = /[\u0679\u0688\u0691\u06BA\u06D2\u06BE\u067E\u0686\u0698\u06AF\u06A9]/;
+const ARABIC_SCRIPT_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/;
+const DEVANAGARI_SCRIPT_RE = /[\u0900-\u097F]/;
+const BENGALI_SCRIPT_RE = /[\u0980-\u09FF]/;
+const GURMUKHI_SCRIPT_RE = /[\u0A00-\u0A7F]/;
+const GUJARATI_SCRIPT_RE = /[\u0A80-\u0AFF]/;
+
+function normalizeLangTag(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const code = raw.trim().toLowerCase().split(/[-_]/)[0];
+  if (!code || code === "und" || code === "auto") return undefined;
+  return code;
+}
+
+function inferBlockLang(text: string | undefined, bookLang?: string): string | undefined {
+  const sample = (text || "").trim();
+  const baseLang = normalizeLangTag(bookLang);
+  if (sample) {
+    if (ARABIC_SCRIPT_RE.test(sample)) {
+      if (URDU_DISTINCT_RE.test(sample) || baseLang === "ur") return "ur";
+      if (baseLang === "fa" || baseLang === "ps") return baseLang;
+      return "ar";
+    }
+    if (DEVANAGARI_SCRIPT_RE.test(sample)) return baseLang === "mr" || baseLang === "ne" ? baseLang : "hi";
+    if (BENGALI_SCRIPT_RE.test(sample)) return "bn";
+    if (GUJARATI_SCRIPT_RE.test(sample)) return "gu";
+    if (GURMUKHI_SCRIPT_RE.test(sample)) return "pa";
+  }
+  return baseLang;
+}
+
+function headingLineHeightForLang(lang?: string): number {
+  if (lang === "ur") return 2.0;
+  if (lang === "ar" || lang === "fa") return 1.6;
+  if (lang === "hi" || lang === "mr" || lang === "ne" || lang === "bn" || lang === "gu" || lang === "pa") {
+    return 1.5;
+  }
+  return 1.3;
+}
+
+function supportsAutoHyphens(lang?: string, dir?: string): boolean {
+  if (dir === "rtl") return false;
+  if (lang && /^(ur|ar|fa|he|hi|mr|ne|bn|gu|pa|ta|te|kn|ml|th|zh|ja|ko)$/.test(lang)) {
+    return false;
+  }
+  return true;
+}
+
 const BlockView = memo(
   ({
     block,
@@ -317,6 +366,7 @@ const BlockView = memo(
     inlineTranslateError,
     inlineTranslationMeta,
     onOpenOriginalPage,
+    bookLang,
   }: {
     block: Block;
     settings: ReaderSettings;
@@ -337,6 +387,7 @@ const BlockView = memo(
       dir: "ltr" | "rtl";
     };
     onOpenOriginalPage?: (page: number) => void;
+    bookLang?: string;
   }) => {
     const theme = READER_THEMES[settings.theme];
 
@@ -368,6 +419,7 @@ const BlockView = memo(
                   {row.map((cell, cIndex) => (
                     <td
                       key={cIndex}
+                      lang={inferBlockLang(cell, bookLang)}
                       style={{
                         border: `1px solid ${theme.muted}44`,
                         padding: "5px 8px",
@@ -415,6 +467,7 @@ const BlockView = memo(
           <ListTag
             data-block-text
             dir={block.dir}
+            lang={inferBlockLang(combined, bookLang)}
             className={block.ordered ? "list-decimal pl-6 space-y-1.5" : "list-disc pl-6 space-y-1.5"}
             style={{
               fontSize: `${settings.fontSize}px`,
@@ -612,6 +665,7 @@ const BlockView = memo(
         <div
           data-inline-translation={block.id}
           dir={inlineTranslateError ? "ltr" : inlineTranslationMeta?.dir || "ltr"}
+          lang={inlineTranslateError ? "en" : inferBlockLang(inlineTranslatedText, undefined)}
           style={{
             marginTop: "0.45em",
             padding: "0.5em 0.75em",
@@ -671,6 +725,9 @@ const BlockView = memo(
         </div>
       ) : null;
 
+    const blockLang = inferBlockLang(text, bookLang);
+    const allowHyphens = settings.justify && supportsAutoHyphens(blockLang, block.dir);
+
     if (block.type === "heading") {
       const scale = block.level === 1 ? 1.5 : block.level === 2 ? 1.28 : 1.12;
       const Tag = `h${Math.min(block.level + 1, 4)}` as "h2" | "h3" | "h4";
@@ -685,13 +742,14 @@ const BlockView = memo(
           <Tag
             data-block-text
             dir={block.dir}
+            lang={blockLang}
             onDoubleClick={handleDoubleClick}
             style={{
               fontSize: `${settings.fontSize * scale}px`,
-              lineHeight: 1.3,
+              lineHeight: headingLineHeightForLang(blockLang),
               fontWeight: 700,
               margin: 0,
-              letterSpacing: "-0.01em",
+              letterSpacing: blockLang && /^(ur|ar|fa|hi|bn|gu|pa)$/.test(blockLang) ? "0" : "-0.01em",
               overflowWrap: "break-word",
               textWrap: "balance",
             } as React.CSSProperties}
@@ -720,6 +778,7 @@ const BlockView = memo(
         <p
           data-block-text
           dir={block.dir}
+          lang={blockLang}
           onDoubleClick={handleDoubleClick}
           style={{
             fontSize: `${settings.fontSize * (block.small ? 0.85 : 1)}px`,
@@ -727,8 +786,8 @@ const BlockView = memo(
             margin: 0,
             textIndent: settings.firstLineIndent && block.indent && !block.quote ? "1.35em" : undefined,
             textAlign: settings.justify && !block.quote ? "justify" : "start",
-            hyphens: settings.justify ? "auto" : undefined,
-            WebkitHyphens: settings.justify ? "auto" : undefined,
+            hyphens: allowHyphens ? "auto" : undefined,
+            WebkitHyphens: allowHyphens ? "auto" : undefined,
             letterSpacing: settings.looseSpacing ? "0.02em" : undefined,
             wordSpacing: settings.looseSpacing ? "0.1em" : undefined,
             paddingInlineStart: block.quote ? "1em" : undefined,
@@ -925,6 +984,7 @@ const BlockSlot = memo(
     inlineTranslationMeta,
     onOpenOriginalPage,
     virtualize,
+    bookLang,
   }: {
     block: Block;
     settings: ReaderSettings;
@@ -946,6 +1006,7 @@ const BlockSlot = memo(
     };
     onOpenOriginalPage?: (page: number) => void;
     virtualize: boolean;
+    bookLang?: string;
   }) => {
     if (block.type === "image" && block.fullPage) {
       return <FullPageImage block={block} />;
@@ -967,6 +1028,7 @@ const BlockSlot = memo(
         inlineTranslateError={inlineTranslateError}
         inlineTranslationMeta={inlineTranslationMeta}
         onOpenOriginalPage={onOpenOriginalPage}
+        bookLang={bookLang}
       />
     );
     if (!virtualize) return body;
@@ -1562,8 +1624,8 @@ const PaginatedReader = ({
     if (window.getSelection()?.isCollapsed === false) return;
     const rect = host.getBoundingClientRect();
     const ratio = (clientX - rect.left) / Math.max(rect.width, 1);
-    if (ratio < 0.28) flip(-1);
-    else if (ratio > 0.72) flip(1);
+    const delta = resolvePageTapDelta(ratio, book.meta.dir, 0.28, 0.72);
+    if (delta !== 0) flip(delta);
     else onTap?.();
   };
 
@@ -1637,6 +1699,7 @@ const PaginatedReader = ({
           inlineTranslationMeta={inlineTranslationMeta}
           onOpenOriginalPage={onOpenOriginalPage}
           virtualize={virtualize}
+          bookLang={book.meta.language}
         />
       ))}
 
@@ -1927,7 +1990,7 @@ const PaginatedReader = ({
         const dx = t.clientX - start.x;
         const dy = t.clientY - start.y;
         if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.4) {
-          flip(dx < 0 ? 1 : -1);
+          flip(resolvePageSwipeDelta(dx, book.meta.dir));
           return;
         }
         if (Math.abs(dx) < 12 && Math.abs(dy) < 12 && Date.now() - start.time < 400) {

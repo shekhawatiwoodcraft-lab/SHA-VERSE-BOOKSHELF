@@ -71,12 +71,15 @@ export interface PdfRemoteSearchHit {
   matchIndex: number;
 }
 
-const STATUS_TIMEOUT_MS = 1800;
+const STATUS_TIMEOUT_MS = 900;
+const UNREACHABLE_BACKOFF_MS = 60_000;
+let backendUnavailableUntil = 0;
 
 export async function fetchPdfDocumentStatus(
   documentId: string,
   signal?: AbortSignal,
 ): Promise<PdfDocumentStatusDto | null> {
+  if (Date.now() < backendUnavailableUntil) return null;
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), STATUS_TIMEOUT_MS);
   const onAbort = () => controller.abort();
@@ -92,9 +95,18 @@ export async function fetchPdfDocumentStatus(
       pdfApiUrl(`/api/pdf/documents/${encodeURIComponent(documentId)}/status`),
       { headers: await pdfHeaders(), signal: controller.signal },
     );
-    if (!res.ok) return null;
+    if (!res.ok) {
+      if (res.status >= 500) {
+        backendUnavailableUntil = Date.now() + UNREACHABLE_BACKOFF_MS;
+      }
+      return null;
+    }
+    backendUnavailableUntil = 0;
     return (await res.json()) as PdfDocumentStatusDto;
   } catch {
+    if (!signal?.aborted) {
+      backendUnavailableUntil = Date.now() + UNREACHABLE_BACKOFF_MS;
+    }
     return null;
   } finally {
     clearTimeout(timeoutId);

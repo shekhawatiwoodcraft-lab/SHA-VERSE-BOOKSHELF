@@ -24,7 +24,13 @@ import {
 } from "react";
 import { cn } from "@/lib/utils";
 import type { ReaderSettings } from "@/lib/reader/settings";
-import { computePagedGeometry, computeTotalPages } from "@/lib/reader/paginationMath";
+import {
+  computePagedGeometry,
+  computePagedTranslateX,
+  computeTotalPages,
+  resolvePageSwipeDelta,
+  resolvePageTapDelta,
+} from "@/lib/reader/paginationMath";
 
 /** Gutter between two pages, in px. */
 export const DEFAULT_PAGE_GAP = 32;
@@ -127,6 +133,7 @@ const PagedFlow = forwardRef<PagedFlowHandle, Props>(
     },
     ref
   ) => {
+    const isRtl = dir === "rtl";
     const pageRef = useRef(0);
     const totalRef = useRef(1);
     const stepRef = useRef(1);
@@ -166,17 +173,19 @@ const PagedFlow = forwardRef<PagedFlowHandle, Props>(
         if (!content) return;
         const activeTransition = animate ? transitionStyle : "none";
 
+        const tx = computePagedTranslateX(pageRef.current, stepRef.current, dir);
+
         if (activeTransition === "none") {
           content.style.transition = "none";
           content.style.opacity = "1";
-          content.style.transform = `translate3d(${-pageRef.current * stepRef.current}px, 0, 0)`;
+          content.style.transform = `translate3d(${tx}px, 0, 0)`;
           return;
         }
 
         if (activeTransition === "fade") {
           content.style.transition = "opacity 160ms ease-out";
           setFadeActive(true);
-          content.style.transform = `translate3d(${-pageRef.current * stepRef.current}px, 0, 0)`;
+          content.style.transform = `translate3d(${tx}px, 0, 0)`;
           if (turnTimerRef.current) window.clearTimeout(turnTimerRef.current);
           turnTimerRef.current = window.setTimeout(() => setFadeActive(false), 180);
           return;
@@ -184,7 +193,7 @@ const PagedFlow = forwardRef<PagedFlowHandle, Props>(
 
         if (activeTransition === "curl") {
           content.style.transition = "transform 300ms cubic-bezier(0.22, 1, 0.36, 1)";
-          content.style.transform = `translate3d(${-pageRef.current * stepRef.current}px, 0, 0)`;
+          content.style.transform = `translate3d(${tx}px, 0, 0)`;
           if (direction !== 0) {
             setTurningDir(direction);
             if (turnTimerRef.current) window.clearTimeout(turnTimerRef.current);
@@ -195,9 +204,9 @@ const PagedFlow = forwardRef<PagedFlowHandle, Props>(
 
         // Default "slide"
         content.style.transition = "transform 260ms cubic-bezier(0.22, 1, 0.36, 1)";
-        content.style.transform = `translate3d(${-pageRef.current * stepRef.current}px, 0, 0)`;
+        content.style.transform = `translate3d(${tx}px, 0, 0)`;
       },
-      [contentRef, transitionStyle]
+      [contentRef, dir, transitionStyle]
     );
 
     const measure = useCallback(() => {
@@ -242,8 +251,14 @@ const PagedFlow = forwardRef<PagedFlowHandle, Props>(
       if (last) {
         const rects = last.getClientRects();
         const rect = rects.length ? rects[rects.length - 1] : last.getBoundingClientRect();
-        const contentLeft = content.getBoundingClientRect().left + pageRef.current * geom.step;
-        extent = Math.max(extent, rect.right - contentLeft);
+        const contentRect = content.getBoundingClientRect();
+        if (isRtl) {
+          const contentRight = contentRect.right - pageRef.current * geom.step;
+          extent = Math.max(extent, contentRight - rect.left);
+        } else {
+          const contentLeft = contentRect.left + pageRef.current * geom.step;
+          extent = Math.max(extent, rect.right - contentLeft);
+        }
       }
 
       totalRef.current = computeTotalPages(extent, geom.step);
@@ -256,6 +271,7 @@ const PagedFlow = forwardRef<PagedFlowHandle, Props>(
       emit,
       gap,
       imageMode,
+      isRtl,
       maxContentWidth,
       settings.fontSize,
       settings.lineHeight,
@@ -291,8 +307,10 @@ const PagedFlow = forwardRef<PagedFlowHandle, Props>(
         const rect = rects.length ? rects[0] : node.getBoundingClientRect();
         if (!rect.width && !rect.height) return false;
 
-        const viewportLeft = viewport.getBoundingClientRect().left;
-        const absX = rect.left - viewportLeft + pageRef.current * stepRef.current;
+        const viewportRect = viewport.getBoundingClientRect();
+        const absX = isRtl
+          ? viewportRect.right - rect.right + pageRef.current * stepRef.current
+          : rect.left - viewportRect.left + pageRef.current * stepRef.current;
         const target = Math.min(
           Math.max(Math.floor((absX + 2) / stepRef.current), 0),
           totalRef.current - 1
@@ -304,7 +322,7 @@ const PagedFlow = forwardRef<PagedFlowHandle, Props>(
         }
         return true;
       },
-      [applyTransform, contentRef, emit, viewportRef]
+      [applyTransform, contentRef, emit, isRtl, viewportRef]
     );
 
     useImperativeHandle(
@@ -370,8 +388,8 @@ const PagedFlow = forwardRef<PagedFlowHandle, Props>(
       if (hasSelection()) return;
       const rect = host.getBoundingClientRect();
       const ratio = (clientX - rect.left) / Math.max(rect.width, 1);
-      if (ratio < 0.25) goToPage(pageRef.current - 1);
-      else if (ratio > 0.75) goToPage(pageRef.current + 1);
+      const delta = resolvePageTapDelta(ratio, dir);
+      if (delta !== 0) goToPage(pageRef.current + delta);
       else onTap?.();
     };
 
@@ -404,7 +422,7 @@ const PagedFlow = forwardRef<PagedFlowHandle, Props>(
           const dy = touch.clientY - start.y;
           if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.4) {
             if (hasSelection()) return;
-            goToPage(pageRef.current + (dx < 0 ? 1 : -1));
+            goToPage(pageRef.current + resolvePageSwipeDelta(dx, dir));
             return;
           }
           if (Math.abs(dx) < 12 && Math.abs(dy) < 12 && Date.now() - start.time < 400) {
@@ -434,7 +452,7 @@ const PagedFlow = forwardRef<PagedFlowHandle, Props>(
             aria-hidden
             className={cn(
               "pointer-events-none absolute inset-y-0 z-20 w-24 transition-opacity duration-200",
-              turningDir > 0
+              (isRtl ? turningDir < 0 : turningDir > 0)
                 ? "right-0 bg-gradient-to-l from-black/20 via-black/5 to-transparent"
                 : "left-0 bg-gradient-to-r from-black/20 via-black/5 to-transparent"
             )}
