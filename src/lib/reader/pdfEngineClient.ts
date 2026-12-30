@@ -71,7 +71,7 @@ export interface PdfRemoteSearchHit {
   matchIndex: number;
 }
 
-const STATUS_TIMEOUT_MS = 900;
+const STATUS_TIMEOUT_MS = 350;
 const UNREACHABLE_BACKOFF_MS = 60_000;
 let backendUnavailableUntil = 0;
 

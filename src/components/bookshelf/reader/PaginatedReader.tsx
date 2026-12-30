@@ -21,6 +21,7 @@ import type { Block, Highlight, ImageBlock, InlineRun, ReflowBook } from "@/lib/
 import { normalizeReaderText } from "@/lib/reader/sanitize";
 import { sanitizeAndFilterFlowingBlocks } from "@/lib/reader/extractHeuristics";
 import { isPredominantlyRtl } from "@/lib/reader/layoutEngine";
+import { extractImageOcrText } from "@/lib/reader/extract";
 
 import PagedFlow, { type PagedFlowHandle } from "@/components/bookshelf/reader/PagedFlow";
 import { resolvePageSwipeDelta, resolvePageTapDelta } from "@/lib/reader/paginationMath";
@@ -255,11 +256,20 @@ const TextOrRunsContent = ({
   return <TextContent text={text} ranges={ranges} accentColor={accentColor} />;
 };
 
+interface CachedImageOcr {
+  text: string;
+  dir: "ltr" | "rtl";
+  confidence: number;
+}
+
+const imageOcrSessionCache = new Map<string, CachedImageOcr>();
+
 /**
  * Inline visual element (photo, illustration, diagram, chart, figure).
  * Preserves aspect ratio, prevents layout shift and overflow, displays captions
- * and optional deduplicated OCR text found inside the visual, and degrades
- * gracefully with an Original Page link if loading fails.
+ * and optional deduplicated OCR text found inside the visual (with lazy
+ * on-demand "Read text in image" so Flow opening is never blocked), and
+ * degrades gracefully with an Original Page link if loading fails.
  */
 const ImageContent = ({
   block,
@@ -273,10 +283,25 @@ const ImageContent = ({
   bookLang?: string;
 }) => {
   const theme = READER_THEMES[settings.theme];
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const cacheKey = block.resourceKey || block.id;
   const [src, setSrc] = useState<string | null>(block.imageUrl ?? null);
   const [loaded, setLoaded] = useState(false);
   const [errored, setErrored] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [localOcr, setLocalOcr] = useState<CachedImageOcr | null>(() => {
+    if (block.ocrText) {
+      return {
+        text: block.ocrText,
+        dir: block.ocrDir || (isPredominantlyRtl(block.ocrText) ? "rtl" : "ltr"),
+        confidence: typeof block.ocrConfidence === "number" ? block.ocrConfidence : 0.85,
+      };
+    }
+    return imageOcrSessionCache.get(cacheKey) ?? null;
+  });
+  const [ocrLoading, setOcrLoading] = useState(false);
+  const [ocrEmpty, setOcrEmpty] = useState(false);
+  const [ocrOpen, setOcrOpen] = useState(false);
 
   useEffect(() => {
     setErrored(false);
@@ -290,9 +315,69 @@ const ImageContent = ({
     return undefined;
   }, [block.blob, block.imageUrl]);
 
+  useEffect(() => {
+    const imgEl = imgRef.current;
+    if (imgEl && imgEl.complete && imgEl.naturalWidth > 0) {
+      setLoaded(true);
+    }
+  }, [src]);
+
+  useEffect(() => {
+    if (block.ocrText) {
+      setLocalOcr({
+        text: block.ocrText,
+        dir: block.ocrDir || (isPredominantlyRtl(block.ocrText) ? "rtl" : "ltr"),
+        confidence: typeof block.ocrConfidence === "number" ? block.ocrConfidence : 0.85,
+      });
+      setOcrEmpty(false);
+    } else {
+      const cached = imageOcrSessionCache.get(cacheKey);
+      setLocalOcr(cached ?? null);
+    }
+  }, [block.ocrText, block.ocrDir, block.ocrConfidence, cacheKey]);
+
+  const handleReadImageText = useCallback(async () => {
+    if (ocrLoading || (!block.blob && !src)) return;
+    const cached = imageOcrSessionCache.get(cacheKey);
+    if (cached) {
+      setLocalOcr(cached);
+      setOcrOpen(true);
+      setOcrEmpty(false);
+      return;
+    }
+    setOcrLoading(true);
+    setOcrEmpty(false);
+    try {
+      const result = await extractImageOcrText({
+        source: block.blob ?? src!,
+        language: bookLang,
+      });
+      if (result && result.text.trim()) {
+        imageOcrSessionCache.set(cacheKey, result);
+        setLocalOcr(result);
+        setOcrOpen(true);
+      } else {
+        setOcrEmpty(true);
+      }
+    } catch {
+      setOcrEmpty(true);
+    } finally {
+      setOcrLoading(false);
+    }
+  }, [ocrLoading, block.blob, src, cacheKey, bookLang]);
+
   const ratio = block.width > 0 && block.height > 0 ? block.width / block.height : undefined;
   const captionDir = block.caption && isPredominantlyRtl(block.caption) ? "rtl" : "ltr";
-  const ocrDir = block.ocrDir || (block.ocrText && isPredominantlyRtl(block.ocrText) ? "rtl" : "ltr");
+  const activeOcrText = localOcr?.text ?? block.ocrText ?? "";
+  const activeOcrDir =
+    localOcr?.dir ?? block.ocrDir ?? (activeOcrText && isPredominantlyRtl(activeOcrText) ? "rtl" : "ltr");
+  const activeOcrConfidence =
+    typeof localOcr?.confidence === "number"
+      ? localOcr.confidence
+      : typeof block.ocrConfidence === "number"
+        ? block.ocrConfidence
+        : undefined;
+  const isInlineSrc = Boolean(src && (src.startsWith("blob:") || src.startsWith("data:")));
   const kindLabel =
     block.visualKind === "diagram"
       ? "Diagram"
@@ -322,48 +407,55 @@ const ImageContent = ({
           display: "inline-block",
           maxWidth: "100%",
           width: ratio && block.width > 0 ? `min(100%, ${Math.max(220, block.width)}px)` : "100%",
+          minHeight: src && !errored && !loaded ? 120 : undefined,
           borderRadius: 8,
           overflow: "hidden",
           border: `1px solid ${theme.muted}26`,
           backgroundColor: `${theme.muted}10`,
         }}
       >
-        {!loaded && !errored && (
-          <div
-            aria-hidden
-            style={{
-              width: "100%",
-              aspectRatio: ratio ? `${block.width} / ${block.height}` : "16 / 10",
-              maxHeight: "65vh",
-              background: `${theme.muted}18`,
-            }}
-          />
-        )}
         {src && !errored && (
-          <img
-            src={src}
-            alt={block.caption || block.alt || `${kindLabel || "Illustration"} from page ${block.page}`}
-            decoding="async"
-            loading="lazy"
-            data-reader-toolbar
-            onClick={(e) => {
-              e.stopPropagation();
-              setExpanded((prev) => !prev);
-            }}
-            onLoad={() => setLoaded(true)}
-            onError={() => setErrored(true)}
-            style={{
-              display: loaded ? "block" : "none",
-              width: "100%",
-              maxWidth: "100%",
-              maxHeight: expanded ? "none" : "72vh",
-              height: "auto",
-              aspectRatio: ratio ? `${block.width} / ${block.height}` : undefined,
-              objectFit: "contain",
-              cursor: "zoom-in",
-              backgroundColor: settings.theme === "dark" || settings.theme === "black" ? "#ffffff" : "transparent",
-            }}
-          />
+          <>
+            <img
+              ref={imgRef}
+              src={src}
+              alt={block.caption || block.alt || `${kindLabel || "Illustration"} from page ${block.page}`}
+              decoding="async"
+              loading={isInlineSrc ? "eager" : "lazy"}
+              data-reader-toolbar
+              onClick={(e) => {
+                e.stopPropagation();
+                setExpanded((prev) => !prev);
+              }}
+              onLoad={() => setLoaded(true)}
+              onError={() => setErrored(true)}
+              style={{
+                display: "block",
+                width: "100%",
+                maxWidth: "100%",
+                maxHeight: expanded ? "none" : "72vh",
+                height: "auto",
+                aspectRatio: ratio ? `${block.width} / ${block.height}` : undefined,
+                objectFit: "contain",
+                cursor: "zoom-in",
+                opacity: loaded ? 1 : 0.01,
+                transition: "opacity 180ms ease-out",
+                backgroundColor: settings.theme === "dark" || settings.theme === "black" ? "#ffffff" : "transparent",
+              }}
+            />
+            {!loaded && (
+              <div
+                aria-hidden
+                style={{
+                  position: "absolute",
+                  inset: 0,
+                  pointerEvents: "none",
+                  background: `${theme.muted}18`,
+                  transition: "opacity 180ms ease-out",
+                }}
+              />
+            )}
+          </>
         )}
         {(errored || !src) && (
           <div
@@ -419,6 +511,22 @@ const ImageContent = ({
             {kindLabel} · p.{block.page}
           </span>
         )}
+        {src && !errored && !activeOcrText && (
+          <button
+            type="button"
+            data-reader-toolbar
+            disabled={ocrLoading}
+            onClick={(e) => {
+              e.stopPropagation();
+              void handleReadImageText();
+            }}
+            className="inline-flex items-center gap-1 underline opacity-80 hover:opacity-100 disabled:opacity-50"
+            style={{ color: theme.accent }}
+          >
+            {ocrLoading && <Loader2 className="h-3 w-3 animate-spin" />}
+            {ocrLoading ? "Reading text…" : ocrEmpty ? "No text detected · Retry" : "Read text in image"}
+          </button>
+        )}
         {onOpenOriginalPage && !errored && (
           <button
             type="button"
@@ -435,15 +543,19 @@ const ImageContent = ({
         )}
       </div>
 
-      {block.ocrText && (
+      {activeOcrText && (
         <details
           data-reader-toolbar
+          open={ocrOpen || undefined}
+          onToggle={(e) => {
+            setOcrOpen((e.currentTarget as HTMLDetailsElement).open);
+          }}
           onClick={(e) => e.stopPropagation()}
           style={{
             marginTop: "0.45em",
             marginInline: "auto",
             maxWidth: "min(100%, 42rem)",
-            textAlign: ocrDir === "rtl" ? "right" : "left",
+            textAlign: activeOcrDir === "rtl" ? "right" : "left",
             border: `1px solid ${theme.muted}2e`,
             borderRadius: 6,
             padding: "4px 10px",
@@ -462,18 +574,18 @@ const ImageContent = ({
               userSelect: "none",
             }}
           >
-            Text in image{typeof block.ocrConfidence === "number" ? ` (${Math.round(block.ocrConfidence * 100)}%)` : ""}
+            Text in image{typeof activeOcrConfidence === "number" ? ` (${Math.round(activeOcrConfidence * 100)}%)` : ""}
           </summary>
           <p
-            dir={ocrDir}
-            lang={inferBlockLang(block.ocrText, bookLang)}
+            dir={activeOcrDir}
+            lang={inferBlockLang(activeOcrText, bookLang)}
             style={{
               margin: "6px 0 4px",
               color: theme.text,
               overflowWrap: "break-word",
             }}
           >
-            {normalizeReaderText(block.ocrText)}
+            {normalizeReaderText(activeOcrText)}
           </p>
         </details>
       )}

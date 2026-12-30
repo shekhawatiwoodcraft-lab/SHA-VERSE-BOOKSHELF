@@ -724,16 +724,24 @@ async function extractPageVisuals(
         img = cand.inlineData;
       } else if (cand.name) {
         img = await new Promise<PdfPageImageObj | null>((resolve) => {
+          let settled = false;
+          const finish = (val: PdfPageImageObj | null) => {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(timer);
+            resolve(val);
+          };
+          const timer = window.setTimeout(() => finish(null), 350);
           try {
             if (page.objs.has(cand.name!)) {
-              resolve(page.objs.get(cand.name!) as PdfPageImageObj | null);
+              finish(page.objs.get(cand.name!) as PdfPageImageObj | null);
             } else {
               page.objs.get(cand.name!, (val: unknown) => {
-                resolve((val as PdfPageImageObj | null) ?? null);
+                finish((val as PdfPageImageObj | null) ?? null);
               });
             }
           } catch {
-            resolve(null);
+            finish(null);
           }
         });
       }
@@ -844,6 +852,53 @@ async function extractPageVisuals(
     // Visual extraction is best-effort — never block text extraction.
   }
   return blocks;
+}
+
+/**
+ * On-demand OCR for an extracted image/diagram/chart block (keeps initial
+ * PDF -> Flow switching instantaneous without downloading Tesseract WASM until needed).
+ */
+export async function extractImageOcrText(params: {
+  source: Blob | string;
+  language?: string;
+  pageText?: string;
+}): Promise<{ text: string; dir: "ltr" | "rtl"; confidence: number } | null> {
+  try {
+    let blob: Blob;
+    if (params.source instanceof Blob) {
+      blob = params.source;
+    } else {
+      const res = await fetch(params.source);
+      if (!res.ok) return null;
+      blob = await res.blob();
+    }
+    const { createOcrWorker } = await import("./ocr");
+    const lang = params.language || "eng+hin";
+    const worker = await createOcrWorker(lang);
+    try {
+      const res = await worker.recognizeDetailed(blob);
+      const joined = normalizeReaderText(
+        res.paragraphs
+          .filter((p) => p.confidence >= 0.45)
+          .map((p) => p.text)
+          .join(" "),
+      ).trim();
+      if (!joined) return null;
+      const deduped = params.pageText
+        ? dedupeOcrTextAgainstPageText(joined, params.pageText)
+        : { text: joined, keptRatio: 1 };
+      const finalText = deduped.text || joined;
+      return {
+        text: finalText,
+        dir: isPredominantlyRtl(finalText) ? "rtl" : "ltr",
+        confidence: Number(res.avgConfidence.toFixed(3)),
+      };
+    } finally {
+      await worker.terminate().catch(() => {});
+    }
+  } catch {
+    return null;
+  }
 }
 
 /** Render a page to a Blob (used for high-clarity OCR and fallback for scanned / corrupt-font pages). */
@@ -1000,7 +1055,6 @@ export async function* extractReflowBook(
   let rtlCharTotal = 0;
   let ltrCharTotal = 0;
   const sharedAssetCache = new Map<string, SharedBlobAsset>();
-  const ocrByResourceCache = new Map<string, { text: string; confidence: number }>();
   let lastYieldAt = typeof performance !== "undefined" ? performance.now() : Date.now();
 
   try {
@@ -1315,65 +1369,10 @@ export async function* extractReflowBook(
           mergedIntoCarry = true;
         }
 
-        // Selective OCR for text embedded inside diagrams/charts/screenshots on mixed pages
-        if (options.ocr && imageBlocks.length > 0) {
-          const pagePlainText = textBlocks
-            .map((b) => (b.type === "paragraph" || b.type === "heading" ? b.text : ""))
-            .join(" ");
-          const ocrTargets = imageBlocks
-            .filter((img) => img.blob && img.width >= 180 && img.height >= 90)
-            .slice(0, 4);
-          for (const imgBlk of ocrTargets) {
-            if (options.signal?.aborted) break;
-            if (imgBlk.resourceKey && ocrByResourceCache.has(imgBlk.resourceKey)) {
-              const cachedOcr = ocrByResourceCache.get(imgBlk.resourceKey)!;
-              const deduped = dedupeOcrTextAgainstPageText(cachedOcr.text, pagePlainText);
-              if (deduped.text) {
-                imgBlk.ocrText = deduped.text;
-                imgBlk.ocrDir = isPredominantlyRtl(deduped.text) ? "rtl" : "ltr";
-                imgBlk.ocrConfidence = cachedOcr.confidence;
-              }
-              continue;
-            }
-            try {
-              const { createOcrWorker } = await import("./ocr");
-              if (!ocrWorker) {
-                if (!resolvedOcrLang) {
-                  resolvedOcrLang = inferBookOcrLanguage({
-                    ocrLanguage: options.ocrLanguage,
-                    metadataLanguage: info.Language || options.metadataLanguage,
-                    title: meta.title,
-                    author: meta.author,
-                    sampleTexts: seenTextSamples,
-                  });
-                }
-                ocrWorker = await createOcrWorker(resolvedOcrLang);
-              }
-              const imgOcr = await ocrWorker.recognizeDetailed(imgBlk.blob!);
-              const joined = normalizeReaderText(
-                imgOcr.paragraphs
-                  .filter((p) => p.confidence >= 0.52)
-                  .map((p) => p.text)
-                  .join(" "),
-              ).trim();
-              if (imgBlk.resourceKey && joined) {
-                ocrByResourceCache.set(imgBlk.resourceKey, {
-                  text: joined,
-                  confidence: imgOcr.avgConfidence,
-                });
-              }
-              const deduped = dedupeOcrTextAgainstPageText(joined, pagePlainText);
-              if (deduped.text) {
-                imgBlk.ocrText = deduped.text;
-                imgBlk.ocrDir = isPredominantlyRtl(deduped.text) ? "rtl" : "ltr";
-                imgBlk.ocrConfidence = Number(imgOcr.avgConfidence.toFixed(3));
-                ocrUsed = true;
-              }
-            } catch {
-              /* OCR inside images is best-effort — NEVER discard the original image */
-            }
-          }
-        }
+        // NOTE: Do NOT block PDF -> Flow rendering on synchronous Tesseract OCR for
+        // mixed pages with images. Images/diagrams/charts are displayed immediately in
+        // exact reading order; users can trigger on-demand OCR via "Read text in image"
+        // (calling extractImageOcrText) without delaying page opening by 10–30s.
 
         // Interleave visual blocks in TRUE reading order by PDF coordinates and attach captions
         const interleaved = interleaveVisualBlocksWithText(
@@ -1423,7 +1422,10 @@ export async function* extractReflowBook(
       ltrCharTotal += pageDirCounts.ltrChars;
       meta.dir = resolveDirectionFromCounts(rtlCharTotal, ltrCharTotal);
 
-      page.cleanup();
+      // Keep pages 1-2 warm inside PDF.js so returning to Original PDF Mode stays instant
+      if (pageNumber > 2 && pdf.numPages > 20) {
+        page.cleanup();
+      }
       yield { page: pageNumber, totalPages: pdf.numPages, book, done: false, ocrUsed };
 
       const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();

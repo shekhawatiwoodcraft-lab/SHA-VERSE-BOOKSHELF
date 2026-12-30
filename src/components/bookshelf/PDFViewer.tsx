@@ -109,6 +109,10 @@ const PDFViewer = ({
   const touchRef = useRef<{ x: number; y: number; time: number } | null>(null);
   const onTotalPagesChangeRef = useRef(onTotalPagesChange);
   const onOutlineExtractedRef = useRef(onOutlineExtracted);
+  const lastRenderedSigRef = useRef<string>("");
+  const lastScrolledPageRef = useRef<number>(currentPage);
+  const activeRef = useRef<boolean>(active);
+  activeRef.current = active;
   onTotalPagesChangeRef.current = onTotalPagesChange;
   onOutlineExtractedRef.current = onOutlineExtracted;
 
@@ -188,6 +192,7 @@ const PDFViewer = ({
         setIsPageLoading(false);
         setError(null);
         setRetryCount(0);
+        lastRenderedSigRef.current = "";
         localPageAnalysisRef.current.clear();
 
         const acquired = await acquirePdfSession({
@@ -486,6 +491,21 @@ const PDFViewer = ({
         fitMode,
         scale,
       };
+      const renderSig = buildRenderedCanvasKey(keyInput);
+      // Instant 0ms return when switching Flow -> PDF if the visible canvas already
+      // holds the exact rendered page at matching dimensions, fitMode, and scale.
+      if (
+        lastRenderedSigRef.current === renderSig &&
+        canvas.width === layout.pixelWidth &&
+        canvas.height === layout.pixelHeight
+      ) {
+        clearSpinnerTimer();
+        setIsPageLoading(false);
+        setError(null);
+        scheduleNeighborPrefetch(currentPage, effectiveContainerWidth, effectiveContainerHeight);
+        return;
+      }
+
       const cached =
         session && registry ? registry.getRenderedPage(session, keyInput) : null;
 
@@ -499,6 +519,7 @@ const PDFViewer = ({
         context.setTransform(1, 0, 0, 1, 0, 0);
         context.clearRect(0, 0, canvas.width, canvas.height);
         context.drawImage(cached.canvas, 0, 0);
+        lastRenderedSigRef.current = renderSig;
         clearSpinnerTimer();
         setIsPageLoading(false);
         setError(null);
@@ -532,10 +553,11 @@ const PDFViewer = ({
       context.setTransform(1, 0, 0, 1, 0, 0);
       context.clearRect(0, 0, canvas.width, canvas.height);
       context.drawImage(offscreen, 0, 0);
+      lastRenderedSigRef.current = renderSig;
 
       if (session && registry) {
         registry.saveRenderedPage(session, {
-          key: buildRenderedCanvasKey(keyInput),
+          key: renderSig,
           page: currentPage,
           pixelWidth: layout.pixelWidth,
           pixelHeight: layout.pixelHeight,
@@ -589,9 +611,13 @@ const PDFViewer = ({
   }, [renderPage, isLoading, active, retryCount]);
 
   useEffect(() => {
-    if (containerRef.current && active) {
-      containerRef.current.scrollTop = 0;
-      containerRef.current.scrollLeft = 0;
+    if (!active) return;
+    if (lastScrolledPageRef.current !== currentPage) {
+      lastScrolledPageRef.current = currentPage;
+      if (containerRef.current) {
+        containerRef.current.scrollTop = 0;
+        containerRef.current.scrollLeft = 0;
+      }
     }
   }, [currentPage, active]);
 

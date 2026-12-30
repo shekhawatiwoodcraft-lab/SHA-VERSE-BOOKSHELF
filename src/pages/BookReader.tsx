@@ -282,9 +282,17 @@ const BookReader = () => {
   const [pdfViewerMounted, setPdfViewerMounted] = useState(
     fileType === "pdf" && viewMode === "original",
   );
+  // Keep PaginatedReader mounted & warm once Flow Mode is opened for a PDF book so
+  // PDF <-> Flow switching does not destroy decoded image Blob URLs or re-paginate.
+  const [flowViewMounted, setFlowViewMounted] = useState(isReaderMode);
+  const isReaderModeRef = useRef(isReaderMode);
+  isReaderModeRef.current = isReaderMode;
   useEffect(() => {
     if ((fileType === "pdf" && viewMode === "reader") || aiExtractionRequested) {
       setPdfExtractionArmed(true);
+    }
+    if (fileType === "pdf" && viewMode === "reader") {
+      setFlowViewMounted(true);
     }
     if (fileType === "pdf" && viewMode === "original") {
       setPdfViewerMounted(true);
@@ -460,6 +468,7 @@ const BookReader = () => {
   useEffect(() => {
     setViewMode("original");
     setPdfExtractionArmed(false);
+    setFlowViewMounted(false);
   }, [bookId]);
 
   useEffect(() => {
@@ -510,6 +519,7 @@ const BookReader = () => {
       const sourcePage = explicitPage ?? currentPage;
       if (fileType === "pdf") {
         setPdfExtractionArmed(true);
+        setFlowViewMounted(true);
       }
       setViewMode("reader");
       const blocks = flowSourceBook?.blocks;
@@ -568,6 +578,7 @@ const BookReader = () => {
 
   const handleReaderLocation = useCallback(
     (location: { blockIndex: number; blockId: string; page: number; percent: number; snippet: string }) => {
+      if (!isReaderModeRef.current) return;
       currentLocationBlockRef.current = {
         blockId: location.blockId,
         blockIndex: location.blockIndex,
@@ -2561,6 +2572,9 @@ const BookReader = () => {
     : translationReadingMode;
   const isOriginalPdfActive =
     fileType === "pdf" && !isReaderMode && effectiveTranslationReadingMode === "original";
+  const isFlowPaneActive = isReaderMode || effectiveTranslationReadingMode !== "original";
+  const shouldKeepFlowPaneMounted =
+    (isFlowPaneActive || (fileType === "pdf" && flowViewMounted)) && Boolean(activeFileUrl);
   const showNativeReaderAd = nativeReaderAdsEnabled && nativeAdPage === displayPage;
   const footerVisible =
     showControls &&
@@ -3554,10 +3568,19 @@ const BookReader = () => {
             </div>
           )}
 
-          {/* Reader Mode — reflowable text extracted from the PDF, plus Translated / Bilingual modes. */}
-          {((isReaderMode || effectiveTranslationReadingMode !== "original") && activeFileUrl) && (
-            <>
-              {!reflowNoticeDismissed && showControls && activeReflowBook && activeReflowBook.blocks.length > 0 && (
+          {/* Reader Mode — reflowable text extracted from the PDF, plus Translated / Bilingual modes.
+              Kept mounted & warm once opened for PDF books so Flow <-> PDF switching is instant. */}
+          {shouldKeepFlowPaneMounted && (
+            <div
+              className={cn(
+                "w-full h-full flex flex-col min-h-0",
+                isFlowPaneActive
+                  ? "relative"
+                  : "pointer-events-none invisible absolute inset-0 -z-10",
+              )}
+              aria-hidden={!isFlowPaneActive}
+            >
+              {isFlowPaneActive && !reflowNoticeDismissed && showControls && activeReflowBook && activeReflowBook.blocks.length > 0 && (
                 <div className="shrink-0 flex justify-center pt-1.5 pb-1 px-3 z-20" onClick={(e) => e.stopPropagation()}>
                   <div
                     className="flex items-center gap-2 rounded-full border px-3 py-1 text-[11px] shadow-sm backdrop-blur-sm max-w-[92vw]"
@@ -3663,7 +3686,7 @@ const BookReader = () => {
                     }}
                     onTap={toggleControls}
                   />
-                ) : (isReaderMode || effectiveTranslationReadingMode === "translated") &&
+                ) : (isFlowPaneActive || (fileType === "pdf" && flowViewMounted)) &&
                   translatedReflowBook &&
                   translatedReflowBook.blocks.length > 0 ? (
                   <PaginatedReader
@@ -3780,13 +3803,13 @@ const BookReader = () => {
               </div>
 
               {/* Background extraction indicator — reading is never blocked. */}
-              {reflow.status === "extracting" && reflow.book && reflow.book.blocks.length > 0 && (
+              {isFlowPaneActive && reflow.status === "extracting" && reflow.book && reflow.book.blocks.length > 0 && (
                 <div className="pointer-events-none absolute right-3 top-3 z-30 flex items-center gap-2 rounded-full bg-black/65 px-3 py-1.5 text-[11px] font-medium text-white">
                   <Loader2 className="h-3 w-3 animate-spin" />
                   {reflow.stageLabel} {reflow.progress}%
                 </div>
               )}
-            </>
+            </div>
           )}
 
           {/* Original PDF Viewer — kept mounted & warm once opened so Flow -> PDF switching is instant */}
@@ -3804,7 +3827,7 @@ const BookReader = () => {
               }}
             >
               <PDFViewer
-                key={`${book.id}-${activeFileUrl}`}
+                key={book.id}
                 bookId={book.id}
                 url={activeFileUrl}
                 currentPage={currentPage}
