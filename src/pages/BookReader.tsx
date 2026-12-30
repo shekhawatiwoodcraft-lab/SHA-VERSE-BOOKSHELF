@@ -109,8 +109,6 @@ import { resolveReaderSyncUpdate } from "@/lib/realtime/cachePatchers";
 const MOBILE_PANEL_BOTTOM_OFFSET = "calc(112px + env(safe-area-inset-bottom))";
 const MOBILE_PANEL_MAX_HEIGHT = "calc(70vh - env(safe-area-inset-bottom))";
 
-const VIEW_MODE_KEY = "shaverse:reader-view-mode:v1";
-
 const getFileType = (url: string | null): UniversalBookFormat => detectBookFormat(url);
 
 
@@ -228,12 +226,10 @@ const BookReader = () => {
   const fileType = getFileType(activeFileUrl);
 
   /* ------------------------------- Reader Mode ------------------------------ */
-  // Reader Mode = reflowable text extracted from the PDF (default).
-  // Original PDF Mode = the fixed-layout page renderer.
-  const [viewMode, setViewMode] = useState<"reader" | "original">(() => {
-    if (typeof window === "undefined") return "reader";
-    return window.localStorage.getItem(VIEW_MODE_KEY) === "original" ? "original" : "reader";
-  });
+  // Original PDF Mode is ALWAYS the system default on every book open (including
+  // after closing/reopening the app or navigating between books). Users may freely
+  // switch to Flowing Text Mode during their reading session.
+  const [viewMode, setViewMode] = useState<"reader" | "original">("original");
   const [searchQuery, setSearchQuery] = useState("");
   const [showSearch, setShowSearch] = useState(false);
   const [jumpTo, setJumpTo] = useState<{ blockIndex: number; token: number } | null>(null);
@@ -460,13 +456,11 @@ const BookReader = () => {
     return map;
   }, [flowSourceBook]);
 
+  // Always reset to Original PDF Mode when opening a different book within the app.
   useEffect(() => {
-    try {
-      window.localStorage.setItem(VIEW_MODE_KEY, viewMode);
-    } catch {
-      /* ignore */
-    }
-  }, [viewMode]);
+    setViewMode("original");
+    setPdfExtractionArmed(false);
+  }, [bookId]);
 
   useEffect(() => {
     anchorRestoredRef.current = false;
@@ -2233,13 +2227,11 @@ const BookReader = () => {
       setTotalPages(savedTotalPages);
     }
 
+    // Preserve page/total/block progress restore, but do NOT override the system
+    // default PDF Mode when opening or reopening a book.
     const savedMode = (readingProgress as { reading_mode?: string }).reading_mode;
-    if (savedMode === "original" || savedMode === "reflow") {
-      setViewMode(savedMode === "original" ? "original" : "reader");
-    }
-
     if (savedPage && savedTotalPages) {
-      lastSavedProgressRef.current = `${savedPage}:${savedTotalPages}:${savedMode || "reader"}:${(readingProgress as { block_id?: string }).block_id || ""}`;
+      lastSavedProgressRef.current = `${savedPage}:${savedTotalPages}:${savedMode || "original"}:${(readingProgress as { block_id?: string }).block_id || ""}`;
     }
   }, [bookId, readingProgress]);
 
