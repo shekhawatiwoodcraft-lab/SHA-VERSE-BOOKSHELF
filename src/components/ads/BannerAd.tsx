@@ -9,6 +9,7 @@ import { useAdTargeting } from "@/hooks/useAdTargeting";
 import { recordAdImpression } from "@/lib/ads/adAnalytics";
 import type { AdPlacement } from "@/lib/ads/adTypes";
 import { cn } from "@/lib/utils";
+import { ADS_HIDDEN, USE_TEST_ADS } from "@/lib/ads/adConfig";
 import { isNative } from "@/lib/ads/nativeAdMob";
 
 interface BannerAdProps {
@@ -20,25 +21,21 @@ interface BannerAdProps {
   _forceShow?: boolean;
 }
 
-const BannerAd = ({ placement, className, dismissible = true, _forceShow = true }: BannerAdProps) => {
+const BannerAd = ({ placement, className, dismissible = true, _forceShow = USE_TEST_ADS }: BannerAdProps) => {
   const { user } = useAuth();
   const { registerImpression } = useAds();
   const { category } = useAdTargeting();
-  // 🧪 TEST MODE: _forceShow=true bypasses frequency control for testing
   const { shouldRender, adUnitId } = useAdFrequency(placement, category, _forceShow);
   const [closed, setClosed] = useState(false);
 
-  // (Debug logging removed — it ran on every render and spammed the console,
-  // wasting CPU and making the app feel laggy, especially in the Android WebView.)
-
   useEffect(() => {
-    if (!shouldRender || closed) return;
+    if (isNative() || ADS_HIDDEN || !shouldRender || closed) return;
     recordAdImpression(user?.id, placement, adUnitId, category);
     registerImpression(adUnitId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [shouldRender]);
 
-  if (!shouldRender || closed) return null;
+  if (ADS_HIDDEN || !shouldRender || closed) return null;
   // On native, real ads are served by the AdMob SDK banner — never show the web placeholder.
   if (isNative()) return null;
 

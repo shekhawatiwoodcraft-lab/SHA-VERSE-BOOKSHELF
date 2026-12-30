@@ -10,54 +10,87 @@
  */
 
 import { Capacitor } from '@capacitor/core';
-import { USE_TEST_ADS } from './adConfig';
+import { ADS_HIDDEN, USE_TEST_ADS } from './adConfig';
 
 export const isNative = (): boolean => Capacitor.isNativePlatform();
 
 let initialized = false;
+let initPromise: Promise<boolean> | null = null;
 
-export async function initAdMob(): Promise<void> {
-  if (!isNative() || initialized) return;
-  try {
-    const { AdMob } = await import('@capacitor-community/admob');
-    await AdMob.initialize({
-      initializeForTesting: USE_TEST_ADS,
-      testingDevices: [],
-    });
-    initialized = true;
-    // eslint-disable-next-line no-console
-    console.log('[AdMob] initialized', { testMode: USE_TEST_ADS });
-  } catch (err) {
-    // eslint-disable-next-line no-console
-    console.error('[AdMob] init failed', err);
-  }
+export async function initAdMob(): Promise<boolean> {
+  if (!isNative() || ADS_HIDDEN) return false;
+  if (initialized) return true;
+  if (initPromise) return initPromise;
+
+  initPromise = (async () => {
+    try {
+      const { AdMob } = await import('@capacitor-community/admob');
+      await AdMob.initialize({
+        initializeForTesting: USE_TEST_ADS,
+        testingDevices: [],
+      });
+      initialized = true;
+      if (USE_TEST_ADS) {
+        // eslint-disable-next-line no-console
+        console.log('[AdMob] initialized', { testMode: USE_TEST_ADS });
+      }
+      return true;
+    } catch (err) {
+      // Allow retry on subsequent ad requests after transient startup/network failure.
+      initPromise = null;
+      console.error('[AdMob] init failed', err);
+      return false;
+    }
+  })();
+
+  return initPromise;
 }
 
 /** Tracks how many mounted components currently want the sticky banner. */
 let bannerRefs = 0;
 let bannerVisible = false;
+let bannerShowingPromise: Promise<boolean> | null = null;
 
-export async function showBanner(adUnitId: string): Promise<void> {
-  if (!isNative()) return;
+export async function showBanner(adUnitId: string): Promise<boolean> {
+  if (!isNative() || ADS_HIDDEN || !adUnitId) return false;
   bannerRefs += 1;
-  if (bannerVisible) return;
-  try {
-    await initAdMob();
-    const { AdMob, BannerAdSize, BannerAdPosition } = await import('@capacitor-community/admob');
-    await AdMob.showBanner({
-      adId: adUnitId,
-      adSize: BannerAdSize.ADAPTIVE_BANNER,
-      position: BannerAdPosition.BOTTOM_CENTER,
-      margin: 0,
-      isTesting: USE_TEST_ADS,
-    });
-    bannerVisible = true;
-    // eslint-disable-next-line no-console
-    console.log('[AdMob] banner shown', adUnitId);
-  } catch (err) {
-    // eslint-disable-next-line no-console
-    console.error('[AdMob] showBanner failed', err);
-  }
+  if (bannerVisible) return true;
+  if (bannerShowingPromise) return bannerShowingPromise;
+
+  bannerShowingPromise = (async () => {
+    try {
+      const ready = await initAdMob();
+      if (!ready) return false;
+      // If every consumer unmounted while initializing, do not display a stale overlay.
+      if (bannerRefs <= 0) return false;
+
+      const { AdMob, BannerAdSize, BannerAdPosition } = await import('@capacitor-community/admob');
+      await AdMob.showBanner({
+        adId: adUnitId,
+        adSize: BannerAdSize.ADAPTIVE_BANNER,
+        position: BannerAdPosition.BOTTOM_CENTER,
+        margin: 0,
+        isTesting: USE_TEST_ADS,
+      });
+
+      if (bannerRefs <= 0) {
+        await AdMob.hideBanner().catch(() => {});
+        bannerVisible = false;
+        return false;
+      }
+
+      bannerVisible = true;
+      return true;
+    } catch (err) {
+      bannerVisible = false;
+      console.error('[AdMob] showBanner failed', err);
+      return false;
+    } finally {
+      bannerShowingPromise = null;
+    }
+  })();
+
+  return bannerShowingPromise;
 }
 
 /** Called on unmount — only removes the banner when no component needs it. */
@@ -69,9 +102,9 @@ export async function releaseBanner(): Promise<void> {
   await hideBanner();
 }
 
-
 export async function hideBanner(): Promise<void> {
   if (!isNative()) return;
+  bannerVisible = false;
   try {
     const { AdMob } = await import('@capacitor-community/admob');
     await AdMob.hideBanner();
@@ -80,8 +113,11 @@ export async function hideBanner(): Promise<void> {
   }
 }
 
+let isShowingRewarded = false;
+
 /** Show a rewarded video ad. Returns true if the user earned the reward. */
 export async function showRewarded(adUnitId: string): Promise<boolean> {
+  if (ADS_HIDDEN || !adUnitId) return false;
   if (!isNative()) {
     // Web has no verifiable rewarded-ad inventory. Only simulate in test mode
     // (dev flow). In production web, do NOT grant a reward — otherwise users
@@ -92,14 +128,19 @@ export async function showRewarded(adUnitId: string): Promise<boolean> {
     }
     return false;
   }
+  if (isShowingRewarded) return false;
+  isShowingRewarded = true;
   try {
+    const ready = await initAdMob();
+    if (!ready) return false;
     const { AdMob } = await import('@capacitor-community/admob');
     await AdMob.prepareRewardVideoAd({ adId: adUnitId, isTesting: USE_TEST_ADS });
     const result = await AdMob.showRewardVideoAd();
-    return !!result; // SDK resolves with reward info on success
+    return Boolean(result && (typeof result.amount !== 'number' || result.amount > 0));
   } catch (err) {
-    // eslint-disable-next-line no-console
     console.error('[AdMob] showRewarded failed', err);
     return false;
+  } finally {
+    isShowingRewarded = false;
   }
 }

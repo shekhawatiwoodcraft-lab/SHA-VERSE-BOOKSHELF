@@ -1,5 +1,5 @@
 import { supabase } from "@/integrations/supabase/client";
-import { AD_IDS } from "./adConfig";
+import { AD_IDS, USE_TEST_ADS } from "./adConfig";
 import type { AdPlacement, AdCategory } from "./adTypes";
 
 /**
@@ -96,8 +96,7 @@ export async function recordAdClick(
 ): Promise<void> {
   if (!userId) return;
   // 🚀 Click tracking placeholder - implement when ad_clicks table is ready
-  // For now, log to console in test mode
-  if (typeof window !== "undefined") {
+  if (typeof window !== "undefined" && USE_TEST_ADS) {
     // eslint-disable-next-line no-console
     console.log("[Ad Click]", { userId: userId.slice(0, 8) + "...", placement, adUnitId, category });
   }

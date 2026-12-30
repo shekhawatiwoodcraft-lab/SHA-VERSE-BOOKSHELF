@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { X } from "lucide-react";
 import TestAdBadge from "./TestAdBadge";
@@ -26,22 +26,32 @@ const StickyBannerAd = ({ placement, className }: StickyBannerAdProps) => {
   const { category } = useAdTargeting();
   const { shouldRender, adUnitId } = useAdFrequency(placement, category);
   const [closed, setClosed] = useState(false);
+  const recordedRef = useRef(false);
 
+  // Web placeholder impression tracking (skip when native SDK manages impressions below).
   useEffect(() => {
-    if (!shouldRender || closed) return;
+    if (isNative() || !shouldRender || closed || recordedRef.current) return;
+    recordedRef.current = true;
     recordAdImpression(user?.id, placement, adUnitId, category);
     registerImpression(adUnitId);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [shouldRender, closed, user?.id, placement, adUnitId, category, registerImpression]);
 
   // 📱 Native (Android/iOS): show the REAL AdMob adaptive banner overlay.
   useEffect(() => {
     if (!isNative() || !shouldRender || closed || !adUnitId) return;
-    showBanner(adUnitId);
+    let cancelled = false;
+    void showBanner(adUnitId).then((shown) => {
+      if (!cancelled && shown && !recordedRef.current) {
+        recordedRef.current = true;
+        void recordAdImpression(user?.id, placement, adUnitId, category);
+        registerImpression(adUnitId);
+      }
+    });
     return () => {
-      releaseBanner();
+      cancelled = true;
+      void releaseBanner();
     };
-  }, [shouldRender, closed, adUnitId]);
+  }, [shouldRender, closed, adUnitId, user?.id, placement, category, registerImpression]);
 
   if (!shouldRender || closed) return null;
 

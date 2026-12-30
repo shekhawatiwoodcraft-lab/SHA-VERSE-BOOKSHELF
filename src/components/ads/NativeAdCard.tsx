@@ -16,7 +16,7 @@ import { useAdTargeting } from "@/hooks/useAdTargeting";
 import { recordAdImpression } from "@/lib/ads/adAnalytics";
 import type { AdPlacement } from "@/lib/ads/adTypes";
 import { cn } from "@/lib/utils";
-import { ADS_HIDDEN } from "@/lib/ads/adConfig";
+import { ADS_HIDDEN, USE_TEST_ADS } from "@/lib/ads/adConfig";
 import { isNative } from "@/lib/ads/nativeAdMob";
 
 interface NativeAdCardProps {
@@ -55,32 +55,25 @@ const SAMPLE_ADS_BY_CATEGORY: Record<string, { title: string; brand: string; cta
 // 🧪 SIMPLE TEST AD - Always renders for debugging
 const TEST_SAMPLE = { title: "Test Ad - LearnHub", brand: "LearnHub", cta: "Start Free", desc: "Test ad description" };
 
-const NativeAdCard = ({ placement, className, compact, _forceShow = true }: NativeAdCardProps) => {
+const NativeAdCard = ({ placement, className, compact, _forceShow = USE_TEST_ADS }: NativeAdCardProps) => {
   const { user } = useAuth();
   const { registerImpression, hideAd } = useAds();
   const { category } = useAdTargeting();
-  // 🧪 TEST MODE: _forceShow=true bypasses frequency control for testing
   const { shouldRender, adUnitId } = useAdFrequency(placement, category, _forceShow);
   const [dismissed, setDismissed] = useState(false);
 
-  // (Debug logging removed — it ran on every render and spammed the console,
-  // wasting CPU and making the app feel laggy, especially in the Android WebView.)
-
-  // Pick a sample ad
   const pool = SAMPLE_ADS_BY_CATEGORY[category] ?? SAMPLE_ADS_BY_CATEGORY.general;
-  const sample = pool[Math.floor(Math.random() * pool.length)] || TEST_SAMPLE;
+  const [sample] = useState(() => pool[Math.floor(Math.random() * pool.length)] || TEST_SAMPLE);
+
+  const effectiveShouldRender = ADS_HIDDEN ? false : (_forceShow ? true : shouldRender);
 
   useEffect(() => {
-    if (!shouldRender || dismissed) return;
+    if (isNative() || !effectiveShouldRender || dismissed) return;
     recordAdImpression(user?.id, placement, adUnitId, category);
     registerImpression(adUnitId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [effectiveShouldRender]);
 
-  // 🧪 TEST MODE: Force render if _forceShow is true
-  // 🙈 GLOBAL SWITCH: ADS_HIDDEN overrides everything so no ad renders.
-  const effectiveShouldRender = ADS_HIDDEN ? false : (_forceShow ? true : shouldRender);
-  
   if (!effectiveShouldRender || dismissed) {
     return null;
   }

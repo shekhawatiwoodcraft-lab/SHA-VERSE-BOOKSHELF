@@ -15,7 +15,7 @@ import { useAdFrequency } from "@/hooks/useAdFrequency";
 import { useAdTargeting } from "@/hooks/useAdTargeting";
 import { recordAdImpression, recordAdClick } from "@/lib/ads/adAnalytics";
 import { cn } from "@/lib/utils";
-import { ADS_HIDDEN } from "@/lib/ads/adConfig";
+import { ADS_HIDDEN, USE_TEST_ADS } from "@/lib/ads/adConfig";
 import { isNative } from "@/lib/ads/nativeAdMob";
 
 /**
@@ -84,24 +84,23 @@ const BookReaderInlineAdInner = ({
   const { user } = useAuth();
   const { registerImpression, hideAd } = useAds();
   const { category } = useAdTargeting();
-  // Force-show in test mode so reader ads always render at the configured frequency
-  const placement = variant === "chapter_end" ? "bookshelf_reader_inline" : "bookshelf_reader_inline";
-  const { adUnitId } = useAdFrequency(placement, category, true);
+  const placement = "bookshelf_reader_inline" as const;
+  const { shouldRender, adUnitId } = useAdFrequency(placement, category, USE_TEST_ADS);
   const [dismissed, setDismissed] = useState(false);
 
   const pool =
     SAMPLE_ADS_BY_CATEGORY[category] ?? SAMPLE_ADS_BY_CATEGORY.general;
-  const sample = pool[Math.floor(Math.random() * pool.length)];
+  const [sample] = useState(() => pool[Math.floor(Math.random() * pool.length)]);
   const styles = THEME_STYLES[theme] ?? THEME_STYLES.light;
 
   useEffect(() => {
-    if (dismissed) return;
+    if (!shouldRender || dismissed) return;
     recordAdImpression(user?.id, placement, adUnitId, category);
     registerImpression(adUnitId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [shouldRender]);
 
-  if (dismissed) return null;
+  if (!shouldRender || dismissed) return null;
 
   const handleClick = () => {
     recordAdClick(user?.id, placement, adUnitId, category);

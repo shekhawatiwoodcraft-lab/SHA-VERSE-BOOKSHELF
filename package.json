@@ -16,6 +16,7 @@
     "optimize:books": "tsx scripts/batch-compress-books.ts"
   },
   "dependencies": {
+    "@capacitor-community/admob": "^7.2.0",
     "@capacitor/core": "^7.4.4",
     "@capgo/capacitor-social-login": "^7.20.0",
     "@google/genai": "^3.3.0",
@@ -26,7 +27,6 @@
     "zod": "^3.25.76"
   },
   "devDependencies": {
-    "@capacitor-community/admob": "^7.2.0",
     "@capacitor/android": "^7.4.4",
     "@capacitor/app": "^7",
     "@capacitor/cli": "^7.4.4",
