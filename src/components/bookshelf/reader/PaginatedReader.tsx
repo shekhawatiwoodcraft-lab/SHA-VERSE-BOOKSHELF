@@ -20,6 +20,7 @@ import { cn } from "@/lib/utils";
 import type { Block, Highlight, ImageBlock, InlineRun, ReflowBook } from "@/lib/reader/types";
 import { normalizeReaderText } from "@/lib/reader/sanitize";
 import { sanitizeAndFilterFlowingBlocks } from "@/lib/reader/extractHeuristics";
+import { isPredominantlyRtl } from "@/lib/reader/layoutEngine";
 
 import PagedFlow, { type PagedFlowHandle } from "@/components/bookshelf/reader/PagedFlow";
 import { resolvePageSwipeDelta, resolvePageTapDelta } from "@/lib/reader/paginationMath";
@@ -255,12 +256,31 @@ const TextOrRunsContent = ({
 };
 
 /**
- * Inline illustration — stays attached to its surrounding paragraphs in the
- * flow, keeps its aspect ratio, never overlaps text, lazily decoded.
+ * Inline visual element (photo, illustration, diagram, chart, figure).
+ * Preserves aspect ratio, prevents layout shift and overflow, displays captions
+ * and optional deduplicated OCR text found inside the visual, and degrades
+ * gracefully with an Original Page link if loading fails.
  */
-const ImageContent = ({ block }: { block: ImageBlock }) => {
+const ImageContent = ({
+  block,
+  settings,
+  onOpenOriginalPage,
+  bookLang,
+}: {
+  block: ImageBlock;
+  settings: ReaderSettings;
+  onOpenOriginalPage?: (page: number) => void;
+  bookLang?: string;
+}) => {
+  const theme = READER_THEMES[settings.theme];
   const [src, setSrc] = useState<string | null>(block.imageUrl ?? null);
+  const [loaded, setLoaded] = useState(false);
+  const [errored, setErrored] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+
   useEffect(() => {
+    setErrored(false);
+    setLoaded(false);
     if (block.blob) {
       const url = URL.createObjectURL(block.blob);
       setSrc(url);
@@ -271,29 +291,191 @@ const ImageContent = ({ block }: { block: ImageBlock }) => {
   }, [block.blob, block.imageUrl]);
 
   const ratio = block.width > 0 && block.height > 0 ? block.width / block.height : undefined;
+  const captionDir = block.caption && isPredominantlyRtl(block.caption) ? "rtl" : "ltr";
+  const ocrDir = block.ocrDir || (block.ocrText && isPredominantlyRtl(block.ocrText) ? "rtl" : "ltr");
+  const kindLabel =
+    block.visualKind === "diagram"
+      ? "Diagram"
+      : block.visualKind === "chart"
+        ? "Chart"
+        : block.visualKind === "table-image"
+          ? "Table"
+          : block.visualKind === "formula"
+            ? "Formula"
+            : block.visualKind === "figure"
+              ? "Figure"
+              : null;
 
   return (
     <figure
       data-block-id={block.id}
-      style={{ margin: "1.2em 0", textAlign: "center" }}
+      data-visual-kind={block.visualKind || "image"}
+      style={{
+        margin: "1.25em 0",
+        textAlign: "center",
+        maxWidth: "100%",
+      }}
     >
-      {src && (
-        <img
-          src={src}
-          alt={block.alt || ""}
-          decoding="async"
-          loading="lazy"
+      <div
+        style={{
+          position: "relative",
+          display: "inline-block",
+          maxWidth: "100%",
+          width: ratio && block.width > 0 ? `min(100%, ${Math.max(220, block.width)}px)` : "100%",
+          borderRadius: 8,
+          overflow: "hidden",
+          border: `1px solid ${theme.muted}26`,
+          backgroundColor: `${theme.muted}10`,
+        }}
+      >
+        {!loaded && !errored && (
+          <div
+            aria-hidden
+            style={{
+              width: "100%",
+              aspectRatio: ratio ? `${block.width} / ${block.height}` : "16 / 10",
+              maxHeight: "65vh",
+              background: `${theme.muted}18`,
+            }}
+          />
+        )}
+        {src && !errored && (
+          <img
+            src={src}
+            alt={block.caption || block.alt || `${kindLabel || "Illustration"} from page ${block.page}`}
+            decoding="async"
+            loading="lazy"
+            data-reader-toolbar
+            onClick={(e) => {
+              e.stopPropagation();
+              setExpanded((prev) => !prev);
+            }}
+            onLoad={() => setLoaded(true)}
+            onError={() => setErrored(true)}
+            style={{
+              display: loaded ? "block" : "none",
+              width: "100%",
+              maxWidth: "100%",
+              maxHeight: expanded ? "none" : "72vh",
+              height: "auto",
+              aspectRatio: ratio ? `${block.width} / ${block.height}` : undefined,
+              objectFit: "contain",
+              cursor: "zoom-in",
+              backgroundColor: settings.theme === "dark" || settings.theme === "black" ? "#ffffff" : "transparent",
+            }}
+          />
+        )}
+        {(errored || !src) && (
+          <div
+            style={{
+              padding: "16px 14px",
+              fontSize: `${Math.max(12, settings.fontSize * 0.78)}px`,
+              color: theme.muted,
+              textAlign: "center",
+            }}
+          >
+            <div>{kindLabel ? `${kindLabel} unavailable in Flow view.` : "Visual unavailable in Flow view."}</div>
+            {onOpenOriginalPage && (
+              <button
+                type="button"
+                data-reader-toolbar
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenOriginalPage(block.page);
+                }}
+                className="mt-1.5 text-xs underline opacity-85 hover:opacity-100"
+                style={{ color: theme.accent }}
+              >
+                View original page {block.page}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {block.caption && (
+        <figcaption
+          dir={captionDir}
+          lang={inferBlockLang(block.caption, bookLang)}
           style={{
-            display: "inline-block",
-            maxWidth: "100%",
-            maxHeight: "72vh",
-            width: "auto",
-            height: "auto",
-            aspectRatio: ratio ? `${block.width} / ${block.height}` : undefined,
-            objectFit: "contain",
-            borderRadius: 6,
+            marginTop: "0.45em",
+            fontSize: `${Math.max(12, settings.fontSize * 0.8)}px`,
+            lineHeight: 1.45,
+            color: theme.muted,
+            textAlign: "center",
+            overflowWrap: "break-word",
           }}
-        />
+        >
+          {normalizeReaderText(block.caption)}
+        </figcaption>
+      )}
+
+      <div
+        className="mt-1 flex flex-wrap items-center justify-center gap-x-3 gap-y-1"
+        style={{ fontSize: "11px", color: theme.muted }}
+      >
+        {kindLabel && !block.caption && (
+          <span className="opacity-75">
+            {kindLabel} · p.{block.page}
+          </span>
+        )}
+        {onOpenOriginalPage && !errored && (
+          <button
+            type="button"
+            data-reader-toolbar
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenOriginalPage(block.page);
+            }}
+            className="underline opacity-75 hover:opacity-100"
+            style={{ color: theme.accent }}
+          >
+            Original p.{block.page}
+          </button>
+        )}
+      </div>
+
+      {block.ocrText && (
+        <details
+          data-reader-toolbar
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            marginTop: "0.45em",
+            marginInline: "auto",
+            maxWidth: "min(100%, 42rem)",
+            textAlign: ocrDir === "rtl" ? "right" : "left",
+            border: `1px solid ${theme.muted}2e`,
+            borderRadius: 6,
+            padding: "4px 10px",
+            backgroundColor: `${theme.muted}0a`,
+            fontSize: `${Math.max(12, settings.fontSize * 0.8)}px`,
+            lineHeight: 1.5,
+          }}
+        >
+          <summary
+            data-reader-toolbar
+            style={{
+              cursor: "pointer",
+              color: theme.muted,
+              fontSize: "11.5px",
+              fontWeight: 500,
+              userSelect: "none",
+            }}
+          >
+            Text in image{typeof block.ocrConfidence === "number" ? ` (${Math.round(block.ocrConfidence * 100)}%)` : ""}
+          </summary>
+          <p
+            dir={ocrDir}
+            lang={inferBlockLang(block.ocrText, bookLang)}
+            style={{
+              margin: "6px 0 4px",
+              color: theme.text,
+              overflowWrap: "break-word",
+            }}
+          >
+            {normalizeReaderText(block.ocrText)}
+          </p>
+        </details>
       )}
     </figure>
   );
@@ -398,43 +580,93 @@ const BlockView = memo(
     }
 
     if (block.type === "image") {
-      return <ImageContent block={block} />;
+      return (
+        <ImageContent
+          block={block}
+          settings={settings}
+          onOpenOriginalPage={onOpenOriginalPage}
+          bookLang={bookLang}
+        />
+      );
     }
 
     if (block.type === "table") {
+      const headerRowCount = Math.max(0, Math.min(block.headerRows ?? 1, block.rows.length > 1 ? 1 : 0));
+      const headRows = block.rows.slice(0, headerRowCount);
+      const bodyRows = block.rows.slice(headerRowCount);
       return (
-        <div data-block-id={block.id} style={{ margin: "1em 0", overflowX: "auto" }}>
-          <table
-            style={{
-              borderCollapse: "collapse",
-              width: "100%",
-              tableLayout: "fixed",
-              fontSize: `${settings.fontSize * 0.84}px`,
-              lineHeight: 1.4,
-            }}
-          >
-            <tbody>
-              {block.rows.map((row, rIndex) => (
-                <tr key={rIndex}>
-                  {row.map((cell, cIndex) => (
-                    <td
-                      key={cIndex}
-                      lang={inferBlockLang(cell, bookLang)}
-                      style={{
-                        border: `1px solid ${theme.muted}44`,
-                        padding: "5px 8px",
-                        verticalAlign: "top",
-                        overflowWrap: "break-word",
-                        fontWeight: rIndex === 0 ? 600 : 400,
-                      }}
-                    >
-                      {normalizeReaderText(cell)}
-                    </td>
+        <figure data-block-id={block.id} style={{ margin: "1em 0", maxWidth: "100%" }}>
+          {block.caption && (
+            <figcaption
+              dir={isPredominantlyRtl(block.caption) ? "rtl" : "ltr"}
+              lang={inferBlockLang(block.caption, bookLang)}
+              style={{
+                marginBottom: "0.35em",
+                fontSize: `${Math.max(12, settings.fontSize * 0.8)}px`,
+                color: theme.muted,
+                fontWeight: 500,
+              }}
+            >
+              {normalizeReaderText(block.caption)}
+            </figcaption>
+          )}
+          <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", maxWidth: "100%" }}>
+            <table
+              dir={block.dir || "ltr"}
+              style={{
+                borderCollapse: "collapse",
+                width: "100%",
+                minWidth: "max-content",
+                fontSize: `${settings.fontSize * 0.84}px`,
+                lineHeight: 1.4,
+              }}
+            >
+              {headRows.length > 0 && (
+                <thead>
+                  {headRows.map((row, rIndex) => (
+                    <tr key={`h-${rIndex}`} style={{ backgroundColor: `${theme.muted}14` }}>
+                      {row.map((cell, cIndex) => (
+                        <th
+                          key={cIndex}
+                          lang={inferBlockLang(cell, bookLang)}
+                          style={{
+                            border: `1px solid ${theme.muted}44`,
+                            padding: "6px 10px",
+                            verticalAlign: "top",
+                            textAlign: block.dir === "rtl" ? "right" : "left",
+                            fontWeight: 600,
+                          }}
+                        >
+                          {normalizeReaderText(cell)}
+                        </th>
+                      ))}
+                    </tr>
                   ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                </thead>
+              )}
+              <tbody>
+                {bodyRows.map((row, rIndex) => (
+                  <tr key={rIndex}>
+                    {row.map((cell, cIndex) => (
+                      <td
+                        key={cIndex}
+                        lang={inferBlockLang(cell, bookLang)}
+                        style={{
+                          border: `1px solid ${theme.muted}44`,
+                          padding: "5px 10px",
+                          verticalAlign: "top",
+                          overflowWrap: "break-word",
+                          fontWeight: 400,
+                        }}
+                      >
+                        {normalizeReaderText(cell)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
           {onOpenOriginalPage && (
             <div className="mt-1 flex justify-end">
               <button
@@ -451,7 +683,7 @@ const BlockView = memo(
               </button>
             </div>
           )}
-        </div>
+        </figure>
       );
     }
 

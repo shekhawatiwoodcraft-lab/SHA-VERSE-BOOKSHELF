@@ -188,4 +188,89 @@ describe("PaginatedReader content integrity", () => {
     });
     expect(openedPage).toBe(2);
   });
+
+  it("renders diagram captions, deduplicated OCR text disclosure, fallback links, and captioned RTL tables", () => {
+    let openedPage: number | null = null;
+    const book: ReflowBook = {
+      version: 12,
+      bookId: "visual-flow",
+      meta: { totalPages: 3, scanned: false, dir: "ltr", title: "Visual Book" },
+      blocks: [
+        {
+          id: "fig1",
+          page: 2,
+          type: "image",
+          visualKind: "diagram",
+          imageUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2d8AAAAASUVORK5CYII=",
+          width: 400,
+          height: 250,
+          alt: "Diagram 1: Heart valves",
+          caption: "Diagram 1: Heart valves",
+          ocrText: "Left Ventricle Right Atrium Aorta",
+          ocrDir: "ltr",
+          ocrConfidence: 0.91,
+        },
+        {
+          id: "missing1",
+          page: 3,
+          type: "image",
+          visualKind: "chart",
+          width: 320,
+          height: 180,
+          alt: "Chart 2: Growth",
+        },
+        {
+          id: "tbl1",
+          page: 3,
+          type: "table",
+          caption: "جدول 1: نتائج",
+          dir: "rtl",
+          headerRows: 1,
+          rows: [
+            ["سال", "مقدار"],
+            ["2025", "120"],
+          ],
+        },
+      ],
+      chapters: [],
+    };
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    act(() => {
+      root = createRoot(container!);
+    });
+    act(() => {
+      root!.render(
+        <PaginatedReader
+          book={book}
+          settings={{ ...DEFAULT_READER_SETTINGS, theme: "dark" }}
+          highlights={[]}
+          onOpenOriginalPage={(p) => {
+            openedPage = p;
+          }}
+        />,
+      );
+    });
+
+    const fig = container.querySelector('[data-block-id="fig1"]')!;
+    expect(fig.getAttribute("data-visual-kind")).toBe("diagram");
+    expect(fig.querySelector("figcaption")?.textContent).toContain("Diagram 1: Heart valves");
+    expect(fig.querySelector("summary")?.textContent).toContain("Text in image (91%)");
+    expect(fig.querySelector("details p")?.textContent).toBe("Left Ventricle Right Atrium Aorta");
+
+    const missing = container.querySelector('[data-block-id="missing1"]')!;
+    expect(missing.textContent).toContain("Chart unavailable in Flow view.");
+    const viewBtn = missing.querySelector("button") as HTMLButtonElement | null;
+    act(() => {
+      viewBtn?.click();
+    });
+    expect(openedPage).toBe(3);
+
+    const tbl = container.querySelector('[data-block-id="tbl1"]')!;
+    expect(tbl.querySelector("figcaption")?.textContent).toContain("جدول 1");
+    expect(tbl.querySelector("table")?.getAttribute("dir")).toBe("rtl");
+    expect(tbl.querySelector("thead th")?.textContent).toBe("سال");
+    expect(tbl.querySelector("tbody td")?.textContent).toBe("2025");
+  });
 });

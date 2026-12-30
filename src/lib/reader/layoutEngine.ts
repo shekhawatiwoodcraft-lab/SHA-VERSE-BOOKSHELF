@@ -1390,11 +1390,16 @@ export function linesToBlocks(
       flush(group);
       flushList();
       group = [];
+      const tableLines = lines.slice(i, i + table.consumed);
+      const tableText = table.rows.flat().join(" ");
       blocks.push({
         id: nextId(),
         page,
         type: "table",
         rows: table.rows,
+        dir: isPredominantlyRtl(tableText) ? "rtl" : "ltr",
+        headerRows: table.rows.length > 1 ? 1 : 0,
+        bbox: computeGroupBbox(tableLines),
         confidence: 1,
         sourceType: "digital",
         ocrEngine: "pdfjs-layout",

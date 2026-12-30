@@ -19,6 +19,7 @@ import {
   startPdfProcessingJob,
 } from "@/lib/reader/pdfEngineClient";
 import {
+  FLOW_ALGORITHM_VERSION,
   REFLOW_MODEL_VERSION,
   type Block,
   type ExtractionQualityReport,
@@ -257,15 +258,26 @@ export function useReflowBook({
                 blocks = loadedChapters.flatMap((c) => c?.blocks ?? []);
               }
               if (blocks.length > 0) {
-                const hydrated = manifestToReflowBook(
-                  doc.manifest,
-                  blocks,
-                  latestMetaRef.current.title,
-                  latestMetaRef.current.author,
+                const remoteAlgo = doc.manifest.qualityReport?.algorithmVersion;
+                const remoteHasImagePages = Boolean(
+                  doc.manifest.qualityReport?.pageClassifications?.some((pc) => pc.hasImages),
                 );
-                void saveCachedBook(hydrated, current.sourceIdentity);
-                setState(makeReadyState(hydrated, true, "remote", doc.manifest.versionNumber));
-                return;
+                const returnedAnyImageBlock = blocks.some((b) => b.type === "image");
+                const isStaleTextOnlyRemote =
+                  (remoteAlgo && remoteAlgo !== FLOW_ALGORITHM_VERSION) ||
+                  (remoteHasImagePages && !returnedAnyImageBlock);
+
+                if (!isStaleTextOnlyRemote) {
+                  const hydrated = manifestToReflowBook(
+                    doc.manifest,
+                    blocks,
+                    latestMetaRef.current.title,
+                    latestMetaRef.current.author,
+                  );
+                  void saveCachedBook(hydrated, current.sourceIdentity);
+                  setState(makeReadyState(hydrated, true, "remote", doc.manifest.versionNumber));
+                  return;
+                }
               }
             }
           }

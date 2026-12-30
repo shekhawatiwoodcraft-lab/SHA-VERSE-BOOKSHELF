@@ -67,6 +67,18 @@ export interface ListBlock extends BlockBase {
   dir: Direction;
 }
 
+export type ImageVisualKind =
+  | "image"
+  | "figure"
+  | "diagram"
+  | "chart"
+  | "table-image"
+  | "formula"
+  | "scanned-page"
+  | "annotation";
+
+export type ImageRenderMode = "extracted-xobject" | "rendered-region" | "rendered-page";
+
 export interface ImageBlock extends BlockBase {
   type: "image";
   blob?: Blob;
@@ -76,6 +88,22 @@ export interface ImageBlock extends BlockBase {
   height: number;
   alt: string;
   caption?: string;
+  /** Semantic classification of this visual element (photo, diagram, chart, scanned page, etc.). */
+  visualKind?: ImageVisualKind;
+  /** Detected figure/chart/table label (e.g. "Figure 1", "Diagram 2", "चित्र 1"). */
+  figureLabel?: string;
+  /** Distinct OCR text recognized inside this image/diagram (deduplicated against page text). */
+  ocrText?: string;
+  /** Reading direction of `ocrText`. */
+  ocrDir?: Direction;
+  /** OCR confidence in [0, 1] for `ocrText`. */
+  ocrConfidence?: number;
+  /** Content fingerprint / resource key used to reuse repeated images without duplication. */
+  resourceKey?: string;
+  /** Whether the visual was extracted as a raw XObject, cropped PDF region, or full page fallback. */
+  renderMode?: ImageRenderMode;
+  /** Optional explanation when a visual region or full page fallback was used. */
+  fallbackReason?: string;
   /**
    * True for a rasterised original page (scanned book, broken font mapping,
    * unreadable scan). Rendered fitted to viewport without distortion.
@@ -87,6 +115,8 @@ export interface TableBlock extends BlockBase {
   type: "table";
   rows: string[][];
   caption?: string;
+  dir?: Direction;
+  headerRows?: number;
 }
 
 export interface PageBreakBlock extends BlockBase {
@@ -275,4 +305,4 @@ export interface Highlight {
 
 export const REFLOW_MODEL_VERSION = 12;
 export const SEMANTIC_SCHEMA_VERSION = 1;
-export const FLOW_ALGORITHM_VERSION = "flow-v2.2.0";
+export const FLOW_ALGORITHM_VERSION = "flow-v2.3.0";

@@ -249,9 +249,10 @@ export function shouldSkipExtractedPageImage({
     return true;
   }
 
-  // Full-page or near-full-page image behind extracted digital text
-  if (paintedAreaRatio >= 0.45) return true;
-  if (paintedWidth >= safePageW * 0.72 && paintedHeight >= safePageH * 0.62) return true;
+  // Full-page or near-full-page background scan behind extracted digital text
+  // (0.72 keeps genuine large textbook diagrams & charts covering 45%–70% of a page)
+  if (paintedAreaRatio >= 0.72) return true;
+  if (paintedWidth >= safePageW * 0.78 && paintedHeight >= safePageH * 0.72) return true;
 
   // Fallback when CTM transform was unavailable/identity while raw image matches page scan proportions
   if (
