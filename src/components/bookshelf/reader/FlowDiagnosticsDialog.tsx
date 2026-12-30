@@ -141,11 +141,16 @@ export default function FlowDiagnosticsDialog({
               style={{ borderColor: theme.border, backgroundColor: theme.bg }}
             >
               <div className="text-sm font-bold">
-                {diagnostics.stats.retentionPercent !== null
-                  ? `${diagnostics.stats.retentionPercent}%`
-                  : "—"}
+                {diagnostics.stats.retentionBasis === "unavailable" ||
+                diagnostics.stats.retentionPercent === null
+                  ? "N/A"
+                  : diagnostics.stats.retentionBasis === "estimated"
+                    ? `~${diagnostics.stats.retentionPercent}%`
+                    : `${diagnostics.stats.retentionPercent}%`}
               </div>
-              <div className="text-[10px] opacity-70">Text Kept</div>
+              <div className="text-[10px] opacity-70">
+                {diagnostics.stats.retentionBasis === "unavailable" ? "Source Check" : "Text Kept"}
+              </div>
             </div>
           </div>
 

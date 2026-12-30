@@ -45,6 +45,7 @@ export interface BookReadingDiagnostics {
     ocrPages: number;
     imageFallbackPages: number;
     retentionPercent: number | null;
+    retentionBasis: "exact" | "estimated" | "unavailable";
     avgConfidencePercent: number | null;
   };
 }
@@ -175,6 +176,7 @@ export function diagnoseBookReadingQuality(book: ReflowBook): BookReadingDiagnos
     }
 
     if (
+      integrity.retentionBasis !== "unavailable" &&
       integrity.rawCharCount >= 200 &&
       integrity.retentionRatio < 0.65 &&
       digitalPages > 0
@@ -259,9 +261,16 @@ export function diagnoseBookReadingQuality(book: ReflowBook): BookReadingDiagnos
     summary = "Clean digital text extraction with original words preserved.";
   }
 
+  const rawRetentionBasis: "exact" | "estimated" | "unavailable" =
+    !integrity || integrity.retentionBasis === "unavailable" || integrity.rawCharCount <= 0
+      ? "unavailable"
+      : ocrPages > 0 || imageFallbackPages > 0
+        ? "estimated"
+        : integrity.retentionBasis ?? "exact";
+
   const retentionPercent =
-    integrity && integrity.rawCharCount > 0
-      ? Math.round(Math.min(1.5, integrity.retentionRatio) * 100)
+    rawRetentionBasis !== "unavailable" && integrity
+      ? Math.round(Math.min(1, Math.max(0, integrity.retentionRatio)) * 100)
       : null;
   const avgConfidencePercent =
     typeof report?.avgConfidence === "number"
@@ -283,6 +292,7 @@ export function diagnoseBookReadingQuality(book: ReflowBook): BookReadingDiagnos
       ocrPages,
       imageFallbackPages,
       retentionPercent,
+      retentionBasis: rawRetentionBasis,
       avgConfidencePercent,
     },
   };

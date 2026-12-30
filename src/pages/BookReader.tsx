@@ -22,6 +22,10 @@ import {
   useReaderSettings,
 } from "@/lib/reader/settings";
 import { loadAnchor, saveAnchor } from "@/lib/reader/cache";
+import {
+  invalidatePdfSessionForBook,
+  resolveNearestBlockIndexForPage,
+} from "@/lib/reader/pdfSession";
 import { computeReaderViewportInsets, getDefaultPdfFitMode } from "@/lib/reader/pdfLayout";
 import { hasPaginationChanged } from "@/lib/reader/scrollPerf";
 import {
@@ -277,11 +281,29 @@ const BookReader = () => {
   const isFlowOnlyBook = isFlowOnlyFormat(fileType);
   const isReaderMode = (fileType === "pdf" && viewMode === "reader") || isFlowOnlyBook;
   const [pdfExtractionArmed, setPdfExtractionArmed] = useState(fileType === "pdf" && viewMode === "reader");
+  // Mount PDFViewer lazily on first Original PDF visit and KEEP IT WARM across Flow <-> PDF switches
+  // so returning to Original PDF Mode blits the cached canvas in <5ms with zero re-download or remount.
+  const [pdfViewerMounted, setPdfViewerMounted] = useState(
+    fileType === "pdf" && viewMode === "original",
+  );
   useEffect(() => {
     if ((fileType === "pdf" && viewMode === "reader") || aiExtractionRequested) {
       setPdfExtractionArmed(true);
     }
+    if (fileType === "pdf" && viewMode === "original") {
+      setPdfViewerMounted(true);
+    }
   }, [fileType, viewMode, aiExtractionRequested]);
+
+  // If the book's PDF file URL changes (e.g. updated edition accepted), discard stale cached PDF sessions.
+  const lastPdfUrlRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (fileType !== "pdf" || !bookId || !activeFileUrl) return;
+    if (lastPdfUrlRef.current && lastPdfUrlRef.current !== activeFileUrl) {
+      invalidatePdfSessionForBook(bookId, activeFileUrl);
+    }
+    lastPdfUrlRef.current = activeFileUrl;
+  }, [fileType, bookId, activeFileUrl]);
 
   // Load DOCX / TXT / Markdown / HTML books cleanly into the shared Flow Reader
   useEffect(() => {
@@ -428,14 +450,15 @@ const BookReader = () => {
   const { highlights, addHighlight, removeHighlight, updateHighlight } =
     useReaderHighlights(bookId);
 
-  // page -> first block index, for page/bookmark navigation inside Reader Mode.
+  // page -> first block index, for page/bookmark navigation inside Reader Mode (PDF + DOCX/TXT/MD/HTML).
+  const flowSourceBook = isFlowOnlyBook ? universalReflowBook : reflow.book;
   const pageStartIndex = useMemo(() => {
     const map = new Map<number, number>();
-    reflow.book?.blocks.forEach((block, index) => {
+    flowSourceBook?.blocks.forEach((block, index) => {
       if (!map.has(block.page)) map.set(block.page, index);
     });
     return map;
-  }, [reflow.book]);
+  }, [flowSourceBook]);
 
   useEffect(() => {
     try {
@@ -467,8 +490,12 @@ const BookReader = () => {
   }, [nativeReaderAdsEnabled, observedDisplayPage]);
 
   useEffect(() => {
-    if (isReaderMode && reflow.totalPages > 0) setTotalPages(reflow.totalPages);
-  }, [isReaderMode, reflow.totalPages]);
+    if (!isReaderMode) return;
+    const targetTotal = isFlowOnlyBook
+      ? universalReflowBook?.meta.totalPages ?? 0
+      : reflow.totalPages;
+    if (targetTotal > 0) setTotalPages(targetTotal);
+  }, [isReaderMode, isFlowOnlyBook, universalReflowBook?.meta.totalPages, reflow.totalPages]);
 
   const jumpToBlock = useCallback((blockIndex: number) => {
     jumpTokenRef.current += 1;
@@ -478,33 +505,41 @@ const BookReader = () => {
   const switchReadingViewMode = useCallback(
     (targetMode: "reader" | "original", explicitPage?: number) => {
       if (targetMode === "original") {
+        if (isFlowOnlyBook) return;
         const targetPage = explicitPage ?? (isReaderMode ? readerPagination.page : currentPage);
         if (targetPage >= 1) setCurrentPage(targetPage);
+        setPdfViewerMounted(true);
         setTranslationReadingMode("original");
         setViewMode("original");
         return;
       }
       const sourcePage = explicitPage ?? currentPage;
+      if (fileType === "pdf") {
+        setPdfExtractionArmed(true);
+      }
       setViewMode("reader");
-      const blocks = reflow.book?.blocks;
+      const blocks = flowSourceBook?.blocks;
       if (blocks?.length && sourcePage >= 1) {
-        let idx = pageStartIndex.get(sourcePage);
-        if (idx === undefined) {
-          for (let p = sourcePage; p >= 1; p--) {
-            idx = pageStartIndex.get(p);
-            if (idx !== undefined) break;
-          }
-        }
-        if (idx !== undefined) jumpToBlock(idx);
+        const idx = resolveNearestBlockIndexForPage(blocks, pageStartIndex, sourcePage);
+        if (idx >= 0) jumpToBlock(idx);
       }
     },
-    [isReaderMode, readerPagination.page, currentPage, reflow.book, pageStartIndex, jumpToBlock],
+    [
+      isFlowOnlyBook,
+      fileType,
+      isReaderMode,
+      readerPagination.page,
+      currentPage,
+      flowSourceBook,
+      pageStartIndex,
+      jumpToBlock,
+    ],
   );
 
-  // Restore the saved reading anchor once enough of the book is available.
+  // Restore the saved reading anchor once enough of the book is available (PDF + Flow-only formats).
   useEffect(() => {
     if (!isReaderMode || !bookId || anchorRestoredRef.current) return;
-    const blocks = reflow.book?.blocks;
+    const blocks = flowSourceBook?.blocks;
     if (!blocks?.length) return;
 
     anchorRestoredRef.current = true;
@@ -518,7 +553,7 @@ const BookReader = () => {
       const index = bySnippet >= 0 ? bySnippet : pageStartIndex.get(anchor.page) ?? -1;
       if (index >= 0) jumpToBlock(index);
     });
-  }, [isReaderMode, bookId, reflow.book, pageStartIndex, jumpToBlock]);
+  }, [isReaderMode, bookId, flowSourceBook, pageStartIndex, jumpToBlock]);
 
   const pendingAnchorRef = useRef<{ bookId: string; anchor: ReadingAnchor } | null>(null);
   const saveAnchorTimerRef = useRef<number | null>(null);
@@ -634,8 +669,26 @@ const BookReader = () => {
         setEpubExtracting(false);
       }
     }
+    if (isFlowOnlyBook && activeFileUrl && bookId) {
+      if (universalReflowBook && universalReflowBook.blocks.length > 0) return universalReflowBook;
+      setUniversalExtracting(true);
+      try {
+        const converted = await extractUniversalReflow({
+          bookId,
+          url: activeFileUrl,
+          format: fileType,
+          title: book?.title,
+          author: book?.author ?? undefined,
+          language: book?.language ?? undefined,
+        });
+        setUniversalReflowBook(converted);
+        return converted;
+      } finally {
+        setUniversalExtracting(false);
+      }
+    }
     return null;
-  }, [fileType, aiExtractionRequested, pdfExtractionArmed, hasTextBlocks, activeFileUrl, book?.title, book?.author, bookId, epubReflowBook]);
+  }, [fileType, isFlowOnlyBook, universalReflowBook, aiExtractionRequested, pdfExtractionArmed, hasTextBlocks, activeFileUrl, book?.title, book?.author, book?.language, bookId, epubReflowBook]);
 
   // Load saved detected language and cached translation for current (bookId, targetLanguage, quality)
   useEffect(() => {
@@ -2345,7 +2398,23 @@ const BookReader = () => {
 
   const handleEpubTocExtracted = useCallback((toc: TocItem[]) => {
     setEpubToc(toc);
-  }, []);
+    // Warm up structured EPUB extraction in background so the Quality Badge appears
+    // during normal EPUB reading without delaying EPUBViewer initial render.
+    if (fileType === "epub" && activeFileUrl && bookId && !epubReflowBook && !epubExtracting) {
+      setEpubExtracting(true);
+      void extractEpubReflow({
+        bookId,
+        url: activeFileUrl,
+        title: book?.title,
+        author: book?.author ?? undefined,
+      })
+        .then((extracted) => setEpubReflowBook(extracted))
+        .catch(() => {
+          /* non-fatal background diagnostic warmup */
+        })
+        .finally(() => setEpubExtracting(false));
+    }
+  }, [fileType, activeFileUrl, bookId, epubReflowBook, epubExtracting, book?.title, book?.author]);
 
   const handleEpubLocationChange = useCallback((cfi: string, page: number, total: number, href?: string) => {
     setEpubCfi(cfi);
@@ -2498,6 +2567,8 @@ const BookReader = () => {
   const effectiveTranslationReadingMode: TranslationReadingMode = READER_AUDIO_TRANSLATION_HIDDEN
     ? "original"
     : translationReadingMode;
+  const isOriginalPdfActive =
+    fileType === "pdf" && !isReaderMode && effectiveTranslationReadingMode === "original";
   const showNativeReaderAd = nativeReaderAdsEnabled && nativeAdPage === displayPage;
   const footerVisible =
     showControls &&
@@ -2968,7 +3039,7 @@ const BookReader = () => {
                     </div>
 
                     {/* Display Mode (Flow / Original) & More Tools (Translation / Audio Reader) — zero icons */}
-                    {(fileType === "pdf" || fileType === "epub") && (
+                    {(fileType === "pdf" || fileType === "epub" || isFlowOnlyBook) && (
                       <>
                         <Separator />
                         <div className="space-y-4">
@@ -3003,7 +3074,9 @@ const BookReader = () => {
                               </div>
                             ) : (
                               <div className="rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-                                Flow (EPUB Adaptive Reading active)
+                                {fileType === "epub"
+                                  ? "Flow (EPUB Adaptive Reading active)"
+                                  : `Flow (${fileType.toUpperCase()} Adaptive Reading active)`}
                               </div>
                             )}
                           </div>
@@ -3044,13 +3117,16 @@ const BookReader = () => {
 
               {!READER_AUDIO_TRANSLATION_HIDDEN && activeSettingsTab === "translation" && (
                 <div className="mx-auto max-w-2xl">
-                  {fileType === "pdf" || fileType === "epub" ? (
+                  {fileType === "pdf" || fileType === "epub" || isFlowOnlyBook ? (
                     <>
-                      {!activeReflowBook && (reflow.status === "extracting" || epubExtracting) && (
+                      {!activeReflowBook &&
+                        (reflow.status === "extracting" || epubExtracting || universalExtracting) && (
                         <div className="mb-3 rounded-lg border border-border/70 bg-muted/40 px-3 py-2 text-xs">
                           {epubExtracting
                             ? "Preparing EPUB chapters for translation..."
-                            : `Preparing book text (${reflow.progress}%)...`}
+                            : universalExtracting
+                              ? `Preparing ${fileType.toUpperCase()} book text for translation...`
+                              : `Preparing book text (${reflow.progress}%)...`}
                         </div>
                       )}
                       <TranslationPanel
@@ -3115,8 +3191,12 @@ const BookReader = () => {
                 <div className="mx-auto max-w-2xl">
                   <AudioSettingsPanel
                     bookId={book.id}
-                    hasReadableFile={(fileType === "pdf" || fileType === "epub") && !!activeFileUrl}
-                    isPreparingBookText={reflow.status === "extracting" || epubExtracting}
+                    hasReadableFile={
+                      (fileType === "pdf" || fileType === "epub" || isFlowOnlyBook) && !!activeFileUrl
+                    }
+                    isPreparingBookText={
+                      reflow.status === "extracting" || epubExtracting || universalExtracting
+                    }
                     preparingProgress={reflow.progress}
                     isPreparingTranslation={isPreparingTranslationForAudio}
                     hasTextReady={!!activeReflowBook && activeReflowBook.blocks.length > 0}
@@ -3551,22 +3631,6 @@ const BookReader = () => {
                 </div>
               )}
 
-              {readingDiagnostics && (
-                <FlowDiagnosticsDialog
-                  open={showFlowDiagnostics}
-                  diagnostics={readingDiagnostics}
-                  isPdf={fileType === "pdf"}
-                  theme={activeThemePalette}
-                  onClose={() => setShowFlowDiagnostics(false)}
-                  onOpenOriginalPage={
-                    fileType === "pdf"
-                      ? (p) => switchReadingViewMode("original", p)
-                      : undefined
-                  }
-                  onReprocess={fileType === "pdf" ? () => reflow.reprocess() : undefined}
-                />
-              )}
-
               <div className="relative flex-1 min-h-0 w-full">
                 {(effectiveTranslationReadingMode === "side_by_side" ||
                   effectiveTranslationReadingMode === "paragraph_by_paragraph") &&
@@ -3733,16 +3797,23 @@ const BookReader = () => {
             </>
           )}
 
-          {/* Original PDF Viewer — single scrollport owned by PDFViewer */}
-          {fileType === "pdf" && !isReaderMode && effectiveTranslationReadingMode === "original" && activeFileUrl && (
+          {/* Original PDF Viewer — kept mounted & warm once opened so Flow -> PDF switching is instant */}
+          {fileType === "pdf" && (pdfViewerMounted || isOriginalPdfActive) && activeFileUrl && (
             <div
-              className="w-full h-full overflow-hidden"
+              className={cn(
+                "w-full h-full overflow-hidden",
+                isOriginalPdfActive
+                  ? "relative"
+                  : "pointer-events-none invisible absolute inset-0 -z-10",
+              )}
+              aria-hidden={!isOriginalPdfActive}
               style={{
                 backgroundColor: activeThemePalette.bg,
               }}
             >
               <PDFViewer
                 key={`${book.id}-${activeFileUrl}`}
+                bookId={book.id}
                 url={activeFileUrl}
                 currentPage={currentPage}
                 onPageChange={setCurrentPage}
@@ -3756,6 +3827,7 @@ const BookReader = () => {
                 warmth={readerSettings.warmth}
                 isDarkMode={isDarkReaderTheme(readerSettings.theme)}
                 scale={scale}
+                active={isOriginalPdfActive}
                 className="w-full h-full"
               />
             </div>
@@ -3765,28 +3837,76 @@ const BookReader = () => {
           {fileType === "epub" && effectiveTranslationReadingMode === "original" && activeFileUrl && (
             <div
               ref={epubRef}
-              className="w-full h-full block [&>div]:!h-full [&>div]:!min-h-[unset] [&_iframe]:!h-full"
+              className="relative w-full h-full flex flex-col [&>div.epub-shell]:!flex-1 [&>div.epub-shell]:!min-h-0 [&_iframe]:!h-full"
               style={{ backgroundColor: activeThemePalette.bg }}
             >
-              <EPUBViewer
-                key={`${book.id}-${activeFileUrl}`}
-                url={activeFileUrl}
-                initialCfi={epubCfi}
-                onLocationChange={handleEpubLocationChange}
-                onTocExtracted={handleEpubTocExtracted}
-                onParagraphAudio={
-                  READER_AUDIO_TRANSLATION_HIDDEN
-                    ? undefined
-                    : (text) => void handleEpubParagraphAudio(text)
-                }
-                onParagraphTranslate={
-                  READER_AUDIO_TRANSLATION_HIDDEN ? undefined : handleEpubParagraphTranslate
-                }
-                onTap={toggleControls}
-                settings={readerSettings}
-                className="!h-full !min-h-0 w-full"
-              />
+              {!reflowNoticeDismissed && showControls && readingDiagnostics && (
+                <div className="shrink-0 flex justify-center pt-1.5 pb-1 px-3 z-20" onClick={(e) => e.stopPropagation()}>
+                  <div
+                    className="flex items-center gap-2 rounded-full border px-3 py-1 text-[11px] shadow-sm backdrop-blur-sm max-w-[92vw]"
+                    style={{
+                      backgroundColor: activeThemePalette.chromeBg,
+                      borderColor: activeThemePalette.border,
+                      color: activeThemePalette.text,
+                    }}
+                  >
+                    <span className="truncate opacity-85">{readingDiagnostics.badgeLabel}</span>
+                    <button
+                      type="button"
+                      className="font-semibold underline shrink-0 opacity-90 hover:opacity-100"
+                      onClick={() => setShowFlowDiagnostics(true)}
+                    >
+                      Details
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Dismiss quality badge"
+                      className="opacity-65 hover:opacity-100 shrink-0"
+                      onClick={() => setReflowNoticeDismissed(true)}
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                </div>
+              )}
+              <div className="epub-shell w-full flex-1 min-h-0">
+                <EPUBViewer
+                  key={`${book.id}-${activeFileUrl}`}
+                  url={activeFileUrl}
+                  initialCfi={epubCfi}
+                  onLocationChange={handleEpubLocationChange}
+                  onTocExtracted={handleEpubTocExtracted}
+                  onParagraphAudio={
+                    READER_AUDIO_TRANSLATION_HIDDEN
+                      ? undefined
+                      : (text) => void handleEpubParagraphAudio(text)
+                  }
+                  onParagraphTranslate={
+                    READER_AUDIO_TRANSLATION_HIDDEN ? undefined : handleEpubParagraphTranslate
+                  }
+                  onTap={toggleControls}
+                  settings={readerSettings}
+                  className="!h-full !min-h-0 w-full"
+                />
+              </div>
             </div>
+          )}
+
+          {/* Shared quality diagnostics dialog for Flow Mode, Universal formats, and EPUB reading */}
+          {readingDiagnostics && (
+            <FlowDiagnosticsDialog
+              open={showFlowDiagnostics}
+              diagnostics={readingDiagnostics}
+              isPdf={fileType === "pdf"}
+              theme={activeThemePalette}
+              onClose={() => setShowFlowDiagnostics(false)}
+              onOpenOriginalPage={
+                fileType === "pdf"
+                  ? (p) => switchReadingViewMode("original", p)
+                  : undefined
+              }
+              onReprocess={fileType === "pdf" ? () => reflow.reprocess() : undefined}
+            />
           )}
 
           {/* No file fallback */}

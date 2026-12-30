@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import JSZip from "jszip";
 import {
+  clearCachedUniversalBook,
+  computeFastSourceHash,
   decodeBookTextBuffer,
   detectBookFormat,
   extractDocxReflow,
@@ -9,7 +11,11 @@ import {
   extractMarkdownReflow,
   extractTxtReflow,
   isFlowOnlyFormat,
+  loadCachedUniversalBook,
+  peekCachedUniversalBook,
+  saveCachedUniversalBook,
 } from "./universalFormats";
+import { countNonWhitespaceChars, verifyAndRepairBookIntegrity } from "./integrity";
 import { diagnoseBookReadingQuality } from "./readingDiagnostics";
 import { resolveOcrLanguage } from "./ocr";
 import { FLOW_ALGORITHM_VERSION, REFLOW_MODEL_VERSION, type ReflowBook } from "./types";
@@ -311,4 +317,275 @@ test("resolveOcrLanguage maps extended multilingual script names accurately", ()
   assert.equal(resolveOcrLanguage("hindi"), "hin+eng");
   assert.equal(resolveOcrLanguage("urdu"), "urd+eng");
   assert.equal(resolveOcrLanguage("arabic"), "ara+eng");
+});
+
+test("Phase 2A: TXT and Markdown retain exact non-whitespace retention <= 100% with tables, ordered lists, and inline runs", () => {
+  const txt = [
+    "Title Line",
+    "",
+    "Word one   word two\t\tword three",
+    "यह हिन्दी वाक्य सुरक्षित है।",
+  ].join("\n");
+  const txtBook = extractTxtReflow({ bookId: "p2a-txt", text: txt });
+  const txtIntegrity = txtBook.meta.qualityReport?.integrity;
+  assert.ok(txtIntegrity);
+  assert.equal(txtIntegrity.retentionBasis, "exact");
+  assert.ok(txtIntegrity.retentionRatio > 0 && txtIntegrity.retentionRatio <= 1);
+  assert.equal(diagnoseBookReadingQuality(txtBook).stats.retentionBasis, "exact");
+
+  const md = [
+    "# Guide",
+    "",
+    "Paragraph with **bold** and *italic* phrasing.",
+    "",
+    "1. First step",
+    "2. Second step",
+    "",
+    "| Name | Lang |",
+    "| --- | --- |",
+    "| Kitab | Urdu |",
+    "| Pustak | Hindi |",
+  ].join("\n");
+  const mdBook = extractMarkdownReflow({ bookId: "p2a-md", text: md });
+  const mdIntegrity = mdBook.meta.qualityReport?.integrity;
+  assert.ok(mdIntegrity);
+  assert.equal(mdIntegrity.retentionBasis, "exact");
+  assert.ok(mdIntegrity.retentionRatio > 0 && mdIntegrity.retentionRatio <= 1);
+
+  const para = mdBook.blocks.find((b) => b.type === "paragraph");
+  assert.ok(para && para.type === "paragraph");
+  assert.ok(para.runs?.some((r) => r.bold && r.text.includes("bold")));
+  assert.ok(para.runs?.some((r) => r.italic && r.text.includes("italic")));
+
+  const ol = mdBook.blocks.find((b) => b.type === "list");
+  assert.ok(ol && ol.type === "list");
+  assert.equal(ol.ordered, true);
+  assert.deepEqual(ol.items, ["First step", "Second step"]);
+
+  const tbl = mdBook.blocks.find((b) => b.type === "table");
+  assert.ok(tbl && tbl.type === "table");
+  assert.deepEqual(tbl.rows, [
+    ["Name", "Lang"],
+    ["Kitab", "Urdu"],
+    ["Pustak", "Hindi"],
+  ]);
+});
+
+test("Phase 2A: HTML preserves ordered/unordered lists, tables, inline runs, and reports unavailable retention honestly", () => {
+  const html = `
+    <html>
+      <head><style>.x{display:none}</style><script>window.x=1</script></head>
+      <body>
+        <h2>Structure Test</h2>
+        <p>Keep <strong>strong</strong>, <em>em</em>, and <u>underlined</u> intact.</p>
+        <ul><li>Alpha</li><li>Beta</li></ul>
+        <ol><li>One</li><li>Two</li></ol>
+        <table>
+          <tr><th>Col 1</th><th>Col 2</th></tr>
+          <tr><td>Hindi</td><td>हिन्दी</td></tr>
+        </table>
+      </body>
+    </html>`;
+  const book = extractHtmlReflow({ bookId: "p2a-html", html });
+  const para = book.blocks.find((b) => b.type === "paragraph");
+  assert.ok(para && para.type === "paragraph");
+  assert.ok(para.runs?.some((r) => r.bold && r.text.includes("strong")));
+  assert.ok(para.runs?.some((r) => r.italic && r.text.includes("em")));
+  assert.ok(para.runs?.some((r) => r.underline && r.text.includes("underlined")));
+
+  const lists = book.blocks.filter((b) => b.type === "list");
+  assert.equal(lists.length, 2);
+  if (lists[0].type === "list") {
+    assert.equal(lists[0].ordered, false);
+    assert.deepEqual(lists[0].items, ["Alpha", "Beta"]);
+  }
+  if (lists[1].type === "list") {
+    assert.equal(lists[1].ordered, true);
+    assert.deepEqual(lists[1].items, ["One", "Two"]);
+  }
+
+  const tbl = book.blocks.find((b) => b.type === "table");
+  assert.ok(tbl && tbl.type === "table");
+  assert.deepEqual(tbl.rows, [
+    ["Col 1", "Col 2"],
+    ["Hindi", "हिन्दी"],
+  ]);
+
+  const diag = diagnoseBookReadingQuality(book);
+  assert.equal(diag.stats.retentionBasis, "unavailable");
+  assert.equal(diag.stats.retentionPercent, null);
+  assert.ok(!diag.rootCauses.some((c) => c.title.includes("retention")));
+});
+
+test("Phase 2A: DOCX preserves ordered/unordered lists via numbering.xml, underline runs, Hindi matras, and unavailable retention", async () => {
+  const zip = new JSZip();
+  const numberingXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:abstractNum w:abstractNumId="1">
+        <w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl>
+      </w:abstractNum>
+      <w:abstractNum w:abstractNumId="2">
+        <w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl>
+      </w:abstractNum>
+      <w:num w:numId="10"><w:abstractNumId w:val="1"/></w:num>
+      <w:num w:numId="20"><w:abstractNumId w:val="2"/></w:num>
+    </w:numbering>`;
+  const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:body>
+        <w:p>
+          <w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t>Underlined</w:t></w:r>
+          <w:r><w:t> हिन्दी पुस्तक।</w:t></w:r>
+        </w:p>
+        <w:p>
+          <w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="10"/></w:numPr></w:pPr>
+          <w:r><w:t>Bullet A</w:t></w:r>
+        </w:p>
+        <w:p>
+          <w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="10"/></w:numPr></w:pPr>
+          <w:r><w:t>Bullet B</w:t></w:r>
+        </w:p>
+        <w:p>
+          <w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="20"/></w:numPr></w:pPr>
+          <w:r><w:t>Step 1</w:t></w:r>
+        </w:p>
+        <w:p>
+          <w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="20"/></w:numPr></w:pPr>
+          <w:r><w:t>Step 2</w:t></w:r>
+        </w:p>
+      </w:body>
+    </w:document>`;
+  zip.file("word/numbering.xml", numberingXml);
+  zip.file("word/document.xml", documentXml);
+  const buffer = await zip.generateAsync({ type: "uint8array" });
+
+  const book = await extractDocxReflow({ bookId: "p2a-docx", data: buffer, title: "Lists" });
+  const p = book.blocks[0];
+  assert.ok(p && p.type === "paragraph");
+  assert.ok(p.runs?.some((r) => r.underline && r.text.includes("Underlined")));
+  assert.ok(p.text.includes("हिन्दी पुस्तक।"));
+
+  const lists = book.blocks.filter((b) => b.type === "list");
+  assert.equal(lists.length, 2);
+  if (lists[0].type === "list") {
+    assert.equal(lists[0].ordered, false);
+    assert.deepEqual(lists[0].items, ["Bullet A", "Bullet B"]);
+  }
+  if (lists[1].type === "list") {
+    assert.equal(lists[1].ordered, true);
+    assert.deepEqual(lists[1].items, ["Step 1", "Step 2"]);
+  }
+
+  const diag = diagnoseBookReadingQuality(book);
+  assert.equal(diag.stats.retentionBasis, "unavailable");
+  assert.equal(diag.stats.retentionPercent, null);
+});
+
+test("Phase 2A: countNonWhitespaceChars and verifyAndRepairBookIntegrity clamp retentionRatio <= 1 and skip false omission warnings", () => {
+  assert.equal(countNonWhitespaceChars("  a  b\tc\n "), 3);
+
+  const summaryClamped = verifyAndRepairBookIntegrity({
+    blocks: [{ id: "b1", page: 1, type: "paragraph", text: "Hello World" }],
+    rawCharCount: 5,
+    normalizedCharCount: 10,
+    legacyHindiPagesConverted: [],
+    puaGlyphsMapped: 0,
+    puaGlyphsUnmapped: 0,
+    removedSegments: [],
+  });
+  assert.equal(summaryClamped.retentionRatio, 1);
+  assert.equal(summaryClamped.retentionBasis, "exact");
+
+  const summaryUnavailable = verifyAndRepairBookIntegrity({
+    blocks: [{ id: "b1", page: 1, type: "paragraph", text: "Sample text without raw count." }],
+    rawCharCount: 0,
+    normalizedCharCount: 25,
+    legacyHindiPagesConverted: [],
+    puaGlyphsMapped: 0,
+    puaGlyphsUnmapped: 0,
+    removedSegments: [],
+  });
+  assert.equal(summaryUnavailable.retentionRatio, 0);
+  assert.equal(summaryUnavailable.retentionBasis, "unavailable");
+  assert.ok(!summaryUnavailable.warnings.some((w) => w.code === "POTENTIAL_TEXT_OMISSION"));
+
+  const ocrBook: ReflowBook = {
+    version: REFLOW_MODEL_VERSION,
+    bookId: "p2a-ocr-est",
+    meta: {
+      totalPages: 2,
+      scanned: true,
+      ocrPages: 1,
+      dir: "ltr",
+      qualityReport: {
+        algorithmVersion: FLOW_ALGORITHM_VERSION,
+        digitalPages: 1,
+        ocrPages: 1,
+        rasterizedPages: 0,
+        removedHeadersCount: 0,
+        removedFootersCount: 0,
+        dehyphenatedWordsCount: 0,
+        avgConfidence: 0.9,
+        lowConfidencePages: [],
+        warnings: [],
+        integrity: {
+          algorithmVersion: FLOW_ALGORITHM_VERSION,
+          rawCharCount: 1000,
+          normalizedCharCount: 950,
+          reconstructedCharCount: 940,
+          retentionRatio: 0.94,
+          retentionBasis: "exact",
+          runsConsistencyPassed: true,
+          runsMismatchesRepaired: 0,
+          legacyHindiPagesConverted: [],
+          puaGlyphsMapped: 0,
+          puaGlyphsUnmapped: 0,
+          removedSegments: [],
+          warnings: [],
+        },
+      },
+    },
+    blocks: [{ id: "b1", page: 1, type: "paragraph", text: "OCR text" }],
+    chapters: [],
+  };
+  const ocrDiag = diagnoseBookReadingQuality(ocrBook);
+  assert.equal(ocrDiag.stats.retentionBasis, "estimated");
+  assert.equal(ocrDiag.stats.retentionPercent, 94);
+});
+
+test("Phase 2A: universal cache hits on matching hash/url, invalidates on changed content hash, and clears cleanly", async () => {
+  const bytesA = new TextEncoder().encode("Version A book content");
+  const bytesB = new TextEncoder().encode("Version B updated book content");
+  const hashA = computeFastSourceHash(bytesA);
+  const hashB = computeFastSourceHash(bytesB);
+  assert.notEqual(hashA, hashB);
+
+  const bookA = extractTxtReflow({ bookId: "p2a-cache-1", text: "Version A book content" });
+  await saveCachedUniversalBook({
+    book: bookA,
+    url: "https://example.com/books/a.txt",
+    sourceHash: hashA,
+  });
+
+  assert.equal(peekCachedUniversalBook("p2a-cache-1", { sourceHash: hashA })?.bookId, "p2a-cache-1");
+  assert.equal(
+    (await loadCachedUniversalBook({ bookId: "p2a-cache-1", sourceHash: hashA }))?.bookId,
+    "p2a-cache-1",
+  );
+  assert.equal(
+    peekCachedUniversalBook("p2a-cache-1", { url: "https://example.com/books/a.txt" })?.bookId,
+    "p2a-cache-1",
+  );
+  assert.equal(peekCachedUniversalBook("p2a-cache-1", { sourceHash: hashB }), null);
+  assert.equal(
+    await loadCachedUniversalBook({ bookId: "p2a-cache-1", sourceHash: hashB }),
+    null,
+  );
+  assert.equal(
+    peekCachedUniversalBook("p2a-cache-1", { url: "https://example.com/books/b.txt" }),
+    null,
+  );
+
+  await clearCachedUniversalBook("p2a-cache-1");
+  assert.equal(peekCachedUniversalBook("p2a-cache-1", { sourceHash: hashA }), null);
 });

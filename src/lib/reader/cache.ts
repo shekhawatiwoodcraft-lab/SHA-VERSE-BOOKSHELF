@@ -1,10 +1,16 @@
 /**
- * Offline cache for the extracted reflowable model + reader annotations.
- * Uses IndexedDB (structured clone) so image Blobs survive without base64.
+ * Offline multi-layer cache for the extracted reflowable model + reader annotations.
+ *
+ * Layer 1: Synchronous in-memory LRU cache (0ms hit during PDF <-> Flow switching).
+ * Layer 2: IndexedDB (structured clone) so image Blobs survive without base64.
+ *
+ * Entries are validated against REFLOW_MODEL_VERSION, FLOW_ALGORITHM_VERSION,
+ * and optional `sourceIdentity` (stable URL/version + extraction config fingerprint)
+ * so updated PDFs NEVER display stale Flowing Text. Corrupted entries self-heal.
  */
 import { get, set, del, keys } from "idb-keyval";
 import type { Highlight, ReadingAnchor, ReflowBook } from "./types";
-import { REFLOW_MODEL_VERSION } from "./types";
+import { FLOW_ALGORITHM_VERSION, REFLOW_MODEL_VERSION } from "./types";
 
 const BOOK_PREFIX = "shaverse:reflow:";
 const ANCHOR_PREFIX = "shaverse:reflow-anchor:";
@@ -14,19 +20,60 @@ const MAX_MEMORY_BOOKS = 4;
 
 const bookKey = (bookId: string) => `${BOOK_PREFIX}${REFLOW_MODEL_VERSION}:${bookId}`;
 
-interface CachedEntry {
+export interface CachedEntry {
   book: ReflowBook;
   savedAt: number;
+  algorithmVersion?: string;
+  sourceIdentity?: string;
 }
 
-const memoryBookCache = new Map<string, ReflowBook>();
+const memoryBookCache = new Map<string, CachedEntry>();
 
-function touchMemoryCache(bookId: string, book: ReflowBook): void {
-  if (book.version !== REFLOW_MODEL_VERSION) return;
+export const cacheStats = {
+  memoryHits: 0,
+  idbHits: 0,
+  misses: 0,
+  invalidations: 0,
+  corruptRecoveries: 0,
+};
+
+function isValidBookShape(book: ReflowBook | undefined | null): book is ReflowBook {
+  return Boolean(
+    book &&
+      book.version === REFLOW_MODEL_VERSION &&
+      typeof book.bookId === "string" &&
+      Array.isArray(book.blocks) &&
+      book.blocks.length > 0 &&
+      book.meta &&
+      typeof book.meta.totalPages === "number" &&
+      book.meta.totalPages >= 1,
+  );
+}
+
+function isValidCachedEntry(
+  entry: CachedEntry | undefined | null,
+  expectedSourceIdentity?: string,
+): entry is CachedEntry {
+  if (!entry || !isValidBookShape(entry.book)) return false;
+  if (entry.algorithmVersion && entry.algorithmVersion !== FLOW_ALGORITHM_VERSION) {
+    return false;
+  }
+  if (
+    expectedSourceIdentity &&
+    entry.sourceIdentity &&
+    entry.sourceIdentity !== expectedSourceIdentity
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function touchMemoryCache(bookId: string, entry: CachedEntry): void {
+  if (!isValidBookShape(entry.book)) return;
   if (memoryBookCache.has(bookId)) {
     memoryBookCache.delete(bookId);
   }
-  memoryBookCache.set(bookId, book);
+  memoryBookCache.set(bookId, entry);
   while (memoryBookCache.size > MAX_MEMORY_BOOKS) {
     const oldestKey = memoryBookCache.keys().next().value;
     if (oldestKey === undefined) break;
@@ -38,32 +85,68 @@ function touchMemoryCache(bookId: string, book: ReflowBook): void {
  * Synchronous 0ms lookup from the in-memory LRU cache so switching between
  * Original PDF / Book Details / Flow Mode renders instantly without spinner flash.
  */
-export function peekCachedBook(bookId: string): ReflowBook | null {
+export function peekCachedBook(
+  bookId: string,
+  expectedSourceIdentity?: string,
+): ReflowBook | null {
   const hit = memoryBookCache.get(bookId);
-  if (!hit || hit.version !== REFLOW_MODEL_VERSION) return null;
+  if (!hit) return null;
+  if (!isValidCachedEntry(hit, expectedSourceIdentity)) {
+    cacheStats.invalidations += 1;
+    memoryBookCache.delete(bookId);
+    return null;
+  }
+  cacheStats.memoryHits += 1;
   touchMemoryCache(bookId, hit);
-  return hit;
+  return hit.book;
 }
 
-export async function loadCachedBook(bookId: string): Promise<ReflowBook | null> {
-  const memHit = peekCachedBook(bookId);
+export async function loadCachedBook(
+  bookId: string,
+  expectedSourceIdentity?: string,
+): Promise<ReflowBook | null> {
+  const memHit = peekCachedBook(bookId, expectedSourceIdentity);
   if (memHit) return memHit;
+
+  const key = bookKey(bookId);
   try {
-    const entry = await get<CachedEntry>(bookKey(bookId));
-    if (!entry?.book || entry.book.version !== REFLOW_MODEL_VERSION) return null;
-    touchMemoryCache(bookId, entry.book);
+    const entry = await get<CachedEntry>(key);
+    if (!entry) {
+      cacheStats.misses += 1;
+      return null;
+    }
+    if (!isValidBookShape(entry.book)) {
+      cacheStats.corruptRecoveries += 1;
+      void del(key).catch(() => {});
+      return null;
+    }
+    if (!isValidCachedEntry(entry, expectedSourceIdentity)) {
+      cacheStats.invalidations += 1;
+      return null;
+    }
+    cacheStats.idbHits += 1;
+    touchMemoryCache(bookId, entry);
     return entry.book;
   } catch {
+    cacheStats.misses += 1;
     return null;
   }
 }
 
-export async function saveCachedBook(book: ReflowBook): Promise<void> {
-  if (book.version === REFLOW_MODEL_VERSION) {
-    touchMemoryCache(book.bookId, book);
-  }
+export async function saveCachedBook(
+  book: ReflowBook,
+  sourceIdentity?: string,
+): Promise<void> {
+  if (!isValidBookShape(book)) return;
+  const entry: CachedEntry = {
+    book,
+    savedAt: Date.now(),
+    algorithmVersion: FLOW_ALGORITHM_VERSION,
+    ...(sourceIdentity ? { sourceIdentity } : {}),
+  };
+  touchMemoryCache(book.bookId, entry);
   try {
-    await set(bookKey(book.bookId), { book, savedAt: Date.now() } satisfies CachedEntry);
+    await set(bookKey(book.bookId), entry);
     await trimCache();
   } catch {
     /* storage full / private mode — cache is a nice-to-have */
@@ -77,6 +160,15 @@ export async function clearCachedBook(bookId: string): Promise<void> {
   } catch {
     /* ignore */
   }
+}
+
+export function getCacheStats() {
+  return {
+    ...cacheStats,
+    memorySize: memoryBookCache.size,
+    maxMemoryBooks: MAX_MEMORY_BOOKS,
+    maxCachedBooks: MAX_CACHED_BOOKS,
+  };
 }
 
 async function trimCache() {

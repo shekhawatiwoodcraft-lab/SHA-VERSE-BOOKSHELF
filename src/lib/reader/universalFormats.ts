@@ -1,12 +1,14 @@
 /**
- * Universal multi-format book parser -> ReflowBook semantic model.
+ * Universal multi-format book parser & versioned cache -> ReflowBook semantic model.
  *
- * Converts EPUB-like / structured digital book formats (DOCX, TXT, Markdown, HTML)
- * into the exact same ReflowBook model used by PDF and EPUB readers — preserving
- * original words strictly without AI rewriting, keeping Indic matras & ZWNJ/ZWJ
- * intact, and detecting RTL/LTR reading direction per block and per document.
+ * Converts structured digital book formats (DOCX, TXT, Markdown, HTML) into the
+ * exact same ReflowBook model used by PDF and EPUB readers — preserving original
+ * words strictly without AI rewriting, keeping Indic matras & ZWNJ/ZWJ intact,
+ * preserving headings, paragraphs, ordered/unordered lists, tables, and inline
+ * bold/italic/underline formatting, and caching results in memory + IndexedDB.
  */
 import JSZip from "jszip";
+import { del, get, keys, set } from "idb-keyval";
 import {
   FLOW_ALGORITHM_VERSION,
   REFLOW_MODEL_VERSION,
@@ -15,8 +17,9 @@ import {
   type InlineRun,
   type ReflowBook,
 } from "./types";
-import { normalizeReaderText } from "./sanitize";
+import { normalizeReaderText, normalizeReaderTextCore } from "./sanitize";
 import { inferDocumentDirection, isPredominantlyRtl } from "./layoutEngine";
+import { countNonWhitespaceChars, reconcileRunsWithBlockText } from "./integrity";
 
 export type UniversalBookFormat =
   | "pdf"
@@ -26,6 +29,143 @@ export type UniversalBookFormat =
   | "md"
   | "html"
   | "unknown";
+
+const UNIVERSAL_CACHE_PREFIX = "shaverse:universal-reflow:";
+const MAX_CACHED_UNIVERSAL_BOOKS = 20;
+const MAX_MEMORY_UNIVERSAL_BOOKS = 4;
+
+interface UniversalCacheEntry {
+  book: ReflowBook;
+  url?: string;
+  sourceHash: string;
+  algorithmVersion: string;
+  savedAt: number;
+}
+
+const memoryUniversalCache = new Map<string, UniversalCacheEntry>();
+
+function universalCacheKey(bookId: string): string {
+  return `${UNIVERSAL_CACHE_PREFIX}${REFLOW_MODEL_VERSION}:${FLOW_ALGORITHM_VERSION}:${bookId}`;
+}
+
+/** Deterministic fast content fingerprint (byte-length + dual 32-bit FNV-1a hashes). */
+export function computeFastSourceHash(buffer: ArrayBuffer | Uint8Array): string {
+  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b1;
+  const step = Math.max(1, Math.floor(bytes.length / 65536));
+  for (let i = 0; i < bytes.length; i += step) {
+    const b = bytes[i];
+    h1 ^= b;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= b ^ (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${bytes.length}:${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
+}
+
+function touchMemoryUniversalCache(key: string, entry: UniversalCacheEntry): void {
+  if (memoryUniversalCache.has(key)) memoryUniversalCache.delete(key);
+  memoryUniversalCache.set(key, entry);
+  while (memoryUniversalCache.size > MAX_MEMORY_UNIVERSAL_BOOKS) {
+    const oldest = memoryUniversalCache.keys().next().value;
+    if (oldest === undefined) break;
+    memoryUniversalCache.delete(oldest);
+  }
+}
+
+function isValidUniversalCacheEntry(
+  entry: UniversalCacheEntry | undefined | null,
+  params: { url?: string; sourceHash?: string },
+): boolean {
+  if (!entry?.book) return false;
+  if (entry.book.version !== REFLOW_MODEL_VERSION) return false;
+  if (entry.algorithmVersion !== FLOW_ALGORITHM_VERSION) return false;
+  if (params.sourceHash && entry.sourceHash !== params.sourceHash) return false;
+  if (!params.sourceHash && params.url && entry.url !== params.url) return false;
+  return entry.book.blocks.length > 0;
+}
+
+export function peekCachedUniversalBook(
+  bookId: string,
+  params?: { url?: string; sourceHash?: string },
+): ReflowBook | null {
+  const key = universalCacheKey(bookId);
+  const entry = memoryUniversalCache.get(key);
+  if (!isValidUniversalCacheEntry(entry, params ?? {})) return null;
+  touchMemoryUniversalCache(key, entry!);
+  return entry!.book;
+}
+
+export async function loadCachedUniversalBook(params: {
+  bookId: string;
+  url?: string;
+  sourceHash?: string;
+}): Promise<ReflowBook | null> {
+  const memHit = peekCachedUniversalBook(params.bookId, params);
+  if (memHit) return memHit;
+  const key = universalCacheKey(params.bookId);
+  try {
+    const entry = await get<UniversalCacheEntry>(key);
+    if (!isValidUniversalCacheEntry(entry, params)) return null;
+    touchMemoryUniversalCache(key, entry!);
+    return entry!.book;
+  } catch {
+    return null;
+  }
+}
+
+async function trimUniversalCache(): Promise<void> {
+  try {
+    const allKeys = (await keys()) as string[];
+    const matchKeys = allKeys.filter(
+      (k) => typeof k === "string" && k.startsWith(UNIVERSAL_CACHE_PREFIX),
+    );
+    if (matchKeys.length <= MAX_CACHED_UNIVERSAL_BOOKS) return;
+    const rows = await Promise.all(
+      matchKeys.map(async (k) => ({ key: k, savedAt: (await get<UniversalCacheEntry>(k))?.savedAt ?? 0 })),
+    );
+    rows
+      .sort((a, b) => a.savedAt - b.savedAt)
+      .slice(0, rows.length - MAX_CACHED_UNIVERSAL_BOOKS)
+      .forEach((row) => void del(row.key));
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function saveCachedUniversalBook(params: {
+  book: ReflowBook;
+  url?: string;
+  sourceHash: string;
+}): Promise<void> {
+  if (params.book.blocks.length === 0) return;
+  const key = universalCacheKey(params.book.bookId);
+  const entry: UniversalCacheEntry = {
+    book: params.book,
+    url: params.url,
+    sourceHash: params.sourceHash,
+    algorithmVersion: FLOW_ALGORITHM_VERSION,
+    savedAt: Date.now(),
+  };
+  touchMemoryUniversalCache(key, entry);
+  try {
+    await set(key, entry);
+    await trimUniversalCache();
+  } catch {
+    /* storage quota / private mode */
+  }
+}
+
+export async function clearCachedUniversalBook(bookId: string): Promise<void> {
+  const key = universalCacheKey(bookId);
+  memoryUniversalCache.delete(key);
+  try {
+    await del(key);
+  } catch {
+    /* ignore */
+  }
+}
 
 /** Detect a book format safely from URL or filename (ignoring query strings/hashes). */
 export function detectBookFormat(urlOrName: string | null | undefined): UniversalBookFormat {
@@ -85,9 +225,20 @@ function finalizeUniversalBook(params: {
   chapters: Chapter[];
   totalPages?: number;
   rawCharCount: number;
+  retentionBasis: "exact" | "unavailable";
   formatLabel: string;
 }): ReflowBook {
-  const { bookId, title, author, language, blocks, rawCharCount } = params;
+  const { bookId, title, author, language, blocks, rawCharCount, retentionBasis } = params;
+  let runsMismatchesRepaired = 0;
+
+  for (const block of blocks) {
+    if ((block.type === "paragraph" || block.type === "heading") && block.runs) {
+      const reconciled = reconcileRunsWithBlockText(block.text, block.runs);
+      if (reconciled.repaired) runsMismatchesRepaired += 1;
+      block.runs = reconciled.runs;
+    }
+  }
+
   const chapters = params.chapters.length
     ? params.chapters
     : blocks.reduce<Chapter[]>((acc, b, idx) => {
@@ -104,9 +255,11 @@ function finalizeUniversalBook(params: {
       }, []);
 
   const reconstructedCharCount = blocks.reduce((sum, b) => {
-    if (b.type === "paragraph" || b.type === "heading") return sum + b.text.length;
-    if (b.type === "list") return sum + b.items.join(" ").length;
-    if (b.type === "table") return sum + b.rows.flat().join(" ").length;
+    if (b.type === "paragraph" || b.type === "heading") {
+      return sum + countNonWhitespaceChars(b.text);
+    }
+    if (b.type === "list") return sum + countNonWhitespaceChars(b.items.join(""));
+    if (b.type === "table") return sum + countNonWhitespaceChars(b.rows.flat().join(""));
     return sum;
   }, 0);
 
@@ -115,8 +268,10 @@ function finalizeUniversalBook(params: {
     1,
     params.totalPages ?? (blocks.reduce((m, b) => Math.max(m, b.page), 1) || 1),
   );
-  const retentionRatio =
-    rawCharCount > 0 ? Number(Math.min(1.5, reconstructedCharCount / rawCharCount).toFixed(3)) : 1;
+  const hasRawBaseline = retentionBasis === "exact" && rawCharCount > 0;
+  const retentionRatio = hasRawBaseline
+    ? Number(Math.min(1, Math.max(0, reconstructedCharCount / rawCharCount)).toFixed(3))
+    : 0;
 
   return {
     version: REFLOW_MODEL_VERSION,
@@ -154,12 +309,13 @@ function finalizeUniversalBook(params: {
         })),
         integrity: {
           algorithmVersion: FLOW_ALGORITHM_VERSION,
-          rawCharCount,
+          rawCharCount: hasRawBaseline ? rawCharCount : 0,
           normalizedCharCount: reconstructedCharCount,
           reconstructedCharCount,
           retentionRatio,
-          runsConsistencyPassed: true,
-          runsMismatchesRepaired: 0,
+          retentionBasis: hasRawBaseline ? "exact" : "unavailable",
+          runsConsistencyPassed: runsMismatchesRepaired === 0,
+          runsMismatchesRepaired,
           legacyHindiPagesConverted: [],
           puaGlyphsMapped: 0,
           puaGlyphsUnmapped: 0,
@@ -175,6 +331,112 @@ function finalizeUniversalBook(params: {
 
 function estimateLogicalPage(charCursor: number, charsPerPage = 1800): number {
   return Math.max(1, Math.floor(charCursor / charsPerPage) + 1);
+}
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : "";
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : "";
+    });
+}
+
+/** Parse inline HTML bold/italic/underline tags cleanly into InlineRun[]. */
+function parseHtmlInlineRuns(innerHtml: string): { text: string; runs?: InlineRun[] } {
+  const runs: InlineRun[] = [];
+  let boldDepth = 0;
+  let italicDepth = 0;
+  let underlineDepth = 0;
+
+  const tokenRe = /<(\/?)(strong|b|em|i|u|br)\b[^>]*>|([^<]+)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = tokenRe.exec(innerHtml)) !== null) {
+    if (match[2]) {
+      const isClose = match[1] === "/";
+      const tag = match[2].toLowerCase();
+      if (tag === "br") {
+        runs.push({ text: " " });
+      } else if (tag === "strong" || tag === "b") {
+        boldDepth = Math.max(0, boldDepth + (isClose ? -1 : 1));
+      } else if (tag === "em" || tag === "i") {
+        italicDepth = Math.max(0, italicDepth + (isClose ? -1 : 1));
+      } else if (tag === "u") {
+        underlineDepth = Math.max(0, underlineDepth + (isClose ? -1 : 1));
+      }
+    } else if (match[3]) {
+      const decoded = decodeHtmlEntities(match[3]).replace(/\s+/g, " ");
+      if (!decoded) continue;
+      runs.push({
+        text: decoded,
+        ...(boldDepth > 0 ? { bold: true } : {}),
+        ...(italicDepth > 0 ? { italic: true } : {}),
+        ...(underlineDepth > 0 ? { underline: true } : {}),
+      });
+    }
+  }
+
+  const rawJoined = runs.map((r) => r.text).join("");
+  const text = normalizeReaderText(rawJoined).replace(/\s+/g, " ").trim();
+  const hasStyled = runs.some((r) => Boolean(r.bold || r.italic || r.underline));
+  if (!hasStyled) return { text };
+
+  // Preserve inter-run spaces while normalizing Unicode/Indic/Arabic safely
+  const normalizedRuns: InlineRun[] = runs
+    .map((r) => ({ ...r, text: normalizeReaderTextCore(r.text, { trimEdges: false }).text }))
+    .filter((r) => r.text.length > 0);
+  if (normalizedRuns.length > 0) {
+    normalizedRuns[0] = { ...normalizedRuns[0], text: normalizedRuns[0].text.trimStart() };
+    const lastIdx = normalizedRuns.length - 1;
+    normalizedRuns[lastIdx] = {
+      ...normalizedRuns[lastIdx],
+      text: normalizedRuns[lastIdx].text.trimEnd(),
+    };
+  }
+  return {
+    text,
+    runs: normalizedRuns.filter((r) => r.text.length > 0),
+  };
+}
+
+/** Parse inline Markdown bold/italic syntax (`**bold**`, `__bold__`, `*italic*`, `_italic_`) into InlineRun[]. */
+function parseMarkdownInlineRuns(raw: string): { text: string; runs?: InlineRun[] } {
+  const runs: InlineRun[] = [];
+  const tokenRe = /(\*\*|__)(.+?)\1|(\*|_)(.+?)\3/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let hasStyled = false;
+
+  while ((match = tokenRe.exec(raw)) !== null) {
+    if (match.index > lastIndex) {
+      runs.push({ text: raw.slice(lastIndex, match.index) });
+    }
+    if (match[2] !== undefined) {
+      runs.push({ text: match[2], bold: true });
+      hasStyled = true;
+    } else if (match[4] !== undefined) {
+      runs.push({ text: match[4], italic: true });
+      hasStyled = true;
+    }
+    lastIndex = tokenRe.lastIndex;
+  }
+  if (lastIndex < raw.length) {
+    runs.push({ text: raw.slice(lastIndex) });
+  }
+
+  const text = normalizeReaderText(runs.map((r) => r.text).join(""))
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+  return hasStyled ? { text, runs } : { text };
 }
 
 /**
@@ -207,7 +469,7 @@ export function extractTxtReflow(params: {
     if (!text) continue;
 
     const page = estimateLogicalPage(charCursor);
-    charCursor += text.length;
+    charCursor += countNonWhitespaceChars(text);
     const isHeading =
       lines.length === 1 &&
       text.length <= 90 &&
@@ -242,13 +504,29 @@ export function extractTxtReflow(params: {
     ...params,
     blocks,
     chapters: [],
-    rawCharCount: normalizedInput.replace(/\s+/g, "").length,
+    rawCharCount: countNonWhitespaceChars(normalizedInput),
+    retentionBasis: "exact",
     formatLabel: "TXT",
   });
 }
 
+function isMarkdownTableSeparator(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.includes("|")) return false;
+  return /^\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$/.test(trimmed);
+}
+
+function splitMarkdownTableRow(line: string): string[] {
+  const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+  return trimmed
+    .split("|")
+    .map((cell) => normalizeReaderText(cell.replace(/\*\*|__/g, "").trim()));
+}
+
 /**
- * Convert Markdown into clean semantic ReflowBook blocks without emitting raw HTML.
+ * Convert Markdown into clean semantic ReflowBook blocks (headings, paragraphs,
+ * blockquotes, ordered/unordered lists, tables, and inline bold/italic runs)
+ * without emitting raw HTML.
  */
 export function extractMarkdownReflow(params: {
   bookId: string;
@@ -265,11 +543,13 @@ export function extractMarkdownReflow(params: {
   let paraLines: string[] = [];
   let listItems: string[] = [];
   let listOrdered = false;
+  let tableRows: string[][] = [];
 
   const flushPara = () => {
     if (!paraLines.length) return;
-    const text = normalizeReaderText(paraLines.join(" ").replace(/[ \t]{2,}/g, " ").trim());
+    const rawJoined = paraLines.join(" ").replace(/[ \t]{2,}/g, " ").trim();
     paraLines = [];
+    const { text, runs } = parseMarkdownInlineRuns(rawJoined);
     if (!text) return;
     blocks.push({
       id: `md_${counter++}`,
@@ -279,8 +559,9 @@ export function extractMarkdownReflow(params: {
       dir: isPredominantlyRtl(text) ? "rtl" : "ltr",
       confidence: 1,
       sourceType: "digital",
+      ...(runs ? { runs } : {}),
     });
-    charCursor += text.length;
+    charCursor += countNonWhitespaceChars(text);
   };
 
   const flushList = () => {
@@ -299,23 +580,58 @@ export function extractMarkdownReflow(params: {
       confidence: 1,
       sourceType: "digital",
     });
-    charCursor += joined.length;
+    charCursor += countNonWhitespaceChars(joined);
   };
 
-  for (const rawLine of lines) {
-    const trimmed = rawLine.trim();
+  const flushTable = () => {
+    if (!tableRows.length) return;
+    const rows = tableRows.filter((r) => r.some(Boolean));
+    tableRows = [];
+    if (!rows.length) return;
+    blocks.push({
+      id: `md_${counter++}`,
+      page: estimateLogicalPage(charCursor),
+      type: "table",
+      rows,
+      confidence: 1,
+      sourceType: "digital",
+    });
+    charCursor += countNonWhitespaceChars(rows.flat().join(""));
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
     if (!trimmed) {
       flushPara();
       flushList();
+      flushTable();
       continue;
     }
+
+    // Markdown table detection (header row + separator row or continuing table rows)
+    if (trimmed.includes("|")) {
+      if (isMarkdownTableSeparator(trimmed)) {
+        continue;
+      }
+      const nextLine = lines[i + 1]?.trim() ?? "";
+      if (tableRows.length > 0 || isMarkdownTableSeparator(nextLine)) {
+        flushPara();
+        flushList();
+        const cells = splitMarkdownTableRow(trimmed);
+        if (cells.length >= 2) {
+          tableRows.push(cells);
+          continue;
+        }
+      }
+    }
+    flushTable();
 
     const headingMatch = /^(#{1,6})\s+(.+?)\s*#*$/.exec(trimmed);
     if (headingMatch) {
       flushPara();
       flushList();
       const level = Math.min(3, headingMatch[1].length) as 1 | 2 | 3;
-      const text = normalizeReaderText(headingMatch[2].replace(/[*_`]/g, "").trim());
+      const { text, runs } = parseMarkdownInlineRuns(headingMatch[2].trim());
       if (text) {
         blocks.push({
           id: `md_${counter++}`,
@@ -326,8 +642,9 @@ export function extractMarkdownReflow(params: {
           dir: isPredominantlyRtl(text) ? "rtl" : "ltr",
           confidence: 1,
           sourceType: "digital",
+          ...(runs ? { runs } : {}),
         });
-        charCursor += text.length;
+        charCursor += countNonWhitespaceChars(text);
       }
       continue;
     }
@@ -336,7 +653,7 @@ export function extractMarkdownReflow(params: {
     if (quoteMatch) {
       flushPara();
       flushList();
-      const text = normalizeReaderText(quoteMatch[1].trim());
+      const { text, runs } = parseMarkdownInlineRuns(quoteMatch[1].trim());
       if (text) {
         blocks.push({
           id: `md_${counter++}`,
@@ -348,8 +665,9 @@ export function extractMarkdownReflow(params: {
           dir: isPredominantlyRtl(text) ? "rtl" : "ltr",
           confidence: 1,
           sourceType: "digital",
+          ...(runs ? { runs } : {}),
         });
-        charCursor += text.length;
+        charCursor += countNonWhitespaceChars(text);
       }
       continue;
     }
@@ -361,48 +679,37 @@ export function extractMarkdownReflow(params: {
       const ordered = Boolean(olMatch);
       if (listItems.length > 0 && listOrdered !== ordered) flushList();
       listOrdered = ordered;
-      listItems.push((olMatch ? olMatch[1] : ulMatch![1]).replace(/\*\*/g, "").trim());
+      listItems.push(parseMarkdownInlineRuns((olMatch ? olMatch[1] : ulMatch![1]).trim()).text);
       continue;
     }
 
     flushList();
-    paraLines.push(trimmed.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/__([^_]+)__/g, "$1"));
+    paraLines.push(trimmed);
   }
 
   flushPara();
   flushList();
+  flushTable();
+
+  const rawMarkdownContentChars = countNonWhitespaceChars(
+    normalizedInput.replace(/[#>*_`|:\-\s]+/g, ""),
+  );
 
   return finalizeUniversalBook({
     ...params,
     blocks,
     chapters: [],
-    rawCharCount: normalizedInput.replace(/[#>*_`\-\s]+/g, "").length,
+    rawCharCount: rawMarkdownContentChars,
+    retentionBasis: "exact",
     formatLabel: "Markdown",
   });
 }
 
-function decodeHtmlEntities(input: string): string {
-  return input
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
-      const code = Number.parseInt(hex, 16);
-      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : "";
-    })
-    .replace(/&#(\d+);/g, (_, dec) => {
-      const code = Number.parseInt(dec, 10);
-      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : "";
-    });
-}
-
 /**
  * Safely extract clean semantic ReflowBook blocks from HTML/XHTML.
- * Strips `<script>`, `<style>`, `<noscript>`, `<svg>`, and comments — never
- * injects raw HTML into the DOM.
+ * Strips `<script>`, `<style>`, `<noscript>`, `<svg>`, `<head>`, and comments;
+ * preserves headings, paragraphs, blockquotes, ordered/unordered lists, tables,
+ * and bold/italic/underline inline runs without ever injecting raw HTML.
  */
 export function extractHtmlReflow(params: {
   bookId: string;
@@ -419,19 +726,72 @@ export function extractHtmlReflow(params: {
   let counter = 0;
   let charCursor = 0;
 
-  const blockRegex = /<(h[1-6]|p|blockquote|li|pre)\b[^>]*>([\s\S]*?)<\/\1>/gi;
+  const blockRegex =
+    /<(table|ul|ol|h[1-6]|p|blockquote|pre)\b[^>]*>([\s\S]*?)<\/\1>/gi;
   let match: RegExpExecArray | null;
+
   while ((match = blockRegex.exec(sanitized)) !== null) {
     const tag = match[1].toLowerCase();
-    const inner = match[2]
-      .replace(/<br\s*\/?>/gi, " ")
-      .replace(/<[^>]+>/g, " ");
-    const decoded = decodeHtmlEntities(inner);
-    const text = normalizeReaderText(decoded).replace(/\s+/g, " ").trim();
-    if (!text) continue;
+    const inner = match[2];
 
+    if (tag === "table") {
+      const rows: string[][] = [];
+      const trRe = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
+      let trMatch: RegExpExecArray | null;
+      while ((trMatch = trRe.exec(inner)) !== null) {
+        const cells: string[] = [];
+        const cellRe = /<(?:td|th)\b[^>]*>([\s\S]*?)<\/(?:td|th)>/gi;
+        let cellMatch: RegExpExecArray | null;
+        while ((cellMatch = cellRe.exec(trMatch[1])) !== null) {
+          cells.push(parseHtmlInlineRuns(cellMatch[1]).text);
+        }
+        if (cells.some(Boolean)) rows.push(cells);
+      }
+      if (rows.length > 0) {
+        const page = estimateLogicalPage(charCursor);
+        charCursor += countNonWhitespaceChars(rows.flat().join(""));
+        blocks.push({
+          id: `ht_${counter++}`,
+          page,
+          type: "table",
+          rows,
+          confidence: 1,
+          sourceType: "digital",
+        });
+      }
+      continue;
+    }
+
+    if (tag === "ul" || tag === "ol") {
+      const items: string[] = [];
+      const liRe = /<li\b[^>]*>([\s\S]*?)<\/li>/gi;
+      let liMatch: RegExpExecArray | null;
+      while ((liMatch = liRe.exec(inner)) !== null) {
+        const parsed = parseHtmlInlineRuns(liMatch[1]);
+        if (parsed.text) items.push(parsed.text);
+      }
+      if (items.length > 0) {
+        const joined = items.join(" ");
+        const page = estimateLogicalPage(charCursor);
+        charCursor += countNonWhitespaceChars(joined);
+        blocks.push({
+          id: `ht_${counter++}`,
+          page,
+          type: "list",
+          ordered: tag === "ol",
+          items,
+          dir: isPredominantlyRtl(joined) ? "rtl" : "ltr",
+          confidence: 1,
+          sourceType: "digital",
+        });
+      }
+      continue;
+    }
+
+    const { text, runs } = parseHtmlInlineRuns(inner);
+    if (!text) continue;
     const page = estimateLogicalPage(charCursor);
-    charCursor += text.length;
+    charCursor += countNonWhitespaceChars(text);
 
     if (tag.startsWith("h")) {
       const level = Math.min(3, Number(tag[1]) || 2) as 1 | 2 | 3;
@@ -444,6 +804,7 @@ export function extractHtmlReflow(params: {
         dir: isPredominantlyRtl(text) ? "rtl" : "ltr",
         confidence: 1,
         sourceType: "digital",
+        ...(runs ? { runs } : {}),
       });
     } else {
       blocks.push({
@@ -456,6 +817,7 @@ export function extractHtmlReflow(params: {
         dir: isPredominantlyRtl(text) ? "rtl" : "ltr",
         confidence: 1,
         sourceType: "digital",
+        ...(runs ? { runs } : {}),
       });
     }
   }
@@ -471,11 +833,13 @@ export function extractHtmlReflow(params: {
     });
   }
 
+  // HTML markup lacks an exact plain-text raw baseline; report retentionBasis honestly as "unavailable".
   return finalizeUniversalBook({
     ...params,
     blocks,
     chapters: [],
-    rawCharCount: charCursor,
+    rawCharCount: 0,
+    retentionBasis: "unavailable",
     formatLabel: "HTML",
   });
 }
@@ -484,10 +848,39 @@ function unescapeXmlEntities(input: string): string {
   return decodeHtmlEntities(input);
 }
 
+/** Parse optional `word/numbering.xml` so DOCX `w:numId` references resolve to ordered vs bulleted lists. */
+function parseDocxNumberingFormats(numberingXml: string | null): Map<string, boolean> {
+  const result = new Map<string, boolean>();
+  if (!numberingXml) return result;
+
+  const abstractOrdered = new Map<string, boolean>();
+  const absRe = /<w:abstractNum\b[^>]*w:abstractNumId="([^"]+)"[^>]*>([\s\S]*?)<\/w:abstractNum>/g;
+  let absMatch: RegExpExecArray | null;
+  while ((absMatch = absRe.exec(numberingXml)) !== null) {
+    const id = absMatch[1];
+    const body = absMatch[2];
+    const fmtMatch = /<w:numFmt\b[^>]*w:val="([^"]+)"/i.exec(body);
+    const fmt = (fmtMatch?.[1] || "").toLowerCase();
+    abstractOrdered.set(id, fmt !== "" && fmt !== "bullet" && fmt !== "none");
+  }
+
+  const numRe = /<w:num\b[^>]*w:numId="([^"]+)"[^>]*>([\s\S]*?)<\/w:num>/g;
+  let numMatch: RegExpExecArray | null;
+  while ((numMatch = numRe.exec(numberingXml)) !== null) {
+    const numId = numMatch[1];
+    const absRef = /<w:abstractNumId\b[^>]*w:val="([^"]+)"/i.exec(numMatch[2])?.[1];
+    if (absRef && abstractOrdered.has(absRef)) {
+      result.set(numId, abstractOrdered.get(absRef)!);
+    }
+  }
+  return result;
+}
+
 /**
  * Pure TypeScript DOCX parser powered by already-installed JSZip.
- * Reads `word/document.xml` preserving headings, paragraphs, bold/italic/underline
- * runs, tables, RTL/LTR direction, and all Unicode scripts (Hindi, Urdu, Arabic, English).
+ * Reads `word/document.xml` (plus optional `word/numbering.xml`) preserving
+ * headings, paragraphs, ordered/unordered lists, bold/italic/underline runs,
+ * tables, RTL/LTR direction, and all Unicode scripts (Hindi, Urdu, Arabic, English).
  */
 export async function extractDocxReflow(params: {
   bookId: string;
@@ -502,11 +895,34 @@ export async function extractDocxReflow(params: {
     throw new Error("Invalid DOCX file: missing word/document.xml");
   }
   const xml = await docFile.async("string");
+  const numberingFile = zip.file("word/numbering.xml");
+  const numberingXml = numberingFile ? await numberingFile.async("string") : null;
+  const numIdToOrdered = parseDocxNumberingFormats(numberingXml);
+
   const blocks: Block[] = [];
   let counter = 0;
   let charCursor = 0;
+  let pendingList: { ordered: boolean; numId: string; items: string[]; page: number } | null = null;
 
-  // Match top-level paragraphs and tables in document order
+  const flushPendingList = () => {
+    if (!pendingList || pendingList.items.length === 0) {
+      pendingList = null;
+      return;
+    }
+    const joined = pendingList.items.join(" ");
+    blocks.push({
+      id: `dx_${counter++}`,
+      page: pendingList.page,
+      type: "list",
+      ordered: pendingList.ordered,
+      items: pendingList.items,
+      dir: isPredominantlyRtl(joined) ? "rtl" : "ltr",
+      confidence: 1,
+      sourceType: "digital",
+    });
+    pendingList = null;
+  };
+
   const bodyMatch = /<w:body\b[^>]*>([\s\S]*?)<\/w:body>/i.exec(xml);
   const bodyXml = bodyMatch ? bodyMatch[1] : xml;
 
@@ -515,10 +931,15 @@ export async function extractDocxReflow(params: {
     runs: InlineRun[];
     styleVal: string;
     isRtl: boolean;
+    numId: string | null;
   } | null => {
     const styleMatch = /<w:pStyle\b[^>]*w:val="([^"]+)"/i.exec(pXml);
     const styleVal = styleMatch?.[1] || "";
     const bidiFlag = /<w:bidi\b(?![^>]*w:val="(?:0|false)")/i.test(pXml);
+    const numIdMatch = /<w:numPr\b[^>]*>[\s\S]*?<w:numId\b[^>]*w:val="([^"]+)"[\s\S]*?<\/w:numPr>/i.exec(
+      pXml,
+    );
+    const numId = numIdMatch?.[1] && numIdMatch[1] !== "0" ? numIdMatch[1] : null;
 
     const runs: InlineRun[] = [];
     const runRe = /<w:r\b[^>]*>([\s\S]*?)<\/w:r>/g;
@@ -536,8 +957,6 @@ export async function extractDocxReflow(params: {
       while ((tMatch = tokRe.exec(rXml)) !== null) {
         if (tMatch[1] !== undefined) {
           piece += unescapeXmlEntities(tMatch[1]);
-        } else if (tMatch[0].startsWith("<w:tab")) {
-          piece += " ";
         } else {
           piece += " ";
         }
@@ -562,6 +981,7 @@ export async function extractDocxReflow(params: {
       runs: hasStyledRun ? runs : [],
       styleVal,
       isRtl: bidiFlag || isPredominantlyRtl(joined),
+      numId,
     };
   };
 
@@ -570,6 +990,7 @@ export async function extractDocxReflow(params: {
   while ((nMatch = nodeRe.exec(bodyXml)) !== null) {
     const chunk = nMatch[0];
     if (chunk.startsWith("<w:tbl")) {
+      flushPendingList();
       const rows: string[][] = [];
       const rowRe = /<w:tr\b[^>]*>([\s\S]*?)<\/w:tr>/g;
       let rowMatch: RegExpExecArray | null;
@@ -590,7 +1011,6 @@ export async function extractDocxReflow(params: {
         if (cells.some(Boolean)) rows.push(cells);
       }
       if (rows.length > 0) {
-        const tableLen = rows.flat().join(" ").length;
         blocks.push({
           id: `dx_${counter++}`,
           page: estimateLogicalPage(charCursor),
@@ -599,15 +1019,40 @@ export async function extractDocxReflow(params: {
           confidence: 1,
           sourceType: "digital",
         });
-        charCursor += tableLen;
+        charCursor += countNonWhitespaceChars(rows.flat().join(""));
       }
       continue;
     }
 
     const parsed = parseParagraph(chunk);
-    if (!parsed) continue;
+    if (!parsed) {
+      flushPendingList();
+      continue;
+    }
     const page = estimateLogicalPage(charCursor);
-    charCursor += parsed.text.length;
+    charCursor += countNonWhitespaceChars(parsed.text);
+
+    if (parsed.numId) {
+      const ordered = numIdToOrdered.get(parsed.numId) ?? false;
+      if (
+        pendingList &&
+        pendingList.ordered === ordered &&
+        pendingList.numId === parsed.numId
+      ) {
+        pendingList.items.push(parsed.text);
+      } else {
+        flushPendingList();
+        pendingList = {
+          ordered,
+          numId: parsed.numId,
+          items: [parsed.text],
+          page,
+        };
+      }
+      continue;
+    }
+
+    flushPendingList();
 
     const headingMatch = /^(?:heading|title)\s*([1-6])?/i.exec(parsed.styleVal);
     if (headingMatch) {
@@ -637,18 +1082,22 @@ export async function extractDocxReflow(params: {
     }
   }
 
+  flushPendingList();
+
+  // DOCX XML lacks a separate raw plain-text baseline; report retentionBasis honestly as "unavailable".
   return finalizeUniversalBook({
     ...params,
     blocks,
     chapters: [],
-    rawCharCount: charCursor,
+    rawCharCount: 0,
+    retentionBasis: "unavailable",
     formatLabel: "DOCX",
   });
 }
 
 /**
- * Fetches and converts any supported non-PDF/non-EPUB digital book URL
- * (DOCX, TXT, MD, HTML) into a ReflowBook.
+ * Fetches, caches (versioned memory + IndexedDB keyed by content hash), and converts
+ * any supported non-PDF/non-EPUB digital book URL (DOCX, TXT, MD, HTML) into a ReflowBook.
  */
 export async function extractUniversalReflow(params: {
   bookId: string;
@@ -658,46 +1107,77 @@ export async function extractUniversalReflow(params: {
   author?: string;
   language?: string;
   signal?: AbortSignal;
+  forceRefresh?: boolean;
 }): Promise<ReflowBook> {
+  if (!params.forceRefresh) {
+    const urlHit = await loadCachedUniversalBook({
+      bookId: params.bookId,
+      url: params.url,
+    });
+    if (urlHit) return urlHit;
+  }
+
   const res = await fetch(params.url, { signal: params.signal });
   if (!res.ok) {
     throw new Error(`Could not load book file (HTTP ${res.status})`);
   }
   const buffer = await res.arrayBuffer();
+  const sourceHash = computeFastSourceHash(buffer);
 
+  if (!params.forceRefresh) {
+    const hashHit = await loadCachedUniversalBook({
+      bookId: params.bookId,
+      sourceHash,
+    });
+    if (hashHit) return hashHit;
+  }
+
+  let parsed: ReflowBook;
   switch (params.format) {
     case "docx":
-      return extractDocxReflow({
+      parsed = await extractDocxReflow({
         bookId: params.bookId,
         data: buffer,
         title: params.title,
         author: params.author,
         language: params.language,
       });
+      break;
     case "md":
-      return extractMarkdownReflow({
+      parsed = extractMarkdownReflow({
         bookId: params.bookId,
         text: decodeBookTextBuffer(buffer),
         title: params.title,
         author: params.author,
         language: params.language,
       });
+      break;
     case "html":
-      return extractHtmlReflow({
+      parsed = extractHtmlReflow({
         bookId: params.bookId,
         html: decodeBookTextBuffer(buffer),
         title: params.title,
         author: params.author,
         language: params.language,
       });
+      break;
     case "txt":
     default:
-      return extractTxtReflow({
+      parsed = extractTxtReflow({
         bookId: params.bookId,
         text: decodeBookTextBuffer(buffer),
         title: params.title,
         author: params.author,
         language: params.language,
       });
+      break;
   }
+
+  await saveCachedUniversalBook({
+    book: parsed,
+    url: params.url,
+    sourceHash,
+  });
+
+  return parsed;
 }

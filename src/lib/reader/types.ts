@@ -153,6 +153,8 @@ export interface ExtractionIntegritySummary {
   normalizedCharCount: number;
   reconstructedCharCount: number;
   retentionRatio: number;
+  /** How retentionRatio was derived: exact non-whitespace comparison, OCR/fallback estimate, or unavailable when source lacks a raw plain-text baseline. */
+  retentionBasis?: "exact" | "estimated" | "unavailable";
   runsConsistencyPassed: boolean;
   runsMismatchesRepaired: number;
   legacyHindiPagesConverted: number[];

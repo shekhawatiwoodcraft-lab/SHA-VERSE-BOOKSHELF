@@ -1,11 +1,17 @@
 /**
- * Drives PDF → flowing text extraction with hybrid backend manifest hydration,
- * offline-first IndexedDB cache, and progressive page-by-page streaming so
- * the reader remains responsive across small digital books and 500+ page PDFs.
+ * Drives PDF → flowing text extraction with:
+ *   - Layer 1: Synchronous in-memory LRU cache (0ms instant switch)
+ *   - Layer 2: Versioned IndexedDB cache validated against source URL/version + algorithm version
+ *   - Layer 3: Persisted backend manifest hydration (when already converted server-side)
+ *   - Layer 4: Progressive streaming extraction using the shared PDFDocumentProxy session
+ *
+ * Guarantees duplicate-job prevention, safe abort/race-condition protection when
+ * switching books rapidly, and automatic invalidation when a PDF file is updated.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { extractReflowBook } from "@/lib/reader/extract";
 import { clearCachedBook, loadCachedBook, peekCachedBook, saveCachedBook } from "@/lib/reader/cache";
+import { buildPdfCacheIdentity, invalidatePdfSessionForBook } from "@/lib/reader/pdfSession";
 import {
   fetchPdfChapter,
   fetchPdfDocumentManifest,
@@ -31,6 +37,8 @@ interface Options {
   ocrLanguage?: string;
 }
 
+export type ReflowCacheHitLayer = "memory" | "indexeddb" | "remote" | "none";
+
 interface State {
   book: ReflowBook | null;
   status: "idle" | "cached" | "extracting" | "ready" | "error";
@@ -40,6 +48,7 @@ interface State {
   totalPages: number;
   error: string | null;
   fromCache: boolean;
+  cacheHitLayer: ReflowCacheHitLayer;
   qualityReport: ExtractionQualityReport | null;
   documentVersion: number;
 }
@@ -53,11 +62,17 @@ const INITIAL: State = {
   totalPages: 0,
   error: null,
   fromCache: false,
+  cacheHitLayer: "none",
   qualityReport: null,
   documentVersion: 1,
 };
 
-function makeReadyState(book: ReflowBook, fromCache: boolean, documentVersion?: number): State {
+function makeReadyState(
+  book: ReflowBook,
+  fromCache: boolean,
+  cacheHitLayer: ReflowCacheHitLayer,
+  documentVersion?: number,
+): State {
   return {
     book,
     status: "ready",
@@ -67,6 +82,7 @@ function makeReadyState(book: ReflowBook, fromCache: boolean, documentVersion?: 
     totalPages: book.meta.totalPages,
     error: null,
     fromCache,
+    cacheHitLayer,
     qualityReport: book.meta.qualityReport ?? null,
     documentVersion: documentVersion ?? book.meta.documentVersion ?? 1,
   };
@@ -74,8 +90,8 @@ function makeReadyState(book: ReflowBook, fromCache: boolean, documentVersion?: 
 
 function getStreamingPaintIntervalMs(pageNumber: number): number {
   if (pageNumber <= 2) return 0;
-  if (pageNumber <= 25) return 600;
-  return 1200;
+  if (pageNumber <= 25) return 500;
+  return 1100;
 }
 
 function manifestToReflowBook(
@@ -134,28 +150,49 @@ export function useReflowBook({
   ocr,
   ocrLanguage,
 }: Options) {
+  const sourceIdentity = bookId
+    ? buildPdfCacheIdentity({ bookId, url, ocr, ocrLanguage })
+    : "";
+
   const [state, setState] = useState<State>(() => {
-    if (enabled && bookId) {
-      const hit = peekCachedBook(bookId);
-      if (hit) return makeReadyState(hit, true);
+    if (enabled && bookId && url) {
+      const hit = peekCachedBook(bookId, sourceIdentity);
+      if (hit) return makeReadyState(hit, true, "memory");
     }
     return INITIAL;
   });
+
   const abortRef = useRef<AbortController | null>(null);
   const runIdRef = useRef(0);
   const activeRunKeyRef = useRef<string | null>(null);
 
   // Keep latest metadata/url in refs so async title/author/signed-URL refreshes
   // never abort and restart an in-flight PDF conversion from page 1.
-  const latestMetaRef = useRef({ url, title, author, metadataLanguage, ocr, ocrLanguage });
-  latestMetaRef.current = { url, title, author, metadataLanguage, ocr, ocrLanguage };
+  const latestMetaRef = useRef({
+    url,
+    title,
+    author,
+    metadataLanguage,
+    ocr,
+    ocrLanguage,
+    sourceIdentity,
+  });
+  latestMetaRef.current = {
+    url,
+    title,
+    author,
+    metadataLanguage,
+    ocr,
+    ocrLanguage,
+    sourceIdentity,
+  };
 
   const run = useCallback(
     async (force: boolean) => {
       const current = latestMetaRef.current;
       if (!enabled || !bookId || !current.url) return;
 
-      const runKey = `${bookId}:${enabled ? 1 : 0}:${current.ocr ? 1 : 0}:${current.ocrLanguage || ""}`;
+      const runKey = current.sourceIdentity;
       if (!force && activeRunKeyRef.current === runKey) return;
       activeRunKeyRef.current = runKey;
 
@@ -166,9 +203,9 @@ export function useReflowBook({
 
       // 0) Instant synchronous in-memory LRU cache hit (zero spinner flash)
       if (!force) {
-        const memCached = peekCachedBook(bookId);
+        const memCached = peekCachedBook(bookId, current.sourceIdentity);
         if (memCached) {
-          setState(makeReadyState(memCached, true));
+          setState(makeReadyState(memCached, true, "memory"));
           return;
         }
       }
@@ -183,11 +220,12 @@ export function useReflowBook({
 
       if (force) {
         await clearCachedBook(bookId);
+        invalidatePdfSessionForBook(bookId);
       } else {
-        // 1) Fast offline IndexedDB cache hit
-        const cached = await loadCachedBook(bookId);
-        if (cached && runId === runIdRef.current) {
-          setState(makeReadyState(cached, true));
+        // 1) Fast offline IndexedDB cache hit (validated against sourceIdentity & algorithm version)
+        const cached = await loadCachedBook(bookId, current.sourceIdentity);
+        if (cached && runId === runIdRef.current && !controller.signal.aborted) {
+          setState(makeReadyState(cached, true, "indexeddb"));
           return;
         }
 
@@ -206,7 +244,8 @@ export function useReflowBook({
               doc?.manifest &&
               doc.manifest.status === "completed" &&
               doc.manifest.totalPages > 0 &&
-              runId === runIdRef.current
+              runId === runIdRef.current &&
+              !controller.signal.aborted
             ) {
               let blocks = doc.blocks ?? [];
               if (blocks.length === 0 && doc.manifest.chapters.length > 0) {
@@ -224,8 +263,8 @@ export function useReflowBook({
                   latestMetaRef.current.title,
                   latestMetaRef.current.author,
                 );
-                void saveCachedBook(hydrated);
-                setState(makeReadyState(hydrated, true, doc.manifest.versionNumber));
+                void saveCachedBook(hydrated, current.sourceIdentity);
+                setState(makeReadyState(hydrated, true, "remote", doc.manifest.versionNumber));
                 return;
               }
             }
@@ -235,8 +274,8 @@ export function useReflowBook({
         }
       }
 
-      // 3) Progressive streaming extraction on client so page 1 renders fast WITHOUT
-      // competing against a simultaneous duplicate server PDF download + OCR job.
+      // 3) Progressive streaming extraction reusing the shared PDFDocumentProxy session
+      // so page 1 renders fast WITHOUT downloading or parsing the PDF a second time.
       try {
         let lastPaint = 0;
         for await (const step of extractReflowBook(current.url, {
@@ -271,12 +310,13 @@ export function useReflowBook({
             totalPages: step.totalPages,
             error: null,
             fromCache: false,
+            cacheHitLayer: "none",
             qualityReport: step.book.meta.qualityReport ?? null,
             documentVersion: step.book.meta.documentVersion ?? 1,
           });
 
           if (step.done) {
-            void saveCachedBook(step.book);
+            void saveCachedBook(step.book, current.sourceIdentity);
             // Queue background server persistence ONLY after local extraction finishes
             // so the two never fight for bandwidth/CPU during book open.
             if (!remoteAlreadyReady || force) {
@@ -312,9 +352,10 @@ export function useReflowBook({
         }));
       }
     },
-    [bookId, enabled, ocr, ocrLanguage],
+    [bookId, enabled],
   );
 
+  // Trigger on book/enable/sourceIdentity changes (ignores ephemeral signed-URL token refreshes)
   const hasUrl = Boolean(url);
   useEffect(() => {
     if (!enabled || !bookId || !hasUrl) {
@@ -326,7 +367,7 @@ export function useReflowBook({
       abortRef.current?.abort();
       activeRunKeyRef.current = null;
     };
-  }, [run, bookId, enabled, hasUrl]);
+  }, [run, bookId, enabled, hasUrl, sourceIdentity]);
 
   const reprocess = useCallback(() => {
     activeRunKeyRef.current = null;

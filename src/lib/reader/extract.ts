@@ -52,6 +52,13 @@ import {
   type RawTextItem,
 } from "./layoutEngine";
 import type { OcrWorker } from "./ocr";
+import {
+  acquirePdfSession,
+  getSessionPdfMetadata,
+  getSessionPdfOutline,
+  type PdfMetadataInfo,
+  type PdfOutlineNode,
+} from "./pdfSession";
 
 export {
   buildLines,
@@ -408,65 +415,43 @@ export async function* extractReflowBook(
   options: ExtractOptions,
 ): AsyncGenerator<ExtractProgress> {
   const startedAt = Date.now();
-  const loadingTask = pdfjsLib.getDocument({
+  const acquired = await acquirePdfSession({
+    bookId: options.bookId,
     url,
-    cMapUrl: `https://cdn.jsdelivr.net/npm/pdfjs-dist@${pdfjsLib.version}/cmaps/`,
-    cMapPacked: true,
-    standardFontDataUrl: `https://cdn.jsdelivr.net/npm/pdfjs-dist@${pdfjsLib.version}/standard_fonts/`,
-    disableStream: false,
-    disableAutoFetch: false,
-    rangeChunkSize: 1048576,
-    withCredentials: false,
+    signal: options.signal,
   });
-  const pdf = await loadingTask.promise;
-
+  const pdf = acquired.session.pdf;
+  try {
   let counter = 0;
   const nextId = () => `b${counter++}`;
   const ctx: GroupContext = { bodySize: 12, bodySamples: [], dehyphenatedCount: 0 };
   const edgeStats: EdgeFilterStats = { removedHeaders: 0, removedFooters: 0, removedRecords: [] };
 
-  interface PdfMetadataInfo {
-    Title?: string;
-    Author?: string;
-    Language?: string;
-  }
-
-  // Kick off outline resolution in the background so Page 1 renders immediately
-  // without waiting for dozens of sequential getDestination/getPageIndex calls.
+  // Reuse cached/deduplicated outline from the shared PDF session so Page 1 renders immediately.
   const outlinePages = new Map<number, string>();
   const pageFirstBlockIndex = new Map<number, number>();
   const outlinePromise = (async () => {
     const resolvedChapters: ReflowBook["chapters"] = [];
     try {
-      const outline = await pdf.getOutline();
+      const outline = await getSessionPdfOutline(acquired.session);
       if (outline?.length) {
-        type PdfOutlineNode = NonNullable<typeof outline>[number];
-        const walk = async (items: PdfOutlineNode[], level: number) => {
+        const walk = (items: PdfOutlineNode[], level: number) => {
           for (const item of items) {
-            try {
-              const dest =
-                typeof item.dest === "string" ? await pdf.getDestination(item.dest) : item.dest;
-              if (dest?.[0]) {
-                const pageIndex = await pdf.getPageIndex(dest[0]);
-                const pageNum = pageIndex + 1;
-                if (!outlinePages.has(pageNum)) {
-                  outlinePages.set(pageNum, item.title);
-                }
-                resolvedChapters.push({
-                  id: `c${resolvedChapters.length}`,
-                  title: item.title,
-                  blockIndex: pageFirstBlockIndex.get(pageNum) ?? -1,
-                  page: pageNum,
-                  level,
-                });
-              }
-            } catch {
-              /* skip unresolvable outline entries */
+            const pageNum = Math.max(1, item.pageNumber || 1);
+            if (!outlinePages.has(pageNum)) {
+              outlinePages.set(pageNum, item.title);
             }
-            if (item.items?.length && level < 2) await walk(item.items, level + 1);
+            resolvedChapters.push({
+              id: `c${resolvedChapters.length}`,
+              title: item.title,
+              blockIndex: pageFirstBlockIndex.get(pageNum) ?? -1,
+              page: pageNum,
+              level,
+            });
+            if (item.items?.length && level < 2) walk(item.items, level + 1);
           }
         };
-        await walk(outline, 0);
+        walk(outline, 0);
       }
     } catch {
       /* outline is optional */
@@ -476,7 +461,7 @@ export async function* extractReflowBook(
 
   let info: PdfMetadataInfo = {};
   try {
-    info = ((await pdf.getMetadata())?.info as PdfMetadataInfo | undefined) ?? {};
+    info = await getSessionPdfMetadata(acquired.session);
   } catch {
     /* metadata is optional */
   }
@@ -578,7 +563,7 @@ export async function* extractReflowBook(
         }
         const combinedFont = [fn, realFontName, family].filter(Boolean).join(" ");
         if (typeof it.str === "string") {
-          rawCharCount += it.str.trim().length;
+          rawCharCount += it.str.replace(/\s+/g, "").length;
         }
         return {
           ...it,
@@ -588,7 +573,7 @@ export async function* extractReflowBook(
 
       let lines = buildLines(rawItems);
       for (const l of lines) {
-        normalizedCharCount += l.text.length;
+        normalizedCharCount += l.text.replace(/\s+/g, "").length;
         puaGlyphsMapped += l.puaMapped ?? 0;
         puaGlyphsUnmapped += l.puaUnmapped ?? 0;
         if (l.legacyHindiConverted) legacyHindiPages.add(pageNumber);
@@ -978,11 +963,10 @@ export async function* extractReflowBook(
   };
   meta.qualityReport = qualityReport;
 
-  try {
-    await pdf.destroy();
-  } catch {
-    /* ignore */
-  }
-
   yield { page: pdf.numPages, totalPages: pdf.numPages, book, done: true, ocrUsed };
+  } finally {
+    // Release shared session reference WITHOUT destroying the PDFDocumentProxy so
+    // switching back to Original PDF Mode stays instantaneous (safe on abort/error too).
+    acquired.release();
+  }
 }

@@ -22,6 +22,12 @@ function normalizeCompactForMatch(input: string): string {
   return normalizeReaderText(input).replace(/\s+/g, " ").trim();
 }
 
+/** Count visible (non-whitespace) characters consistently across raw and reconstructed text. */
+export function countNonWhitespaceChars(input: string): number {
+  if (!input) return 0;
+  return input.replace(/\s+/g, "").length;
+}
+
 export function reconcileRunsWithBlockText(
   text: string,
   runs?: InlineRun[],
@@ -78,7 +84,7 @@ export function verifyAndRepairBookIntegrity(
       if (normalized && normalized !== block.text) {
         block.text = normalized;
       }
-      reconstructedCharCount += block.text.length;
+      reconstructedCharCount += countNonWhitespaceChars(block.text);
 
       if (block.runs) {
         const reconciled = reconcileRunsWithBlockText(block.text, block.runs);
@@ -119,9 +125,9 @@ export function verifyAndRepairBookIntegrity(
       prevComparableKey = compactKey;
       prevPage = block.page;
     } else if (block.type === "list") {
-      reconstructedCharCount += block.items.join(" ").length;
+      reconstructedCharCount += countNonWhitespaceChars(block.items.join(""));
     } else if (block.type === "table") {
-      reconstructedCharCount += block.rows.flat().join(" ").length;
+      reconstructedCharCount += countNonWhitespaceChars(block.rows.flat().join(""));
     }
   }
 
@@ -164,9 +170,10 @@ export function verifyAndRepairBookIntegrity(
   }
 
   const rawDenom = Math.max(1, params.rawCharCount);
-  const retentionRatio = Number(
-    Math.min(1.5, reconstructedCharCount / rawDenom).toFixed(3),
-  );
+  const retentionRatio =
+    params.rawCharCount > 0
+      ? Number(Math.min(1, Math.max(0, reconstructedCharCount / rawDenom)).toFixed(3))
+      : 0;
 
   if (
     params.rawCharCount >= 200 &&
@@ -186,6 +193,7 @@ export function verifyAndRepairBookIntegrity(
     normalizedCharCount: params.normalizedCharCount,
     reconstructedCharCount,
     retentionRatio,
+    retentionBasis: params.rawCharCount > 0 ? "exact" : "unavailable",
     runsConsistencyPassed: runsMismatchesRepaired === 0,
     runsMismatchesRepaired,
     legacyHindiPagesConverted: params.legacyHindiPagesConverted,
