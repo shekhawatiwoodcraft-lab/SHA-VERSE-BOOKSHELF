@@ -536,6 +536,14 @@ class RealtimeSyncManager {
             void qc.invalidateQueries({ queryKey: ["channel-analytics-raw", channelId] });
             void qc.invalidateQueries({ queryKey: ["channels", "books"] });
             void qc.invalidateQueries({ queryKey: ["books", "subscribed"] });
+            void qc.invalidateQueries({
+              predicate: (q) => {
+                const key = q.queryKey[0];
+                if (key !== "book" && !(key === "books" && q.queryKey[1] === "detail")) return false;
+                const data = q.state.data as { channel_id?: string; channel?: { id?: string } } | null | undefined;
+                return data?.channel_id === channelId || data?.channel?.id === channelId;
+              },
+            });
           },
         )
         .on(
@@ -1142,6 +1150,13 @@ class RealtimeSyncManager {
       };
     });
 
+    if (raw.subscribers_count !== undefined) {
+      qc.setQueryData<
+        { totalBooks: number; totalViews: number; totalDownloads: number; subscribers: number } | null | undefined
+      >(["channelMetrics", raw.id], (prev) =>
+        prev ? { ...prev, subscribers: Number(raw.subscribers_count) || 0 } : prev,
+      );
+    }
     void qc.invalidateQueries({ queryKey: ["channelMetrics", raw.id] });
     void qc.invalidateQueries({ queryKey: ["channel-metrics", raw.id] });
     void qc.invalidateQueries({ queryKey: ["channel-analytics-raw", raw.id] });

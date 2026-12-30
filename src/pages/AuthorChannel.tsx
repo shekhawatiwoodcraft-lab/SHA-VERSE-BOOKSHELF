@@ -57,6 +57,8 @@ const AuthorChannel = () => {
       return data;
     },
     enabled: !!channelId,
+    staleTime: 0,
+    refetchOnMount: "always",
   });
 
   // Fetch books with real-time updates
@@ -111,6 +113,8 @@ const AuthorChannel = () => {
       };
     },
     enabled: !!channelId,
+    staleTime: 0,
+    refetchOnMount: "always",
   });
 
   const { data: isSubscribed } = useQuery({
@@ -165,9 +169,18 @@ const AuthorChannel = () => {
       queryClient.invalidateQueries({ queryKey: ["author-subscribed", channelId, user?.id] });
       queryClient.invalidateQueries({ queryKey: ["author-channel", channelId] });
       queryClient.invalidateQueries({ queryKey: ["channel-metrics", channelId] });
+      queryClient.invalidateQueries({ queryKey: ["channelMetrics", channelId] });
       queryClient.invalidateQueries({ queryKey: ["channel-analytics-raw", channelId] });
       queryClient.invalidateQueries({ queryKey: ["channels", "books"] });
       queryClient.invalidateQueries({ queryKey: ["books", "subscribed"] });
+      queryClient.invalidateQueries({
+        predicate: (q) => {
+          const key = q.queryKey[0];
+          if (key !== "book" && !(key === "books" && q.queryKey[1] === "detail")) return false;
+          const data = q.state.data as { channel_id?: string; channel?: { id?: string } } | null | undefined;
+          return data?.channel_id === channelId || data?.channel?.id === channelId;
+        },
+      });
       toast.success(isSubscribed ? "Unsubscribed" : "Subscribed!");
     },
   });

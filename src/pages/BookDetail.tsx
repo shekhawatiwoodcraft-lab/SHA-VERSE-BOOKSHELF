@@ -33,6 +33,7 @@ import CommentSection from "@/components/bookshelf/CommentSection";
 import { BannerAd, NativeAdCard, NativeAdSlot } from "@/components/ads";
 import { isNativeAdsSupported } from "@/lib/ads/native/bridge";
 import { BOOK_PUBLIC_COLUMNS } from "@/lib/constants/bookshelf";
+import { excludeSeedBooks } from "@/modules/bookshelf/lib/seedFilter";
 import { useRegisterBackOverlay, useSmartBack } from "@/lib/navigation";
 import { isSchemaMissingError } from "@/integrations/supabase/config";
 import { useRealtimeScope } from "@/hooks/useRealtimeScope";
@@ -115,20 +116,24 @@ const BookDetail = () => {
       return data;
     },
     enabled: !!bookId,
+    staleTime: 0,
+    refetchOnMount: "always",
   });
 
   // Fetch channel metrics (scoped strictly to this book's channel_id)
-  const channelId: string | undefined = book?.channel?.id;
+  const channelId: string | undefined = book?.channel?.id ?? book?.channel_id;
   const { data: channelMetrics } = useQuery({
     queryKey: ["channelMetrics", channelId],
     queryFn: async () => {
       if (!channelId) return null;
 
       const [booksRes, channelRes] = await Promise.all([
-        supabase
-          .from("books")
-          .select("views_count, downloads_count")
-          .eq("channel_id", channelId),
+        excludeSeedBooks(
+          supabase
+            .from("books")
+            .select("views_count, downloads_count")
+            .eq("channel_id", channelId),
+        ),
         supabase
           .from("channels")
           .select("subscribers_count")
@@ -138,7 +143,7 @@ const BookDetail = () => {
 
       if (booksRes.error) {
         if (isSchemaMissingError(booksRes.error)) {
-          return { totalBooks: 0, totalViews: 0, totalDownloads: 0, subscribers: book?.channel?.subscribers_count || 0 };
+          return { totalBooks: 0, totalViews: 0, totalDownloads: 0, subscribers: book?.channel?.subscribers_count ?? 0 };
         }
         throw booksRes.error;
       }
@@ -152,11 +157,17 @@ const BookDetail = () => {
         totalViews,
         totalDownloads,
         subscribers:
-          channelRes.data?.subscribers_count ?? (book?.channel?.subscribers_count || 0),
+          channelRes.data?.subscribers_count ?? (book?.channel?.subscribers_count ?? 0),
       };
     },
     enabled: !!channelId,
+    staleTime: 0,
+    refetchOnMount: "always",
   });
+
+  // Single live source of truth so channel card and Subscribers box never diverge
+  const liveSubscribersCount =
+    channelMetrics?.subscribers ?? book?.channel?.subscribers_count ?? 0;
 
 
   useRealtimeScope([
@@ -182,7 +193,8 @@ const BookDetail = () => {
           setViewsTracked(true);
           if (counted) {
             queryClient.invalidateQueries({ queryKey: ["book", bookId] });
-            queryClient.invalidateQueries({ queryKey: ["channelMetrics"] });
+            queryClient.invalidateQueries({ queryKey: ["channelMetrics", channelId] });
+            queryClient.invalidateQueries({ queryKey: ["channel-metrics", channelId] });
             queryClient.invalidateQueries({ queryKey: ["book-analytics-raw", bookId] });
           }
         } catch (e) {
@@ -191,7 +203,7 @@ const BookDetail = () => {
       };
       void trackView();
     }
-  }, [book, bookId, viewsTracked, queryClient, location.state]);
+  }, [book, bookId, channelId, viewsTracked, queryClient, location.state]);
 
   const {
     isLiked,
@@ -408,7 +420,7 @@ const BookDetail = () => {
                       />
                     </p>
                     <p className="text-xs text-muted-foreground">
-                      {formatCount(book.channel.subscribers_count || 0)} subscribers
+                      {formatCount(liveSubscribersCount)} subscribers
                     </p>
                   </div>
                   <Button size="sm" variant="secondary">Visit Channel</Button>
@@ -432,7 +444,7 @@ const BookDetail = () => {
                         <path d="M22 21v-2a4 4 0 0 0-3-3.87"></path>
                         <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
                       </svg>
-                      <div className="text-2xl font-bold">{formatCount(channelMetrics.subscribers)}</div>
+                      <div className="text-2xl font-bold">{formatCount(liveSubscribersCount)}</div>
                       <div className="text-xs text-muted-foreground">Subscribers</div>
                     </div>
 
