@@ -6,7 +6,7 @@ import { useNavigate } from "react-router-dom";
 
 import { useQuery } from "@tanstack/react-query";
 
-import { Book, Check, ChevronsUpDown, Plus, Search, TrendingUp, Clock, Users, Grid, List, BookOpen, Heart, ChevronDown, ChevronUp, X, User, LogOut, Mail, Phone, Flame, Eye, ThumbsUp, ArrowRight, LayoutDashboard, Settings as SettingsIcon, Shield } from "lucide-react";
+import { Book, Check, ChevronsUpDown, Plus, Search, TrendingUp, Clock, Users, Grid, BookOpen, Heart, ChevronDown, ChevronUp, X, User, LogOut, Mail, Phone, Flame, Eye, ThumbsUp, ArrowRight, LayoutDashboard, Settings as SettingsIcon, Shield } from "lucide-react";
 
 import { Card } from "@/components/ui/card";
 
@@ -146,8 +146,6 @@ const Bookshelf = () => {
   const [page, setPage] = useState(0);
 
 
-
-  const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
 
   const [searchQuery, setSearchQuery] = useState("");
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState("");
@@ -806,58 +804,11 @@ const Bookshelf = () => {
                   </h2>
                   <p className="text-xs text-muted-foreground mt-0.5">Newest launches first</p>
                 </div>
-                <div className="flex items-center gap-2">
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    onClick={() => setViewMode("grid")}
-                    className={viewMode === "grid" ? "bg-accent" : ""}
-                  >
-                    <Grid className="w-4 h-4" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    onClick={() => setViewMode("list")}
-                    className={viewMode === "list" ? "bg-accent" : ""}
-                  >
-                    <List className="w-4 h-4" />
-                  </Button>
-                </div>
               </div>
 
-              {viewMode === "grid" ? (
-                <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-2 sm:gap-3">
-                  {renderBooksWithAds(books, 4, "recent-ad")}
-                </div>
-              ) : (
-                <div className="flex flex-col gap-2">
-                  {books.map((book) => (
-                    <Card
-                      key={book.id}
-                      className="p-3 flex gap-3 items-center hover:shadow-md transition-shadow cursor-pointer"
-                      onClick={() => navigate(`/bookshelf/book/${book.id}`)}
-                    >
-                      <div className="w-12 h-16 flex-shrink-0 rounded overflow-hidden bg-gradient-primary">
-                        {book.cover_url ? (
-                          <img key={book.cover_url} src={book.cover_url} alt={book.title} className="w-full h-full object-cover" />
-                        ) : (
-                          <div className="w-full h-full flex items-center justify-center">
-                            <Book className="w-5 h-5 text-white" />
-                          </div>
-                        )}
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <h3 className="font-semibold text-sm line-clamp-1">{book.title}</h3>
-                        <p className="text-xs text-muted-foreground line-clamp-1">{book.author}</p>
-                        <p className="text-[10px] text-muted-foreground mt-0.5">
-                          {(book.views_count || 0)} views{book.pages ? ` • ${book.pages} pages` : ""}
-                        </p>
-                      </div>
-                    </Card>
-                  ))}
-                </div>
-              )}
+              <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-2 sm:gap-3">
+                {renderBooksWithAds(books, 4, "recent-ad")}
+              </div>
 
               {isLoading && (
                 <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-2 sm:gap-3 mt-4">
@@ -973,94 +924,28 @@ const Bookshelf = () => {
                   </p>
                 </div>
               </div>
-              <div className="flex items-center gap-1.5">
-                <Button
-                  variant={viewMode === "grid" ? "default" : "ghost"}
-                  size="icon"
-                  aria-label="Grid view"
-                  onClick={() => setViewMode("grid")}
-                  className={viewMode === "grid" ? "bg-orange-600 hover:bg-orange-700 text-white" : ""}
-                >
-                  <Grid className="w-4 h-4" />
-                </Button>
-                <Button
-                  variant={viewMode === "list" ? "default" : "ghost"}
-                  size="icon"
-                  aria-label="List view"
-                  onClick={() => setViewMode("list")}
-                  className={viewMode === "list" ? "bg-orange-600 hover:bg-orange-700 text-white" : ""}
-                >
-                  <List className="w-4 h-4" />
-                </Button>
-              </div>
             </div>
 
             {/* Ranked Trending Books */}
             <section>
               {trendingBooks.length > 0 ? (
-                viewMode === "grid" ? (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4">
-                    {trendingBooks.map((book, idx) => (
-                      <div key={book.id} className="min-w-0 flex flex-col">
-                        <BookCard book={book} rankBadge={idx + 1} />
-                        <div className="flex items-center justify-center gap-3 pt-1.5 text-xs font-medium text-muted-foreground">
-                          <span className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400">
-                            <Eye className="w-3.5 h-3.5" />
-                            <span className="text-foreground/85">{book.views_count || 0}</span>
-                          </span>
-                          <span className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400">
-                            <ThumbsUp className="w-3.5 h-3.5" />
-                            <span className="text-foreground/85">{book.likes_count || 0}</span>
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="flex flex-col gap-2.5">
-                    {trendingBooks.map((book, idx) => (
-                      <Card
-                        key={book.id}
-                        role="article"
-                        tabIndex={0}
-                        onClick={() => navigate(`/bookshelf/book/${book.id}`)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            navigate(`/bookshelf/book/${book.id}`);
-                          }
-                        }}
-                        className="p-3 flex gap-3 items-center hover:shadow-md transition-shadow cursor-pointer"
-                      >
-                        <span className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-amber-100 dark:bg-amber-900/60 text-amber-900 dark:text-amber-300 font-bold text-xs shrink-0">
-                          #{idx + 1}
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4">
+                  {trendingBooks.map((book, idx) => (
+                    <div key={book.id} className="min-w-0 flex flex-col">
+                      <BookCard book={book} rankBadge={idx + 1} />
+                      <div className="flex items-center justify-center gap-3 pt-1.5 text-xs font-medium text-muted-foreground">
+                        <span className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400">
+                          <Eye className="w-3.5 h-3.5" />
+                          <span className="text-foreground/85">{book.views_count || 0}</span>
                         </span>
-                        <div className="w-12 h-16 flex-shrink-0 rounded overflow-hidden bg-gradient-primary">
-                          {book.cover_url ? (
-                            <img key={book.cover_url} src={book.cover_url} alt={book.title} className="w-full h-full object-cover" />
-                          ) : (
-                            <div className="w-full h-full flex items-center justify-center">
-                              <Book className="w-5 h-5 text-white" />
-                            </div>
-                          )}
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <h3 className="font-semibold text-sm line-clamp-1">{book.title}</h3>
-                          <p className="text-xs text-muted-foreground line-clamp-1">{book.author}</p>
-                          <div className="flex items-center gap-3 text-xs text-muted-foreground mt-1">
-                            <span className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400">
-                              <Eye className="w-3.5 h-3.5" /> {book.views_count || 0}
-                            </span>
-                            <span className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400">
-                              <ThumbsUp className="w-3.5 h-3.5" /> {book.likes_count || 0}
-                            </span>
-                            {book.pages ? <span>• {book.pages} pages</span> : null}
-                          </div>
-                        </div>
-                      </Card>
-                    ))}
-                  </div>
-                )
+                        <span className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400">
+                          <ThumbsUp className="w-3.5 h-3.5" />
+                          <span className="text-foreground/85">{book.likes_count || 0}</span>
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               ) : (
                 <Card className="p-8 text-center">
                   <TrendingUp className="w-12 h-12 mx-auto mb-4 text-muted-foreground" />
@@ -1309,163 +1194,83 @@ const Bookshelf = () => {
                           Finished
                         </button>
                       </div>
-
-                      <div className="flex items-center gap-1">
-                        <Button
-                          variant={viewMode === "grid" ? "default" : "ghost"}
-                          size="icon"
-                          aria-label="Grid view"
-                          onClick={() => setViewMode("grid")}
-                          className={viewMode === "grid" ? "bg-orange-600 hover:bg-orange-700 text-white" : ""}
-                        >
-                          <Grid className="w-4 h-4" />
-                        </Button>
-                        <Button
-                          variant={viewMode === "list" ? "default" : "ghost"}
-                          size="icon"
-                          aria-label="List view"
-                          onClick={() => setViewMode("list")}
-                          className={viewMode === "list" ? "bg-orange-600 hover:bg-orange-700 text-white" : ""}
-                        >
-                          <List className="w-4 h-4" />
-                        </Button>
-                      </div>
                     </div>
                   </div>
 
                   {filteredTracked.length > 0 ? (
-                    viewMode === "grid" ? (
-                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4">
-                        {filteredTracked.map((item) => {
-                          if (!item.book) return null;
-                          const stats = computeReadingProgressStats(item);
-                          const timeAgo = item.last_read_at
-                            ? formatDistanceToNow(new Date(item.last_read_at), { addSuffix: true }).replace(/^about\s+/i, "")
-                            : "recently";
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4">
+                      {filteredTracked.map((item) => {
+                        if (!item.book) return null;
+                        const stats = computeReadingProgressStats(item);
+                        const timeAgo = item.last_read_at
+                          ? formatDistanceToNow(new Date(item.last_read_at), { addSuffix: true }).replace(/^about\s+/i, "")
+                          : "recently";
 
-                          return (
-                            <Card
-                              key={item.id}
-                              role="article"
-                              tabIndex={0}
-                              aria-label={`Resume ${item.book.title}`}
-                              className="overflow-hidden cursor-pointer group hover:shadow-glow transition-all flex flex-col"
-                              onClick={() => navigate(`/bookshelf/read/${item.book.id}`)}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter" || e.key === " ") {
-                                  e.preventDefault();
-                                  navigate(`/bookshelf/read/${item.book.id}`);
-                                }
-                              }}
-                            >
-                              <div className="relative aspect-[2/3] bg-gradient-primary overflow-hidden">
-                                {item.book.cover_url ? (
-                                  <img
-                                    key={item.book.cover_url}
-                                    src={item.book.cover_url}
-                                    alt={item.book.title}
-                                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                        return (
+                          <Card
+                            key={item.id}
+                            role="article"
+                            tabIndex={0}
+                            aria-label={`Resume ${item.book.title}`}
+                            className="overflow-hidden cursor-pointer group hover:shadow-glow transition-all flex flex-col"
+                            onClick={() => navigate(`/bookshelf/read/${item.book.id}`)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                navigate(`/bookshelf/read/${item.book.id}`);
+                              }
+                            }}
+                          >
+                            <div className="relative aspect-[2/3] bg-gradient-primary overflow-hidden">
+                              {item.book.cover_url ? (
+                                <img
+                                  key={item.book.cover_url}
+                                  src={item.book.cover_url}
+                                  alt={item.book.title}
+                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                />
+                              ) : (
+                                <div className="w-full h-full flex items-center justify-center">
+                                  <Book className="w-10 h-10 text-white" />
+                                </div>
+                              )}
+
+                              {/* Bottom Progress Overlay matching Screenshot 695 */}
+                              <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/65 to-transparent pt-8 pb-2 px-2.5 text-white">
+                                <div className="flex items-center justify-between text-[11px] font-medium mb-1">
+                                  <span>{stats.percent}% read</span>
+                                  <span>Page {stats.currentPage}/{stats.totalPages}</span>
+                                </div>
+                                <div className="h-1 w-full bg-white/25 rounded-full overflow-hidden">
+                                  <div
+                                    className="h-full bg-blue-500 rounded-full transition-all"
+                                    style={{ width: `${stats.percent}%` }}
                                   />
-                                ) : (
-                                  <div className="w-full h-full flex items-center justify-center">
-                                    <Book className="w-10 h-10 text-white" />
-                                  </div>
-                                )}
-
-                                {/* Bottom Progress Overlay matching Screenshot 695 */}
-                                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/65 to-transparent pt-8 pb-2 px-2.5 text-white">
-                                  <div className="flex items-center justify-between text-[11px] font-medium mb-1">
-                                    <span>{stats.percent}% read</span>
-                                    <span>Page {stats.currentPage}/{stats.totalPages}</span>
-                                  </div>
-                                  <div className="h-1 w-full bg-white/25 rounded-full overflow-hidden">
-                                    <div
-                                      className="h-full bg-blue-500 rounded-full transition-all"
-                                      style={{ width: `${stats.percent}%` }}
-                                    />
-                                  </div>
                                 </div>
                               </div>
+                            </div>
 
-                              <div className="p-2.5 sm:p-3 flex-1 flex flex-col justify-between">
-                                <div>
-                                  <h3 className="font-semibold text-xs sm:text-sm line-clamp-1">
-                                    {item.book.title}
-                                  </h3>
-                                  <p className="text-[11px] text-muted-foreground truncate mt-0.5">
-                                    {item.book.author}
-                                  </p>
-                                </div>
-
-                                <div className="flex items-center justify-between gap-2 mt-2.5 text-[11px]">
-                                  <span className="text-muted-foreground truncate">{timeAgo}</span>
-                                  <span className="inline-flex items-center gap-0.5 font-semibold text-blue-600 dark:text-blue-400 group-hover:underline shrink-0">
-                                    Resume <ArrowRight className="w-3 h-3" />
-                                  </span>
-                                </div>
-                              </div>
-                            </Card>
-                          );
-                        })}
-                      </div>
-                    ) : (
-                      <div className="space-y-3">
-                        {filteredTracked.map((item) => {
-                          if (!item.book) return null;
-                          const stats = computeReadingProgressStats(item);
-                          const timeAgo = item.last_read_at
-                            ? formatDistanceToNow(new Date(item.last_read_at), { addSuffix: true }).replace(/^about\s+/i, "")
-                            : "recently";
-                          return (
-                            <Card
-                              key={item.id}
-                              role="article"
-                              tabIndex={0}
-                              className="p-4 flex gap-4 items-center hover:shadow-md transition-shadow cursor-pointer"
-                              onClick={() => navigate(`/bookshelf/read/${item.book.id}`)}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter" || e.key === " ") {
-                                  e.preventDefault();
-                                  navigate(`/bookshelf/read/${item.book.id}`);
-                                }
-                              }}
-                            >
-                              <div className="w-16 h-24 flex-shrink-0 rounded-lg overflow-hidden bg-gradient-primary">
-                                {item.book.cover_url ? (
-                                  <img key={item.book.cover_url} src={item.book.cover_url} alt={item.book.title} className="w-full h-full object-cover" />
-                                ) : (
-                                  <div className="w-full h-full flex items-center justify-center">
-                                    <Book className="w-6 h-6 text-white" />
-                                  </div>
-                                )}
-                              </div>
-                              <div className="flex-1 min-w-0">
-                                <h3 className="font-semibold line-clamp-1">{item.book.title}</h3>
-                                <p className="text-sm text-muted-foreground">{item.book.author}</p>
-                                <div className="mt-2">
-                                  <div className="flex items-center justify-between text-xs text-muted-foreground mb-1">
-                                    <span>Page {stats.currentPage} of {stats.totalPages}</span>
-                                    <span>{stats.percent}%</span>
-                                  </div>
-                                  <div className="h-1.5 bg-muted rounded-full overflow-hidden">
-                                    <div
-                                      className="h-full bg-blue-500 rounded-full transition-all"
-                                      style={{ width: `${stats.percent}%` }}
-                                    />
-                                  </div>
-                                </div>
-                                <p className="text-xs text-muted-foreground mt-2">
-                                  Last read {timeAgo}
+                            <div className="p-2.5 sm:p-3 flex-1 flex flex-col justify-between">
+                              <div>
+                                <h3 className="font-semibold text-xs sm:text-sm line-clamp-1">
+                                  {item.book.title}
+                                </h3>
+                                <p className="text-[11px] text-muted-foreground truncate mt-0.5">
+                                  {item.book.author}
                                 </p>
                               </div>
-                              <span className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 dark:text-blue-400 shrink-0">
-                                Resume <ArrowRight className="w-3.5 h-3.5" />
-                              </span>
-                            </Card>
-                          );
-                        })}
-                      </div>
-                    )
+
+                              <div className="flex items-center justify-between gap-2 mt-2.5 text-[11px]">
+                                <span className="text-muted-foreground truncate">{timeAgo}</span>
+                                <span className="inline-flex items-center gap-0.5 font-semibold text-blue-600 dark:text-blue-400 group-hover:underline shrink-0">
+                                  Resume <ArrowRight className="w-3 h-3" />
+                                </span>
+                              </div>
+                            </div>
+                          </Card>
+                        );
+                      })}
+                    </div>
                   ) : (
                     <Card className="p-8 text-center">
                       <BookOpen className="w-10 h-10 mx-auto mb-3 text-muted-foreground" />

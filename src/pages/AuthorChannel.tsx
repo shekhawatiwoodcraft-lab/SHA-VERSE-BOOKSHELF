@@ -7,7 +7,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useRealtimeScope } from "@/hooks/useRealtimeScope";
 import { formatDistanceToNow } from "date-fns";
 import {
-  ArrowLeft, Book, Users, Eye, Grid, List, Settings, Share2, Bell, BellOff, Edit, BarChart3
+  ArrowLeft, Book, Users, Eye, Settings, Share2, Bell, BellOff, Edit, BarChart3
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -18,7 +18,6 @@ import BookCard from "@/components/bookshelf/BookCard";
 import { ShareDialog } from "@/components/ShareDialog";
 import { BOOK_PUBLIC_COLUMNS } from "@/lib/constants/bookshelf";
 import { excludeSeedBooks } from "@/modules/bookshelf/lib/seedFilter";
-import { recordBookView } from "@/lib/analytics/tracking";
 import { ChannelAnalyticsPanel } from "@/components/bookshelf/analytics/ChannelAnalyticsPanel";
 import { toast } from "sonner";
 import { useRegisterBackOverlay, useSmartBack } from "@/lib/navigation";
@@ -37,7 +36,6 @@ const AuthorChannel = () => {
   const handleBack = useSmartBack("/bookshelf");
   const { user } = useAuth();
   const queryClient = useQueryClient();
-  const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [showShareDialog, setShowShareDialog] = useState(false);
   const [showManageStatusDialog, setShowManageStatusDialog] = useState(false);
   useRegisterBackOverlay(showShareDialog, "author-channel-share", () => setShowShareDialog(false));
@@ -377,24 +375,6 @@ const AuthorChannel = () => {
           <TabsContent value="books">
             <div className="flex items-center justify-between mb-4">
               <h2 className="font-semibold">All Books ({formatCount(booksCount)})</h2>
-              <div className="flex gap-2">
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  onClick={() => setViewMode("grid")}
-                  className={viewMode === "grid" ? "bg-accent" : ""}
-                >
-                  <Grid className="w-4 h-4" />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  onClick={() => setViewMode("list")}
-                  className={viewMode === "list" ? "bg-accent" : ""}
-                >
-                  <List className="w-4 h-4" />
-                </Button>
-              </div>
             </div>
 
             {booksLoading ? (
@@ -417,44 +397,10 @@ const AuthorChannel = () => {
                   {isOwner ? "Upload your first book to get started!" : "This author hasn't published any books yet."}
                 </p>
               </Card>
-            ) : viewMode === "grid" ? (
+            ) : (
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
                 {books.map((book) => (
                   <BookCard key={book.id} book={book} />
-                ))}
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {books.map((book) => (
-                  <Card
-                    key={book.id}
-                    className="p-4 flex gap-4 hover:shadow-md transition-shadow cursor-pointer"
-                    onClick={() => {
-                      void recordBookView(book.id);
-                      navigate(`/bookshelf/book/${book.id}`, { state: { countedView: true } });
-                    }}
-                  >
-                    <div className="w-20 h-28 flex-shrink-0 rounded-lg overflow-hidden bg-gradient-primary">
-                      {book.cover_url ? (
-                        <img src={book.cover_url} alt={book.title} className="w-full h-full object-cover" />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center">
-                          <Book className="w-8 h-8 text-white" />
-                        </div>
-                      )}
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <h3 className="font-semibold line-clamp-1">{book.title}</h3>
-                      <p className="text-sm text-muted-foreground">{book.author}</p>
-                      <p className="text-xs text-muted-foreground line-clamp-2 mt-1">{book.description}</p>
-                      <div className="flex items-center gap-3 mt-2 text-xs text-muted-foreground">
-                        <span className="flex items-center gap-1">
-                          <Eye className="w-3 h-3" /> {formatCount(book.views_count || 0)}
-                        </span>
-                        <span>{formatDistanceToNow(new Date(book.created_at), { addSuffix: true })}</span>
-                      </div>
-                    </div>
-                  </Card>
                 ))}
               </div>
             )}
