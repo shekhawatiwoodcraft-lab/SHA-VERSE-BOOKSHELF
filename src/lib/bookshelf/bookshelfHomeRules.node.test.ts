@@ -169,3 +169,43 @@ test("Favorite authors helpers isolate per-user storage keys and toggle cleanly"
   assert.deepEqual(parseStoredFavoriteIds(JSON.stringify(["ch-1", "ch-1", "", "ch-2"])), ["ch-1", "ch-2"]);
   assert.deepEqual(parseStoredFavoriteIds("not-json"), []);
 });
+
+test("Trending includes high-likes books with lower views in strict descending order", () => {
+  const candidates = [
+    { id: "b-low", views_count: 5, likes_count: 1, created_at: "2026-01-01T00:00:00Z" },
+    { id: "b-likes", views_count: 20, likes_count: 300, created_at: "2026-01-02T00:00:00Z" },
+    { id: "b-views", views_count: 400, likes_count: 10, created_at: "2026-01-03T00:00:00Z" },
+    { id: "b-mid", views_count: 100, likes_count: 40, created_at: "2026-01-04T00:00:00Z" },
+  ];
+
+  const ranked = rankTrendingBooks(candidates).slice(0, TRENDING_BOOKS_LIMIT);
+  // Scores: b-likes = 620, b-views = 420, b-mid = 180, b-low = 7
+  assert.deepEqual(
+    ranked.map((b) => b.id),
+    ["b-likes", "b-views", "b-mid", "b-low"],
+  );
+});
+
+test("Popular authors re-sorts immediately into descending order when subscriber counts update", () => {
+  const initial = [
+    { id: "a1", name: "Alpha", subscribers_count: 50, created_at: "2026-01-01T00:00:00Z" },
+    { id: "a2", name: "Beta", subscribers_count: 20, created_at: "2026-01-02T00:00:00Z" },
+    { id: "a3", name: "Gamma", subscribers_count: 5, created_at: "2026-01-03T00:00:00Z" },
+  ];
+  assert.deepEqual(
+    sortAuthorsByPopularity(initial).map((a) => a.id),
+    ["a1", "a2", "a3"],
+  );
+
+  // Live update boosts Gamma to top and Beta above Alpha
+  const updated = initial.map((a) => {
+    if (a.id === "a3") return { ...a, subscribers_count: 120 };
+    if (a.id === "a2") return { ...a, subscribers_count: 75 };
+    return a;
+  });
+  assert.deepEqual(
+    sortAuthorsByPopularity(updated).map((a) => a.id),
+    ["a3", "a2", "a1"],
+  );
+});
+

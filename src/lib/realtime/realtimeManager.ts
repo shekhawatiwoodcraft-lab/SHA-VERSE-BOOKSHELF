@@ -3,6 +3,11 @@ import type { RealtimeChannel, RealtimePostgresChangesPayload } from "@supabase/
 import { supabase } from "@/integrations/supabase/client";
 import { BOOK_PUBLIC_COLUMNS } from "@/lib/constants/bookshelf";
 import {
+  TRENDING_BOOKS_LIMIT,
+  rankTrendingBooks,
+  sortAuthorsByPopularity,
+} from "@/lib/bookshelf/trending";
+import {
   computeReconnectDelayMs,
   isSeedBookRecord,
   mergeBookRecord,
@@ -1066,6 +1071,15 @@ class RealtimeSyncManager {
         prev ? { ...prev, rows: patchBookInList(prev.rows, enriched) ?? prev.rows } : prev,
     );
 
+    if (enriched.views_count !== undefined || enriched.likes_count !== undefined) {
+      qc.setQueriesData<BookPatch[] | undefined>({ queryKey: ["books", "trending"] }, (prev) => {
+        if (!Array.isArray(prev)) return prev;
+        const patched = patchBookInList(prev, enriched) ?? prev;
+        return rankTrendingBooks(patched).slice(0, TRENDING_BOOKS_LIMIT);
+      });
+      void qc.invalidateQueries({ queryKey: ["books", "trending"] });
+    }
+
     void qc.invalidateQueries({ queryKey: ["book-analytics-raw", raw.id] });
     if (enriched.channel_id) {
       void qc.invalidateQueries({ queryKey: ["channel-analytics-raw", enriched.channel_id] });
@@ -1099,9 +1113,15 @@ class RealtimeSyncManager {
     }
 
     // UPDATE: patch channel records + propagate avatar/name/subscribers_count to all cached books!
-    qc.setQueriesData<ChannelPatch[] | undefined>({ queryKey: ["channels"] }, (prev) =>
-      patchChannelList(prev, raw),
-    );
+    qc.setQueriesData<ChannelPatch[] | undefined>({ queryKey: ["channels"] }, (prev) => {
+      const patched = patchChannelList(prev, raw);
+      if (!Array.isArray(patched) || raw.subscribers_count === undefined) return patched;
+      const byId = new Map(patched.map((ch) => [ch.id, ch]));
+      const sorted = sortAuthorsByPopularity(
+        patched.map((ch) => ({ ...ch, name: ch.name ?? "" })),
+      );
+      return sorted.map((item) => byId.get(item.id) ?? item);
+    });
     qc.setQueryData<ChannelPatch | null | undefined>(["author-channel", raw.id], (prev) => {
       if (!prev) return prev;
       if (!shouldApplyRecordVersion(raw.updated_at, prev.updated_at)) return prev;

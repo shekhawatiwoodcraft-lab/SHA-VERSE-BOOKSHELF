@@ -68,7 +68,6 @@ import {
     getCurrentWeekWindow,
     rankTrendingBooks,
     sortDiscoverBooks,
-    type WeeklyEventCounts,
 } from "@/lib/bookshelf/trending";
 
 export const useBookFeed = (options: {
@@ -190,65 +189,52 @@ export const useTrendingBooks = (category: string = "All") => {
     return useQuery({
         queryKey: ["books", "trending", category, weekWindow.weekKey],
         queryFn: async () => {
-            let query = supabase
-                .from("books")
-                .select(`
+            const buildBaseQuery = () => {
+                let query = supabase
+                    .from("books")
+                    .select(`
           ${BOOK_PUBLIC_COLUMNS},
           channel:channels!books_channel_id_fkey(id, name, avatar_url, user_id)
-        `)
-                .order("views_count", { ascending: false })
-                .order("likes_count", { ascending: false })
-                .limit(30);
+        `);
+                query = excludeSeedBooks(query);
+                if (category && category !== "All") {
+                    query = query.eq("category", category);
+                }
+                return query;
+            };
 
-            // Hide demo/seed books (non-destructive, reversible)
-            query = excludeSeedBooks(query);
+            // Fetch top candidates by views AND by likes in parallel so high-likes books
+            // with lower view counts are never excluded from descending Trending ranking.
+            const [byViewsRes, byLikesRes] = await Promise.all([
+                buildBaseQuery()
+                    .order("views_count", { ascending: false })
+                    .order("likes_count", { ascending: false })
+                    .limit(100),
+                buildBaseQuery()
+                    .order("likes_count", { ascending: false })
+                    .order("views_count", { ascending: false })
+                    .limit(100),
+            ]);
 
-            if (category && category !== "All") {
-                query = query.eq("category", category);
+            if (byViewsRes.error && byLikesRes.error) {
+                if (isSchemaMissingError(byViewsRes.error) || isSchemaMissingError(byLikesRes.error)) {
+                    return [];
+                }
+                throw byViewsRes.error;
             }
 
-            const { data, error } = await query;
-            if (error) {
-                if (isSchemaMissingError(error)) return [];
-                throw error;
+            const dedupedById = new Map<string, Book>();
+            for (const row of [...(byViewsRes.data || []), ...(byLikesRes.data || [])] as Book[]) {
+                if (row?.id && !dedupedById.has(row.id)) {
+                    dedupedById.set(row.id, row);
+                }
             }
-            const candidateBooks = (data || []) as Book[];
+
+            const candidateBooks = Array.from(dedupedById.values());
             if (candidateBooks.length === 0) return [];
 
-            // Also incorporate weekly engagement events if table is present
-            const weeklyByBook: Record<string, WeeklyEventCounts> = {};
-            try {
-                const bookIds = candidateBooks.map((b) => b.id);
-                const { data: evRows, error: evErr } = await dynamicFrom<{
-                    book_id: string;
-                    event_type: string;
-                }>("book_analytics_events")
-                    .select("book_id, event_type")
-                    .in("book_id", bookIds)
-                    .gte("created_at", weekWindow.weekStartIso)
-                    .lt("created_at", weekWindow.weekEndIso)
-                    .limit(500);
-
-                if (!evErr && Array.isArray(evRows)) {
-                    for (const ev of evRows) {
-                        if (!weeklyByBook[ev.book_id]) {
-                            weeklyByBook[ev.book_id] = { views: 0, likes: 0, downloads: 0, comments: 0, shares: 0 };
-                        }
-                        if (ev.event_type === "view") weeklyByBook[ev.book_id].views += 1;
-                        else if (ev.event_type === "like") weeklyByBook[ev.book_id].likes += 1;
-                        else if (ev.event_type === "download") weeklyByBook[ev.book_id].downloads += 1;
-                        else if (ev.event_type === "comment") weeklyByBook[ev.book_id].comments += 1;
-                        else if (ev.event_type === "share") weeklyByBook[ev.book_id].shares += 1;
-                    }
-                }
-            } catch {
-                // Fallback gracefully to lifetime views + likes when event table isn't deployed
-            }
-
-            return rankTrendingBooks(
-                candidateBooks,
-                Object.keys(weeklyByBook).length > 0 ? weeklyByBook : undefined,
-            ).slice(0, TRENDING_BOOKS_LIMIT);
+            // Rank strictly by visible views & likes descending so card order always matches counts
+            return rankTrendingBooks(candidateBooks).slice(0, TRENDING_BOOKS_LIMIT);
         },
         staleTime: 1000 * 60 * 2,
     });

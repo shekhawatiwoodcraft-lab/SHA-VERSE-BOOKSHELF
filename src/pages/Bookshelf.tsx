@@ -67,6 +67,7 @@ import {
   filterReadingHistory,
   formatWeekRangeLabel,
   getCurrentWeekWindow,
+  rankTrendingBooks,
   sortAuthorsByPopularity,
   type LibraryProgressFilter,
   type ReadingHistoryEntry,
@@ -212,7 +213,7 @@ const Bookshelf = () => {
   );
 
   const topTrendingBooks = useMemo(
-    () => trendingBooks.slice(0, TRENDING_BOOKS_LIMIT),
+    () => rankTrendingBooks(trendingBooks).slice(0, TRENDING_BOOKS_LIMIT),
     [trendingBooks],
   );
 
@@ -398,6 +399,10 @@ const Bookshelf = () => {
 
     setPage(0); // Reset pagination on tab change
 
+    if (typeof window !== "undefined" && window.scrollY > 120) {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+
   };
 
 
@@ -483,11 +488,16 @@ const Bookshelf = () => {
       />
 
 
-      {/* Header */}
+      <Tabs value={activeTab} onValueChange={handleTabChange}>
 
-      <header className="sticky top-0 z-40 bg-card/80 backdrop-blur-lg border-b border-border shadow-sm">
+        {/* Fixed Top Chrome: Header → Copyright Warning → Categories → Tabs */}
+        <div className="sticky top-0 z-40 safe-top bg-background/95 backdrop-blur-lg border-b border-border shadow-sm">
 
-        <div className="max-w-7xl mx-auto px-3 sm:px-4 lg:px-6 py-3 sm:py-4">
+          {/* 1. Header */}
+
+          <header className="border-b border-border/60">
+
+            <div className="max-w-7xl mx-auto px-3 sm:px-4 lg:px-6 py-2.5 sm:py-3">
 
           <div className="flex items-center justify-between gap-2 sm:gap-4">
 
@@ -712,26 +722,25 @@ const Bookshelf = () => {
 
           </div>
 
-        </div>
+          </div>
 
-      </header>
+        </header>
 
+        {/* 2. Copyright Warning → 3. Categories → 4. Tabs */}
+        <div className="max-w-7xl mx-auto px-3 sm:px-4 lg:px-6 pt-2.5 sm:pt-3 pb-2 space-y-2.5">
 
-
-      <div className="max-w-7xl mx-auto px-3 sm:px-4 lg:px-6 py-4 sm:py-6">
-
-        {/* Copyright Warning - Collapsible */}
-        <div
-          role="alert"
-          className="mb-4 rounded-lg border-2 border-destructive/40 bg-destructive/10 dark:bg-destructive/15 shadow-sm overflow-hidden"
-        >
-          <button
-            type="button"
-            onClick={() => setCopyrightOpen((v) => !v)}
-            aria-expanded={copyrightOpen}
-            aria-controls="copyright-warning-body"
-            className="w-full flex items-center gap-2 sm:gap-3 p-3 sm:p-4 text-left hover:bg-destructive/5 transition-colors"
+          {/* Copyright Warning - Collapsible */}
+          <div
+            role="alert"
+            className="rounded-lg border-2 border-destructive/40 bg-destructive/10 dark:bg-destructive/15 shadow-sm overflow-hidden"
           >
+            <button
+              type="button"
+              onClick={() => setCopyrightOpen((v) => !v)}
+              aria-expanded={copyrightOpen}
+              aria-controls="copyright-warning-body"
+              className="w-full flex items-center gap-2 sm:gap-3 p-2.5 sm:p-3 text-left hover:bg-destructive/5 transition-colors"
+            >
             <span aria-hidden className="text-lg sm:text-xl leading-none">⚠️</span>
             <h3 className="flex-1 font-bold text-destructive text-sm sm:text-base">
               Copyright Warning
@@ -758,7 +767,7 @@ const Bookshelf = () => {
         {/* Category Tabs */}
 
         <div
-          className="flex items-center gap-2 overflow-x-auto pb-4 scrollbar-hide mb-4"
+          className="flex items-center gap-2 overflow-x-auto pb-0.5 scrollbar-hide"
           data-no-swipe-nav="true"
         >
           <Button
@@ -842,31 +851,34 @@ const Bookshelf = () => {
 
 
 
-        <Tabs value={activeTab} onValueChange={handleTabChange} className="space-y-6">
+        <TabsList
+          data-no-swipe-nav="true"
+          className="flex sm:grid sm:grid-cols-5 w-full max-w-xl overflow-x-auto scrollbar-hide relative z-10"
+        >
 
-          <TabsList
-            data-no-swipe-nav="true"
-            className="flex sm:grid sm:grid-cols-5 w-full max-w-xl overflow-x-auto scrollbar-hide relative z-10"
-          >
+          <TabsTrigger value="discover" data-no-swipe-nav="true" className="flex-1 whitespace-nowrap px-2.5 sm:px-3">Discover</TabsTrigger>
 
-            <TabsTrigger value="discover" data-no-swipe-nav="true" className="flex-1 whitespace-nowrap px-2.5 sm:px-3">Discover</TabsTrigger>
+          <TabsTrigger value="trending" data-no-swipe-nav="true" className="flex-1 whitespace-nowrap px-2.5 sm:px-3">Trending</TabsTrigger>
 
-            <TabsTrigger value="trending" data-no-swipe-nav="true" className="flex-1 whitespace-nowrap px-2.5 sm:px-3">Trending</TabsTrigger>
+          <TabsTrigger value="subscribed" data-no-swipe-nav="true" className="flex-1 whitespace-nowrap px-2.5 sm:px-3">Subscribed</TabsTrigger>
 
-            <TabsTrigger value="subscribed" data-no-swipe-nav="true" className="flex-1 whitespace-nowrap px-2.5 sm:px-3">Subscribed</TabsTrigger>
+          <TabsTrigger value="library" data-no-swipe-nav="true" className="flex-1 whitespace-nowrap px-2.5 sm:px-3">Library</TabsTrigger>
 
-            <TabsTrigger value="library" data-no-swipe-nav="true" className="flex-1 whitespace-nowrap px-2.5 sm:px-3">Library</TabsTrigger>
+          <TabsTrigger value="authors" data-no-swipe-nav="true" className="flex-1 whitespace-nowrap px-2.5 sm:px-3">Authors</TabsTrigger>
 
-            <TabsTrigger value="authors" data-no-swipe-nav="true" className="flex-1 whitespace-nowrap px-2.5 sm:px-3">Authors</TabsTrigger>
+        </TabsList>
 
-          </TabsList>
+        </div>
 
+        </div>
 
+        {/* Scrollable Tab Content Below Tabs */}
+        <div className="max-w-7xl mx-auto px-3 sm:px-4 lg:px-6 py-4 sm:py-6">
 
-          <TabsContent value="discover" className="space-y-6">
+          <TabsContent value="discover" className="mt-0 space-y-6">
 
             {/* 1️⃣ Recently Added (10 books per page) */}
-            <section ref={recentSectionRef} className="scroll-mt-24">
+            <section ref={recentSectionRef} className="scroll-mt-72">
               <div className="flex items-center justify-between mb-4">
                 <div>
                   <h2 className="text-lg font-semibold flex items-center gap-2">
@@ -940,7 +952,7 @@ const Bookshelf = () => {
                     Popular Authors
                   </h2>
                   <p className="text-xs text-muted-foreground mt-0.5">
-                    Ranked by subscribers · Showing all {popularAuthors.length} authors
+                    Most subscribers first · Showing all {popularAuthors.length} authors
                   </p>
                 </div>
                 <Button
@@ -1002,7 +1014,7 @@ const Bookshelf = () => {
 
 
 
-          <TabsContent value="trending" className="space-y-6">
+          <TabsContent value="trending" className="mt-0 space-y-6">
 
             {/* Weekly Trending Banner matching Screenshot 693 */}
             <div className="rounded-xl border border-amber-200/80 dark:border-amber-800/50 bg-gradient-to-r from-amber-50/95 via-orange-50/75 to-amber-50/95 dark:from-amber-950/40 dark:via-orange-950/30 dark:to-amber-950/40 px-4 py-3.5 sm:px-5 sm:py-4 flex flex-wrap items-center justify-between gap-3 shadow-sm">
@@ -1111,7 +1123,7 @@ const Bookshelf = () => {
 
 
 
-          <TabsContent value="subscribed" className="space-y-5">
+          <TabsContent value="subscribed" className="mt-0 space-y-5">
 
             {visibleSubscribedChannels.length > 0 ? (
               <>
@@ -1232,7 +1244,7 @@ const Bookshelf = () => {
 
 
 
-          <TabsContent value="library" className="space-y-8">
+          <TabsContent value="library" className="mt-0 space-y-8">
             {(() => {
               const allTracked = filterReadingHistory(readingHistory, {
                 filter: "all",
@@ -1408,7 +1420,7 @@ const Bookshelf = () => {
 
           </TabsContent>
 
-          <TabsContent value="authors" className="space-y-6">
+          <TabsContent value="authors" className="mt-0 space-y-6">
             {/* Header + Filter Controls */}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
@@ -1417,7 +1429,7 @@ const Bookshelf = () => {
                   Authors ({popularAuthors.length})
                 </h2>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  All author channels ranked by popularity · Favorite authors to get their latest updates instantly
+                  Most subscribers first · Favorite authors to get their latest updates instantly
                 </p>
               </div>
               <div className="flex items-center gap-1 rounded-lg bg-muted/60 p-1" role="group" aria-label="Filter authors">
@@ -1443,7 +1455,7 @@ const Bookshelf = () => {
                       : "text-muted-foreground hover:text-foreground"
                   }`}
                 >
-                  <Star className={cn("w-3.5 h-3.5", favoriteAuthorsCount > 0 ? "fill-amber-400 text-amber-500" : "")} />
+                  <Star className={cn("w-3.5 h-3.5", favoriteAuthorsCount > 0 ? "fill-sky-500 text-sky-500" : "")} />
                   Favorites ({favoriteAuthorsCount})
                 </button>
               </div>
@@ -1454,7 +1466,7 @@ const Bookshelf = () => {
               <section className="space-y-3">
                 <div className="flex items-center justify-between">
                   <h3 className="text-base font-semibold flex items-center gap-2">
-                    <Star className="w-4 h-4 fill-amber-400 text-amber-500" />
+                    <Star className="w-4 h-4 fill-sky-500 text-sky-500" />
                     Latest Updates from Favorite Authors
                   </h3>
                 </div>
@@ -1532,15 +1544,17 @@ const Bookshelf = () => {
                           <Button
                             type="button"
                             size="sm"
-                            variant={favorited ? "secondary" : "outline"}
+                            variant={favorited ? "default" : "outline"}
                             className={cn(
-                              "w-full h-8 text-xs gap-1.5",
-                              favorited && "bg-amber-100 hover:bg-amber-200/80 text-amber-900 dark:bg-amber-900/40 dark:hover:bg-amber-900/60 dark:text-amber-200 border border-amber-300/70 dark:border-amber-700/70",
+                              "w-full h-8 text-xs gap-1.5 transition-colors",
+                              favorited
+                                ? "bg-sky-500 hover:bg-sky-600 text-white border border-sky-500 dark:bg-sky-500 dark:hover:bg-sky-400 dark:text-white dark:border-sky-400 shadow-sm"
+                                : "hover:border-sky-400 hover:text-sky-600 dark:hover:text-sky-400",
                             )}
                             onClick={() => toggleFavoriteAuthor(channel.id, channel.name)}
                             aria-pressed={favorited}
                           >
-                            <Star className={cn("w-3.5 h-3.5", favorited && "fill-amber-400 text-amber-500")} />
+                            <Star className={cn("w-3.5 h-3.5", favorited && "fill-white text-white")} />
                             {favorited ? "Favorited" : "Favorite"}
                           </Button>
                         </div>
@@ -1575,9 +1589,9 @@ const Bookshelf = () => {
             </section>
           </TabsContent>
 
-        </Tabs>
+        </div>
 
-      </div>
+      </Tabs>
 
 
 

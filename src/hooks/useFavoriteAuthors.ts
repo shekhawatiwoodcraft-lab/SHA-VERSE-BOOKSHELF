@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useMemo } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/contexts/AuthContext";
 import { dynamicFrom } from "@/integrations/supabase/dynamic";
@@ -13,6 +13,18 @@ import {
   toggleFavoriteId,
 } from "@/lib/bookshelf/favoriteAuthors";
 import { toast } from "sonner";
+
+// Module-level flag so once we detect the optional table is not deployed,
+// subsequent mounts across tabs/pages do not repeat failing 404 requests.
+let favoriteAuthorsSchemaMissing = false;
+
+function isTableUnavailableError(error: unknown): boolean {
+  if (!error) return false;
+  if (isSchemaMissingError(error)) return true;
+  const status = (error as { status?: number; statusCode?: number }).status
+    ?? (error as { status?: number; statusCode?: number }).statusCode;
+  return status === 404;
+}
 
 function readLocalFavoriteIds(userId: string): string[] {
   if (typeof window === "undefined") return [];
@@ -32,16 +44,23 @@ function writeLocalFavoriteIds(userId: string, ids: string[]): void {
   }
 }
 
+interface ToggleFavoriteVars {
+  channelId: string;
+  authorName?: string;
+  added: boolean;
+  prevIds: string[];
+  nextIds: string[];
+}
+
 /**
  * Per-user Favorite Authors hook.
  * Persists to `public.favorite_authors` when the migration is deployed and gracefully
  * falls back to per-user localStorage (`shaverse:favorite-authors:<userId>`) so each
- * user's favorites stay isolated, persistent, and error-free on all environments.
+ * user's favorites stay isolated, instant, persistent, and error-free on all environments.
  */
 export const useFavoriteAuthors = () => {
   const { user } = useAuth();
   const queryClient = useQueryClient();
-  const schemaMissingRef = useRef(false);
   const userId = user?.id ?? null;
 
   const { data: favoriteIds = [], isLoading } = useQuery({
@@ -49,7 +68,7 @@ export const useFavoriteAuthors = () => {
     enabled: !!userId,
     queryFn: async () => {
       if (!userId) return [] as string[];
-      if (schemaMissingRef.current) {
+      if (favoriteAuthorsSchemaMissing) {
         return readLocalFavoriteIds(userId);
       }
 
@@ -59,9 +78,8 @@ export const useFavoriteAuthors = () => {
         .order("created_at", { ascending: false });
 
       if (error) {
-        if (isSchemaMissingError(error)) {
-          schemaMissingRef.current = true;
-          return readLocalFavoriteIds(userId);
+        if (isTableUnavailableError(error)) {
+          favoriteAuthorsSchemaMissing = true;
         }
         return readLocalFavoriteIds(userId);
       }
@@ -82,70 +100,61 @@ export const useFavoriteAuthors = () => {
   const favoriteIdSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
 
   const toggleMutation = useMutation({
-    mutationFn: async (params: { channelId: string; authorName?: string }) => {
+    mutationFn: async (params: ToggleFavoriteVars) => {
       if (!userId) {
         throw new Error("AUTH_REQUIRED");
       }
-      const { channelId } = params;
-      const current = queryClient.getQueryData<string[]>(["favorite-authors", userId]) ?? readLocalFavoriteIds(userId);
-      const { nextIds, added } = toggleFavoriteId(current, channelId);
+      const { channelId, added, nextIds, authorName } = params;
 
-      // Update local mirror immediately so reloads preserve state even in fallback mode
-      writeLocalFavoriteIds(userId, nextIds);
-
-      if (!schemaMissingRef.current) {
+      if (!favoriteAuthorsSchemaMissing) {
         if (added) {
           const { error } = await dynamicFrom("favorite_authors").insert({
             user_id: userId,
             channel_id: channelId,
           } as never);
-          if (error && !isSchemaMissingError(error)) {
-            // Duplicate unique constraint means it's already favorited remotely — keep going
-            const code = (error as { code?: string }).code;
-            if (code !== "23505") {
-              throw error;
+          if (error) {
+            if (isTableUnavailableError(error)) {
+              favoriteAuthorsSchemaMissing = true;
+            } else {
+              const code = (error as { code?: string }).code;
+              if (code !== "23505") {
+                throw error;
+              }
             }
-          } else if (error && isSchemaMissingError(error)) {
-            schemaMissingRef.current = true;
           }
         } else {
           const { error } = await dynamicFrom("favorite_authors")
             .delete()
             .eq("user_id", userId)
             .eq("channel_id", channelId);
-          if (error && !isSchemaMissingError(error)) {
-            throw error;
-          } else if (error && isSchemaMissingError(error)) {
-            schemaMissingRef.current = true;
+          if (error) {
+            if (isTableUnavailableError(error)) {
+              favoriteAuthorsSchemaMissing = true;
+            } else {
+              throw error;
+            }
           }
         }
       }
 
-      return { nextIds, added, authorName: params.authorName };
+      return { nextIds, added, authorName };
     },
-    onMutate: async ({ channelId }) => {
-      if (!userId) return { prev: [] as string[] };
-      await queryClient.cancelQueries({ queryKey: ["favorite-authors", userId] });
-      const prev = queryClient.getQueryData<string[]>(["favorite-authors", userId]) ?? [];
-      const { nextIds } = toggleFavoriteId(prev, channelId);
-      queryClient.setQueryData<string[]>(["favorite-authors", userId], nextIds);
-      return { prev };
-    },
-    onError: (err, _vars, context) => {
+    onError: (err, vars) => {
       if (err instanceof Error && err.message === "AUTH_REQUIRED") {
         toast.info("Please sign in to save your favorite authors.");
         return;
       }
-      if (userId && context?.prev) {
-        writeLocalFavoriteIds(userId, context.prev);
-        queryClient.setQueryData<string[]>(["favorite-authors", userId], context.prev);
+      if (userId) {
+        writeLocalFavoriteIds(userId, vars.prevIds);
+        queryClient.setQueryData<string[]>(["favorite-authors", userId], vars.prevIds);
       }
       toast.error("Could not update favorite author. Please try again.");
     },
     onSuccess: ({ nextIds, added, authorName }) => {
       if (userId) {
+        writeLocalFavoriteIds(userId, nextIds);
         queryClient.setQueryData<string[]>(["favorite-authors", userId], nextIds);
-        queryClient.invalidateQueries({ queryKey: ["books", "favorites", userId] });
+        void queryClient.invalidateQueries({ queryKey: ["books", "favorites", userId] });
       }
       const label = authorName ? `"${authorName}"` : "Author";
       toast.success(
@@ -167,9 +176,29 @@ export const useFavoriteAuthors = () => {
         toast.info("Please sign in to favorite authors and get their latest updates.");
         return;
       }
-      toggleMutation.mutate({ channelId, authorName });
+      const normalized = channelId.trim();
+      if (!normalized) return;
+
+      // Compute next state synchronously BEFORE mutating so rapid clicks or mutationFn
+      // never read an already-updated cache and accidentally invert the toggle.
+      const prevIds =
+        queryClient.getQueryData<string[]>(["favorite-authors", userId]) ??
+        readLocalFavoriteIds(userId);
+      const { nextIds, added } = toggleFavoriteId(prevIds, normalized);
+
+      void queryClient.cancelQueries({ queryKey: ["favorite-authors", userId] });
+      writeLocalFavoriteIds(userId, nextIds);
+      queryClient.setQueryData<string[]>(["favorite-authors", userId], nextIds);
+
+      toggleMutation.mutate({
+        channelId: normalized,
+        authorName,
+        added,
+        prevIds,
+        nextIds,
+      });
     },
-    [userId, toggleMutation],
+    [userId, queryClient, toggleMutation],
   );
 
   return {
@@ -213,6 +242,7 @@ export const useFavoriteAuthorBooks = (options: {
   return useQuery({
     queryKey: ["books", "favorites", user?.id, { ids: sortedKey, search, category, limit }],
     enabled: Boolean(user?.id) && enabled && favoriteChannelIds.length > 0,
+    placeholderData: (prev) => prev,
     queryFn: async () => {
       let query = dynamicFrom<Book>("books")
         .select(`${BOOK_PUBLIC_COLUMNS}, channel:channels!books_channel_id_fkey(id, name, avatar_url, user_id)`)
@@ -234,7 +264,7 @@ export const useFavoriteAuthorBooks = (options: {
 
       const { data, error } = await query;
       if (error) {
-        if (isSchemaMissingError(error)) return [] as Book[];
+        if (isTableUnavailableError(error)) return [] as Book[];
         throw error;
       }
       return (data || []) as Book[];

@@ -317,14 +317,17 @@ const AuthorChannel = () => {
                   )}
                 </Button>
                 <Button
-                  variant={isFavorited ? "secondary" : "outline"}
+                  variant={isFavorited ? "default" : "outline"}
                   aria-pressed={isFavorited}
                   className={cn(
-                    isFavorited && "bg-amber-100 hover:bg-amber-200/80 text-amber-900 dark:bg-amber-900/40 dark:hover:bg-amber-900/60 dark:text-amber-200 border border-amber-300/70 dark:border-amber-700/70",
+                    "transition-colors",
+                    isFavorited
+                      ? "bg-sky-500 hover:bg-sky-600 text-white border border-sky-500 dark:bg-sky-500 dark:hover:bg-sky-400 dark:text-white dark:border-sky-400 shadow-sm"
+                      : "hover:border-sky-400 hover:text-sky-600 dark:hover:text-sky-400",
                   )}
                   onClick={() => channelId && toggleFavorite(channelId, channel.name)}
                 >
-                  <Star className={cn("w-4 h-4 mr-2", isFavorited && "fill-amber-400 text-amber-500")} />
+                  <Star className={cn("w-4 h-4 mr-2", isFavorited && "fill-white text-white")} />
                   {isFavorited ? "Favorited" : "Favorite"}
                 </Button>
               </>
