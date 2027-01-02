@@ -64,6 +64,7 @@ export const useVisibleBookChannels = <T extends { id: string }>(
 };
 
 import {
+    TRENDING_BOOKS_LIMIT,
     getCurrentWeekWindow,
     rankTrendingBooks,
     sortDiscoverBooks,
@@ -124,6 +125,52 @@ export const useBookFeed = (options: {
         },
         placeholderData: (previousData) => previousData,
         staleTime: 1000 * 60 * 1, // 1 minute stale time
+    });
+};
+
+export const useBookFeedCount = (options: {
+    search?: string;
+    category?: string;
+    channelId?: string;
+    enabled?: boolean;
+} = {}) => {
+    const {
+        search = "",
+        category = "All",
+        channelId,
+        enabled = true,
+    } = options;
+
+    return useQuery({
+        queryKey: ["books", "feed-count", { search, category, channelId }],
+        enabled,
+        queryFn: async () => {
+            let query = supabase
+                .from("books")
+                .select("id", { count: "exact", head: true });
+
+            query = excludeSeedBooks(query);
+
+            if (channelId) {
+                query = query.eq("channel_id", channelId);
+            }
+
+            if (search) {
+                query = query.or(`title.ilike.%${search}%,author.ilike.%${search}%`);
+            }
+
+            if (category && category !== "All") {
+                query = query.eq("category", category);
+            }
+
+            const { count, error } = await query;
+            if (error) {
+                if (isSchemaMissingError(error)) return null;
+                return null;
+            }
+            return typeof count === "number" ? count : null;
+        },
+        staleTime: 1000 * 60 * 1,
     });
 };
 
@@ -201,7 +248,7 @@ export const useTrendingBooks = (category: string = "All") => {
             return rankTrendingBooks(
                 candidateBooks,
                 Object.keys(weeklyByBook).length > 0 ? weeklyByBook : undefined,
-            ).slice(0, 20);
+            ).slice(0, TRENDING_BOOKS_LIMIT);
         },
         staleTime: 1000 * 60 * 2,
     });

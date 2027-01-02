@@ -6,7 +6,7 @@ import { useNavigate } from "react-router-dom";
 
 import { useQuery } from "@tanstack/react-query";
 
-import { Book, Check, ChevronsUpDown, Plus, Search, TrendingUp, Clock, Users, Grid, BookOpen, Heart, ChevronDown, ChevronUp, X, User, LogOut, Mail, Phone, Flame, Eye, ThumbsUp, ArrowRight, LayoutDashboard, Settings as SettingsIcon, Shield } from "lucide-react";
+import { Book, Check, ChevronsUpDown, Plus, Search, TrendingUp, Clock, Users, Grid, BookOpen, Heart, Star, ChevronDown, ChevronUp, X, User, LogOut, Mail, Phone, Flame, Eye, ThumbsUp, ArrowRight, LayoutDashboard, Settings as SettingsIcon, Shield } from "lucide-react";
 
 import { Card } from "@/components/ui/card";
 
@@ -50,17 +50,24 @@ import { useBooks, type Book as BookRecord } from "@/hooks/useBooks";
 import { useChannels } from "@/hooks/useChannels";
 
 import {
+  useBookFeedCount,
   useSavedBooks,
   useSubscribedBookChannels,
   useSubscribedBooks,
   useVisibleBookChannels,
   type SubscribedBookChannel,
 } from "@/hooks/useBookFeeds";
+import { useFavoriteAuthorBooks, useFavoriteAuthors } from "@/hooks/useFavoriteAuthors";
 import {
+  DISCOVER_BOOKS_PAGE_SIZE,
+  TRENDING_BOOKS_LIMIT,
+  computePaginationState,
   computeReadingProgressStats,
+  filterAuthors,
   filterReadingHistory,
   formatWeekRangeLabel,
   getCurrentWeekWindow,
+  sortAuthorsByPopularity,
   type LibraryProgressFilter,
   type ReadingHistoryEntry,
 } from "@/lib/bookshelf/trending";
@@ -166,6 +173,8 @@ const Bookshelf = () => {
   const categoryButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const [selectedSubscribedAuthorId, setSelectedSubscribedAuthorId] = useState<string | null>(null);
   const [libraryFilter, setLibraryFilter] = useState<LibraryProgressFilter>("all");
+  const [authorsFilter, setAuthorsFilter] = useState<"all" | "favorites">("all");
+  const recentSectionRef = useRef<HTMLElement | null>(null);
 
   const [showUploadDialog, setShowUploadDialog] = useState(false);
 
@@ -176,19 +185,36 @@ const Bookshelf = () => {
 
 
 
-  // Main Feed & Trending (via useBooks wrapper)
+  // Main Feed & Trending (via useBooks wrapper) — Discover shows strictly 10 books per page
 
   const { books, trendingBooks, isLoading } = useBooks({
 
     page,
 
-    limit: 20,
+    limit: DISCOVER_BOOKS_PAGE_SIZE,
 
     search: debouncedSearchQuery,
 
     category: selectedCategory,
 
   });
+
+  const { data: discoverTotalCount = null } = useBookFeedCount({
+    search: debouncedSearchQuery,
+    category: selectedCategory,
+    enabled: activeTab === "discover",
+  });
+
+  // Guard against realtime INSERT briefly pushing an 11th item into page cache
+  const discoverBooks = useMemo(
+    () => books.slice(0, DISCOVER_BOOKS_PAGE_SIZE),
+    [books],
+  );
+
+  const topTrendingBooks = useMemo(
+    () => trendingBooks.slice(0, TRENDING_BOOKS_LIMIT),
+    [trendingBooks],
+  );
 
 
 
@@ -197,6 +223,35 @@ const Bookshelf = () => {
   // Hide seed-only demo author channels from public author listings
   // (non-destructive — see useVisibleBookChannels / HIDE_SEED_BOOKS).
   const visibleChannels = useVisibleBookChannels(channels);
+
+  // All authors sorted strictly by popularity (subscribers DESC, then recency & name)
+  const popularAuthors = useMemo(
+    () => sortAuthorsByPopularity(visibleChannels),
+    [visibleChannels],
+  );
+
+  const {
+    favoriteIds: favoriteAuthorIds,
+    favoriteIdSet: favoriteAuthorIdSet,
+    isFavorite: isFavoriteAuthor,
+    toggleFavorite: toggleFavoriteAuthor,
+    isSignedIn: isSignedInForFavorites,
+  } = useFavoriteAuthors();
+
+  const favoriteAuthorsCount = useMemo(
+    () => popularAuthors.filter((c) => favoriteAuthorIdSet.has(c.id)).length,
+    [popularAuthors, favoriteAuthorIdSet],
+  );
+
+  const filteredAuthors = useMemo(
+    () =>
+      filterAuthors(popularAuthors, {
+        search: debouncedSearchQuery,
+        favoritesOnly: authorsFilter === "favorites",
+        favoriteIds: favoriteAuthorIdSet,
+      }),
+    [popularAuthors, debouncedSearchQuery, authorsFilter, favoriteAuthorIdSet],
+  );
 
 
 
@@ -225,9 +280,18 @@ const Bookshelf = () => {
 
 
 
-  // Subscribed book channels & books feed for Subscribed tab
+  // Subscribed, Library & Authors tabs
   const isSubscribedTab = activeTab === "subscribed";
   const isLibraryTab = activeTab === "library";
+  const isAuthorsTab = activeTab === "authors";
+
+  const { data: favoriteAuthorBooks = [], isLoading: isLoadingFavoriteBooks } = useFavoriteAuthorBooks({
+    favoriteChannelIds: favoriteAuthorIds,
+    search: debouncedSearchQuery,
+    category: selectedCategory,
+    limit: 12,
+    enabled: isAuthorsTab && favoriteAuthorIds.length > 0,
+  });
 
   const { data: subscribedChannels = [] } = useSubscribedBookChannels({
     enabled: isSubscribedTab,
@@ -338,50 +402,55 @@ const Bookshelf = () => {
 
 
 
-  const renderPagination = (itemsCount: number) => {
+  const renderPagination = (
+    itemsCount: number,
+    pageSize = 20,
+    totalCount?: number | null,
+    onPageChange?: () => void,
+  ) => {
+    const pager = computePaginationState({
+      page,
+      itemsCount,
+      pageSize,
+      totalCount,
+    });
 
-    if (itemsCount === 0 && page === 0) return null;
-
-
+    if (!pager.shouldRender) return null;
 
     return (
-
-      <div className="flex items-center justify-center gap-4 mt-6">
-
+      <nav
+        aria-label="Pagination"
+        className="flex items-center justify-center gap-3 sm:gap-4 mt-6"
+      >
         <Button
-
           variant="outline"
-
-          onClick={() => setPage(p => Math.max(0, p - 1))}
-
-          disabled={page === 0}
-
+          size="sm"
+          onClick={() => {
+            setPage((p) => Math.max(0, p - 1));
+            onPageChange?.();
+          }}
+          disabled={!pager.hasPrevious}
         >
-
           Previous
-
         </Button>
 
-        <span className="text-sm text-muted-foreground">Page {page + 1}</span>
+        <span className="text-sm font-medium text-muted-foreground min-w-[76px] text-center">
+          {pager.label}
+        </span>
 
         <Button
-
           variant="outline"
-
-          onClick={() => setPage(p => p + 1)}
-
-          disabled={itemsCount < 20}
-
+          size="sm"
+          onClick={() => {
+            setPage((p) => p + 1);
+            onPageChange?.();
+          }}
+          disabled={!pager.hasNext}
         >
-
           Next
-
         </Button>
-
-      </div>
-
+      </nav>
     );
-
   };
 
   // Interleaves a book-shaped ad slot directly as a grid child (no outer wrapper div)
@@ -777,16 +846,18 @@ const Bookshelf = () => {
 
           <TabsList
             data-no-swipe-nav="true"
-            className="grid grid-cols-4 w-full max-w-md relative z-10"
+            className="flex sm:grid sm:grid-cols-5 w-full max-w-xl overflow-x-auto scrollbar-hide relative z-10"
           >
 
-            <TabsTrigger value="discover" data-no-swipe-nav="true">Discover</TabsTrigger>
+            <TabsTrigger value="discover" data-no-swipe-nav="true" className="flex-1 whitespace-nowrap px-2.5 sm:px-3">Discover</TabsTrigger>
 
-            <TabsTrigger value="trending" data-no-swipe-nav="true">Trending</TabsTrigger>
+            <TabsTrigger value="trending" data-no-swipe-nav="true" className="flex-1 whitespace-nowrap px-2.5 sm:px-3">Trending</TabsTrigger>
 
-            <TabsTrigger value="subscribed" data-no-swipe-nav="true">Subscribed</TabsTrigger>
+            <TabsTrigger value="subscribed" data-no-swipe-nav="true" className="flex-1 whitespace-nowrap px-2.5 sm:px-3">Subscribed</TabsTrigger>
 
-            <TabsTrigger value="library" data-no-swipe-nav="true">Library</TabsTrigger>
+            <TabsTrigger value="library" data-no-swipe-nav="true" className="flex-1 whitespace-nowrap px-2.5 sm:px-3">Library</TabsTrigger>
+
+            <TabsTrigger value="authors" data-no-swipe-nav="true" className="flex-1 whitespace-nowrap px-2.5 sm:px-3">Authors</TabsTrigger>
 
           </TabsList>
 
@@ -794,8 +865,8 @@ const Bookshelf = () => {
 
           <TabsContent value="discover" className="space-y-6">
 
-            {/* 1️⃣ Recently Added (now FIRST) */}
-            <section>
+            {/* 1️⃣ Recently Added (10 books per page) */}
+            <section ref={recentSectionRef} className="scroll-mt-24">
               <div className="flex items-center justify-between mb-4">
                 <div>
                   <h2 className="text-lg font-semibold flex items-center gap-2">
@@ -807,7 +878,7 @@ const Bookshelf = () => {
               </div>
 
               <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-2 sm:gap-3">
-                {renderBooksWithAds(books, 4, "recent-ad")}
+                {renderBooksWithAds(discoverBooks, 4, "recent-ad")}
               </div>
 
               {isLoading && (
@@ -824,7 +895,7 @@ const Bookshelf = () => {
                 </div>
               )}
 
-              {!isLoading && books.length === 0 && (
+              {!isLoading && discoverBooks.length === 0 && (
                 <Card className="p-8 text-center">
                   <Book className="w-12 h-12 mx-auto mb-4 text-muted-foreground" />
                   <h3 className="font-semibold mb-2">No books found</h3>
@@ -834,10 +905,17 @@ const Bookshelf = () => {
                 </Card>
               )}
 
-              {renderPagination(books.length)}
+              {renderPagination(
+                books.length,
+                DISCOVER_BOOKS_PAGE_SIZE,
+                discoverTotalCount,
+                () => {
+                  recentSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+                },
+              )}
             </section>
 
-            {/* 2️⃣ Trending Books */}
+            {/* 2️⃣ Trending Books (Top 10 weekly) */}
             <section>
               <div className="mb-4">
                 <h2 className="text-lg font-semibold flex items-center gap-2">
@@ -845,57 +923,79 @@ const Bookshelf = () => {
                   Trending Books
                 </h2>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  Weekly ranking · Auto-updates every week by views &amp; likes
+                  Weekly ranking · Top {TRENDING_BOOKS_LIMIT} · Auto-updates every week by views &amp; likes
                 </p>
               </div>
               <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-2 sm:gap-3">
-                {renderBooksWithAds(trendingBooks.slice(0, 12), 4, "trend-ad")}
+                {renderBooksWithAds(topTrendingBooks, 4, "trend-ad")}
               </div>
             </section>
 
-            {/* 3️⃣ Popular Authors (Channels) */}
+            {/* 3️⃣ Popular Authors (ALL authors sorted most popular first) */}
             <section>
-              <h2 className="text-lg font-semibold mb-4 flex items-center gap-2">
-                <Users className="w-5 h-5 text-primary" />
-                Popular Authors
-              </h2>
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
-                {visibleChannels?.slice(0, 6).map((channel) => (
-                  <Card
-                    key={channel.id}
-                    className="p-4 text-center hover:shadow-md transition-shadow cursor-pointer"
-                    onClick={() => navigate(`/bookshelf/channel/${channel.id}`)}
-                  >
-                    <div className="mx-auto mb-2 inline-flex">
-                      <ProfileStatusAvatar userId={channel.user_id} channelId={channel.id}>
-                        <Avatar className="w-16 h-16">
-                          <AvatarImage src={channel.avatar_url || ""} />
-                          <AvatarFallback>{channel.name.charAt(0)}</AvatarFallback>
-                        </Avatar>
-                      </ProfileStatusAvatar>
-                    </div>
-                    <div className="flex items-center justify-center gap-1 min-w-0">
-                      <h3 className="font-semibold text-sm truncate min-w-0">{channel.name}</h3>
-                      <VerificationBadge
-                        {...resolveChannelVerificationBadge(verificationDir, {
-                          channelId: channel.id,
-                          userId: channel.user_id,
-                          verificationTier: (channel as { verification_tier?: string | null }).verification_tier,
-                          verificationExpiresAt: (channel as { verification_expires_at?: string | null }).verification_expires_at,
-                          verificationIsAdmin: (channel as { verification_is_admin?: boolean | null }).verification_is_admin,
-                        })}
-                        size="xs"
-                      />
-                    </div>
-                    <p className="text-xs text-muted-foreground">
-                      {channel.subscribers_count || 0} subscribers
-                    </p>
-                    <Badge variant="secondary" className="mt-2 text-xs">
-                      Author
-                    </Badge>
-                  </Card>
-                ))}
+              <div className="flex items-center justify-between gap-2 mb-4">
+                <div>
+                  <h2 className="text-lg font-semibold flex items-center gap-2">
+                    <Users className="w-5 h-5 text-primary" />
+                    Popular Authors
+                  </h2>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Ranked by subscribers · Showing all {popularAuthors.length} authors
+                  </p>
+                </div>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="text-xs shrink-0"
+                  onClick={() => handleTabChange("authors")}
+                >
+                  Manage Favorites
+                </Button>
               </div>
+              {popularAuthors.length > 0 ? (
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
+                  {popularAuthors.map((channel) => (
+                    <Card
+                      key={channel.id}
+                      className="p-4 text-center hover:shadow-md transition-shadow cursor-pointer"
+                      onClick={() => navigate(`/bookshelf/channel/${channel.id}`)}
+                    >
+                      <div className="mx-auto mb-2 inline-flex">
+                        <ProfileStatusAvatar userId={channel.user_id} channelId={channel.id}>
+                          <Avatar className="w-16 h-16">
+                            <AvatarImage src={channel.avatar_url || ""} />
+                            <AvatarFallback>{channel.name.charAt(0)}</AvatarFallback>
+                          </Avatar>
+                        </ProfileStatusAvatar>
+                      </div>
+                      <div className="flex items-center justify-center gap-1 min-w-0">
+                        <h3 className="font-semibold text-sm truncate min-w-0">{channel.name}</h3>
+                        <VerificationBadge
+                          {...resolveChannelVerificationBadge(verificationDir, {
+                            channelId: channel.id,
+                            userId: channel.user_id,
+                            verificationTier: (channel as { verification_tier?: string | null }).verification_tier,
+                            verificationExpiresAt: (channel as { verification_expires_at?: string | null }).verification_expires_at,
+                            verificationIsAdmin: (channel as { verification_is_admin?: boolean | null }).verification_is_admin,
+                          })}
+                          size="xs"
+                        />
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        {channel.subscribers_count || 0} subscribers
+                      </p>
+                      <Badge variant="secondary" className="mt-2 text-xs">
+                        Author
+                      </Badge>
+                    </Card>
+                  ))}
+                </div>
+              ) : (
+                <Card className="p-6 text-center">
+                  <Users className="w-10 h-10 mx-auto mb-3 text-muted-foreground" />
+                  <p className="text-muted-foreground text-sm">No author channels yet</p>
+                </Card>
+              )}
             </section>
 
           </TabsContent>
@@ -926,11 +1026,11 @@ const Bookshelf = () => {
               </div>
             </div>
 
-            {/* Ranked Trending Books */}
+            {/* Ranked Trending Books (Top 10 weekly) */}
             <section>
-              {trendingBooks.length > 0 ? (
+              {topTrendingBooks.length > 0 ? (
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4">
-                  {trendingBooks.map((book, idx) => (
+                  {topTrendingBooks.map((book, idx) => (
                     <div key={book.id} className="min-w-0 flex flex-col">
                       <BookCard book={book} rankBadge={idx + 1} />
                       <div className="flex items-center justify-center gap-3 pt-1.5 text-xs font-medium text-muted-foreground">
@@ -961,9 +1061,9 @@ const Bookshelf = () => {
                 <Users className="w-5 h-5 text-primary" />
                 Trending Author Channels
               </h2>
-              {visibleChannels && visibleChannels.length > 0 ? (
+              {popularAuthors.length > 0 ? (
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
-                  {visibleChannels.slice(0, 12).map((channel) => (
+                  {popularAuthors.slice(0, 12).map((channel) => (
                     <Card
                       key={channel.id}
                       className="p-4 text-center hover:shadow-md transition-shadow cursor-pointer"
@@ -1306,6 +1406,173 @@ const Bookshelf = () => {
               )}
             </section>
 
+          </TabsContent>
+
+          <TabsContent value="authors" className="space-y-6">
+            {/* Header + Filter Controls */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold flex items-center gap-2">
+                  <Users className="w-5 h-5 text-primary" />
+                  Authors ({popularAuthors.length})
+                </h2>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  All author channels ranked by popularity · Favorite authors to get their latest updates instantly
+                </p>
+              </div>
+              <div className="flex items-center gap-1 rounded-lg bg-muted/60 p-1" role="group" aria-label="Filter authors">
+                <button
+                  type="button"
+                  onClick={() => setAuthorsFilter("all")}
+                  aria-pressed={authorsFilter === "all"}
+                  className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    authorsFilter === "all"
+                      ? "bg-card text-foreground shadow-sm"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  All Authors ({popularAuthors.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAuthorsFilter("favorites")}
+                  aria-pressed={authorsFilter === "favorites"}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    authorsFilter === "favorites"
+                      ? "bg-card text-foreground shadow-sm"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <Star className={cn("w-3.5 h-3.5", favoriteAuthorsCount > 0 ? "fill-amber-400 text-amber-500" : "")} />
+                  Favorites ({favoriteAuthorsCount})
+                </button>
+              </div>
+            </div>
+
+            {/* Latest Updates from Favorite Authors */}
+            {favoriteAuthorsCount > 0 && (
+              <section className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-base font-semibold flex items-center gap-2">
+                    <Star className="w-4 h-4 fill-amber-400 text-amber-500" />
+                    Latest Updates from Favorite Authors
+                  </h3>
+                </div>
+                {isLoadingFavoriteBooks ? (
+                  <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-2 sm:gap-3">
+                    {[1, 2, 3, 4].map((i) => (
+                      <Card key={i} className="overflow-hidden animate-pulse">
+                        <div className="aspect-[2/3] bg-muted" />
+                        <div className="p-3 space-y-2">
+                          <div className="h-4 bg-muted rounded" />
+                          <div className="h-3 bg-muted rounded w-2/3" />
+                        </div>
+                      </Card>
+                    ))}
+                  </div>
+                ) : favoriteAuthorBooks.length > 0 ? (
+                  <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-2 sm:gap-3">
+                    {favoriteAuthorBooks.map((book) => (
+                      <BookCard key={book.id} book={book} />
+                    ))}
+                  </div>
+                ) : (
+                  <Card className="p-5 text-center">
+                    <p className="text-sm text-muted-foreground">
+                      No matching books from your favorite authors yet. New releases will appear here automatically.
+                    </p>
+                  </Card>
+                )}
+              </section>
+            )}
+
+            {/* Complete Authors Directory with per-user Favorite toggle */}
+            <section className="space-y-3">
+              {filteredAuthors.length > 0 ? (
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
+                  {filteredAuthors.map((channel) => {
+                    const favorited = isFavoriteAuthor(channel.id);
+                    return (
+                      <Card
+                        key={channel.id}
+                        className="p-4 text-center hover:shadow-md transition-shadow flex flex-col items-center"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/bookshelf/channel/${channel.id}`)}
+                          className="w-full flex flex-col items-center focus:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded-md"
+                        >
+                          <div className="mx-auto mb-2 inline-flex">
+                            <ProfileStatusAvatar userId={channel.user_id} channelId={channel.id}>
+                              <Avatar className="w-16 h-16">
+                                <AvatarImage src={channel.avatar_url || ""} />
+                                <AvatarFallback>{channel.name.charAt(0)}</AvatarFallback>
+                              </Avatar>
+                            </ProfileStatusAvatar>
+                          </div>
+                          <div className="flex items-center justify-center gap-1 min-w-0 max-w-full px-1">
+                            <h3 className="font-semibold text-sm truncate min-w-0">{channel.name}</h3>
+                            <VerificationBadge
+                              {...resolveChannelVerificationBadge(verificationDir, {
+                                channelId: channel.id,
+                                userId: channel.user_id,
+                                verificationTier: (channel as { verification_tier?: string | null }).verification_tier,
+                                verificationExpiresAt: (channel as { verification_expires_at?: string | null }).verification_expires_at,
+                                verificationIsAdmin: (channel as { verification_is_admin?: boolean | null }).verification_is_admin,
+                              })}
+                              size="xs"
+                            />
+                          </div>
+                          <p className="text-xs text-muted-foreground mt-0.5">
+                            {channel.subscribers_count || 0} subscribers
+                          </p>
+                        </button>
+
+                        <div className="mt-3 w-full">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={favorited ? "secondary" : "outline"}
+                            className={cn(
+                              "w-full h-8 text-xs gap-1.5",
+                              favorited && "bg-amber-100 hover:bg-amber-200/80 text-amber-900 dark:bg-amber-900/40 dark:hover:bg-amber-900/60 dark:text-amber-200 border border-amber-300/70 dark:border-amber-700/70",
+                            )}
+                            onClick={() => toggleFavoriteAuthor(channel.id, channel.name)}
+                            aria-pressed={favorited}
+                          >
+                            <Star className={cn("w-3.5 h-3.5", favorited && "fill-amber-400 text-amber-500")} />
+                            {favorited ? "Favorited" : "Favorite"}
+                          </Button>
+                        </div>
+                      </Card>
+                    );
+                  })}
+                </div>
+              ) : (
+                <Card className="p-8 text-center">
+                  <Star className="w-12 h-12 mx-auto mb-4 text-muted-foreground" />
+                  <h3 className="font-semibold mb-2">
+                    {authorsFilter === "favorites"
+                      ? isSignedInForFavorites
+                        ? "No favorite authors yet"
+                        : "Sign in to favorite authors"
+                      : "No authors found"}
+                  </h3>
+                  <p className="text-muted-foreground text-sm mb-4">
+                    {authorsFilter === "favorites"
+                      ? isSignedInForFavorites
+                        ? "Tap Favorite on any author to keep their latest updates right here."
+                        : "Sign in to save your personal list of favorite authors and get their updates."
+                      : "Try a different search term."}
+                  </p>
+                  {authorsFilter === "favorites" && (
+                    <Button variant="outline" size="sm" onClick={() => setAuthorsFilter("all")}>
+                      Browse All Authors
+                    </Button>
+                  )}
+                </Card>
+              )}
+            </section>
           </TabsContent>
 
         </Tabs>

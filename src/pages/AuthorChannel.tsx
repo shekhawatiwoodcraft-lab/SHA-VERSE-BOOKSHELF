@@ -7,7 +7,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useRealtimeScope } from "@/hooks/useRealtimeScope";
 import { formatDistanceToNow } from "date-fns";
 import {
-  ArrowLeft, Book, Users, Eye, Settings, Share2, Bell, BellOff, Edit, BarChart3
+  ArrowLeft, Book, Users, Eye, Settings, Share2, Bell, BellOff, Edit, BarChart3, Star
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -29,6 +29,8 @@ import {
   resolveChannelVerificationBadge,
   useVerifiedChannelsDirectory,
 } from "@/hooks/useVerificationSystem";
+import { useFavoriteAuthors } from "@/hooks/useFavoriteAuthors";
+import { cn } from "@/lib/utils";
 
 const AuthorChannel = () => {
   const { channelId } = useParams();
@@ -36,6 +38,8 @@ const AuthorChannel = () => {
   const handleBack = useSmartBack("/bookshelf");
   const { user } = useAuth();
   const queryClient = useQueryClient();
+  const { isFavorite, toggleFavorite } = useFavoriteAuthors();
+  const isFavorited = isFavorite(channelId);
   const [showShareDialog, setShowShareDialog] = useState(false);
   const [showManageStatusDialog, setShowManageStatusDialog] = useState(false);
   useRegisterBackOverlay(showShareDialog, "author-channel-share", () => setShowShareDialog(false));
@@ -294,23 +298,36 @@ const AuthorChannel = () => {
 
           <div className="flex flex-wrap justify-center gap-2">
             {!isOwner && (
-              <Button
-                variant={isSubscribed ? "outline" : "default"}
-                onClick={() => toggleSubscribe.mutate(undefined)}
-                disabled={!user}
-              >
-                {isSubscribed ? (
-                  <>
-                    <BellOff className="w-4 h-4 mr-2" />
-                    Unsubscribe
-                  </>
-                ) : (
-                  <>
-                    <Bell className="w-4 h-4 mr-2" />
-                    Subscribe
-                  </>
-                )}
-              </Button>
+              <>
+                <Button
+                  variant={isSubscribed ? "outline" : "default"}
+                  onClick={() => toggleSubscribe.mutate(undefined)}
+                  disabled={!user}
+                >
+                  {isSubscribed ? (
+                    <>
+                      <BellOff className="w-4 h-4 mr-2" />
+                      Unsubscribe
+                    </>
+                  ) : (
+                    <>
+                      <Bell className="w-4 h-4 mr-2" />
+                      Subscribe
+                    </>
+                  )}
+                </Button>
+                <Button
+                  variant={isFavorited ? "secondary" : "outline"}
+                  aria-pressed={isFavorited}
+                  className={cn(
+                    isFavorited && "bg-amber-100 hover:bg-amber-200/80 text-amber-900 dark:bg-amber-900/40 dark:hover:bg-amber-900/60 dark:text-amber-200 border border-amber-300/70 dark:border-amber-700/70",
+                  )}
+                  onClick={() => channelId && toggleFavorite(channelId, channel.name)}
+                >
+                  <Star className={cn("w-4 h-4 mr-2", isFavorited && "fill-amber-400 text-amber-500")} />
+                  {isFavorited ? "Favorited" : "Favorite"}
+                </Button>
+              </>
             )}
             <Button variant="outline" onClick={() => setShowShareDialog(true)}>
               <Share2 className="w-4 h-4 mr-2" />

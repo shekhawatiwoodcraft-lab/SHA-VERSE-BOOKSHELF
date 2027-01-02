@@ -50,6 +50,7 @@ type BookDeletionListener = (bookId: string) => void;
 const FEED_QUERY_ROOTS = [
   ["books", "feed"],
   ["books", "trending"],
+  ["books", "favorites"],
   ["books", "subscribed"],
   ["books", "saved"],
 ] as const;
@@ -957,6 +958,7 @@ class RealtimeSyncManager {
 
       qc.removeQueries({ queryKey: ["book", raw.id] });
       qc.removeQueries({ queryKey: ["books", "detail", raw.id] });
+      void qc.invalidateQueries({ queryKey: ["books", "feed-count"] });
       void qc.invalidateQueries({ queryKey: ["channelMetrics"] });
       void qc.invalidateQueries({ queryKey: ["channel-metrics"] });
       void qc.invalidateQueries({ queryKey: ["channel-analytics-raw"] });
@@ -1016,6 +1018,8 @@ class RealtimeSyncManager {
         void qc.invalidateQueries({ queryKey: ["author-books", enriched.channel_id] });
       }
 
+      void qc.invalidateQueries({ queryKey: ["books", "feed-count"] });
+      void qc.invalidateQueries({ queryKey: ["books", "favorites"] });
       void qc.invalidateQueries({ queryKey: ["books", "subscribed"] });
       void qc.invalidateQueries({ queryKey: ["workspace-books"] });
       void qc.invalidateQueries({ queryKey: ["channelMetrics", enriched.channel_id] });

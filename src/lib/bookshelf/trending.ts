@@ -5,6 +5,119 @@ export interface WeekWindow {
   msUntilNextWeek: number;
 }
 
+export const DISCOVER_BOOKS_PAGE_SIZE = 10;
+export const TRENDING_BOOKS_LIMIT = 10;
+
+export interface PaginationState {
+  currentPage: number;
+  totalPages: number | null;
+  hasPrevious: boolean;
+  hasNext: boolean;
+  shouldRender: boolean;
+  label: string;
+}
+
+/**
+ * Computes deterministic pagination metadata for Discover and other paged grids.
+ * When `totalCount` is known (e.g. from an exact HEAD count query), exact multiples
+ * of `pageSize` (such as 10, 20, 50 books) disable "Next" cleanly on the final page.
+ */
+export function computePaginationState(options: {
+  page: number;
+  itemsCount: number;
+  pageSize: number;
+  totalCount?: number | null;
+}): PaginationState {
+  const safePage = Math.max(0, Math.floor(options.page));
+  const safePageSize = Math.max(1, Math.floor(options.pageSize));
+  const safeItemsCount = Math.max(0, Math.floor(options.itemsCount));
+  const hasKnownTotal =
+    typeof options.totalCount === "number" && Number.isFinite(options.totalCount) && options.totalCount >= 0;
+
+  const totalPages = hasKnownTotal
+    ? Math.max(1, Math.ceil((options.totalCount as number) / safePageSize))
+    : null;
+
+  const hasPrevious = safePage > 0;
+  const hasNext = hasKnownTotal
+    ? safePage + 1 < (totalPages as number)
+    : safeItemsCount >= safePageSize;
+
+  const shouldRender = safeItemsCount > 0 || safePage > 0;
+  const currentPage = safePage + 1;
+
+  return {
+    currentPage,
+    totalPages,
+    hasPrevious,
+    hasNext,
+    shouldRender,
+    label: `Page (${currentPage})`,
+  };
+}
+
+export interface PopularAuthorRecord {
+  id: string;
+  name: string;
+  description?: string | null;
+  subscribers_count?: number | null;
+  created_at?: string | null;
+}
+
+/**
+ * Sorts authors from most popular to least popular:
+ * 1. subscribers_count DESC
+ * 2. created_at DESC (newer active author wins ties)
+ * 3. name ASC (stable alphabetical tie-break)
+ * 4. id ASC
+ */
+export function sortAuthorsByPopularity<T extends PopularAuthorRecord>(authors: T[]): T[] {
+  return [...authors].sort((a, b) => {
+    const subsDiff = Number(b.subscribers_count || 0) - Number(a.subscribers_count || 0);
+    if (subsDiff !== 0) return subsDiff;
+
+    const tA = a.created_at ? new Date(a.created_at).getTime() : 0;
+    const tB = b.created_at ? new Date(b.created_at).getTime() : 0;
+    if (tB !== tA) return tB - tA;
+
+    const nameDiff = (a.name || "").localeCompare(b.name || "", undefined, { sensitivity: "base" });
+    if (nameDiff !== 0) return nameDiff;
+
+    return a.id.localeCompare(b.id);
+  });
+}
+
+/**
+ * Filters authors by search query (name/description) and optional favorites-only toggle.
+ */
+export function filterAuthors<T extends PopularAuthorRecord>(
+  authors: T[],
+  options: {
+    search?: string;
+    favoritesOnly?: boolean;
+    favoriteIds?: ReadonlySet<string> | string[];
+  } = {},
+): T[] {
+  const { search = "", favoritesOnly = false, favoriteIds } = options;
+  const q = search.trim().toLowerCase();
+  const favSet =
+    favoriteIds instanceof Set
+      ? favoriteIds
+      : new Set(Array.isArray(favoriteIds) ? favoriteIds : []);
+
+  return authors.filter((author) => {
+    if (favoritesOnly && !favSet.has(author.id)) {
+      return false;
+    }
+    if (q) {
+      const name = (author.name || "").toLowerCase();
+      const desc = (author.description || "").toLowerCase();
+      if (!name.includes(q) && !desc.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
 export interface TrendableBook {
   id: string;
   created_at?: string | null;
@@ -201,4 +314,3 @@ export function filterReadingHistory<T extends ReadingHistoryEntry>(
     return true;
   });
 }
-
